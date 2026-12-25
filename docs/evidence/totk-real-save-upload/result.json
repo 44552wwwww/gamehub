@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "1.0",
+  "testedAt": "2026-12-25T20:15:00+08:00",
+  "source": "totk_save_backup_20261224_190136/save",
+  "sourceModified": false,
+  "files": 32,
+  "uncompressedBytes": 17891183,
+  "treeSha256": "0407e1a4f84fb000c04e23cc2cc5f6efe91164cfba3b66d955b0db4427402e4f",
+  "archive": {
+    "name": "TotK-real-save-20261225.zip",
+    "bytes": 1379178,
+    "sha256": "8f78a76c32d8fbc0d0c7e6eee4245d47d71f67fe5985bcc0a080248de6ab6158"
+  },
+  "manifest": {
+    "name": "TotK-real-save-20261225.manifest.json",
+    "bytes": 9439,
+    "sha256": "e973fd1c5eec6a28749a14f883e14147983d671a87128801f9f6c8b2139f13dc"
+  },
+  "remote": {
+    "connector": "loopback OpenList WebDAV",
+    "directory": "TotK-real-save-20261225",
+    "getArchive": { "status": 200, "shaMatch": true },
+    "getManifest": { "status": 200, "shaMatch": true }
+  },
+  "isolatedExtract": {
+    "files": 32,
+    "bytes": 17891183,
+    "treeSha256": "0407e1a4f84fb000c04e23cc2cc5f6efe91164cfba3b66d955b0db4427402e4f",
+    "matchesSource": true
+  },
+  "limits": [
+    "Not a 2 GiB test",
+    "Not an in-game load verification",
+    "No automatic remote cleanup"
+  ]
+}
