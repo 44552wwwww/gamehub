@@ -117,6 +117,7 @@ pub enum GameAction {
     ClearLocal,
     UndoClear,
     Uninstall,
+    DeleteGame,
     FindBackup,
 }
 

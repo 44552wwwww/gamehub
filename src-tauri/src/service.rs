@@ -61,6 +61,8 @@ pub struct AppService {
     tracked: HashMap<String, TrackedProcess>,
     process_store_error: Option<ApiError>,
     tracking_dirty: bool,
+    /// DELETE_GAME 的官方卸载器执行器；生产是真实 Command，测试可替换为 fake。
+    pub(crate) official_runner: Arc<dyn crate::game_delete::OfficialUninstaller>,
 }
 
 fn now_rfc3339() -> String {
@@ -178,6 +180,10 @@ fn compute_policy(
     }
     if primary == PrimaryAction::ConnectStorage {
         allowed.push(GameAction::FindBackup);
+    }
+    // 删除游戏（含清理安装文件/登记存档）只在程序存在且进程已确认停止时提供入口。
+    if install_state == InstallState::Installed && save_state != SaveState::Unknown {
+        allowed.push(GameAction::DeleteGame);
     }
     let mut deduped = Vec::with_capacity(allowed.len());
     for action in allowed {
@@ -301,6 +307,7 @@ impl AppService {
             tracked,
             process_store_error,
             tracking_dirty: false,
+            official_runner: Arc::new(crate::game_delete::SystemOfficialUninstaller),
         };
         service.reap_processes();
         service
@@ -351,6 +358,32 @@ impl AppService {
                     "REFRESH_LIBRARY",
                 )
             })
+    }
+
+    /// 全部已登记游戏的只读副本（DELETE_GAME 计划/执行时核对共享目录与其他游戏用）。
+    pub(crate) fn all_stored_games(&self) -> Vec<StoredGame> {
+        self.library
+            .as_ref()
+            .map(|library| library.games.clone())
+            .unwrap_or_default()
+    }
+
+    /// 删除成功后移除本机卡片/登记并原子落盘。记录已不存在时幂等返回 Ok。
+    pub(crate) fn remove_game_record(&mut self, game_id: &str) -> AppResult<()> {
+        self.reap_processes();
+        self.check_ready()?;
+        self.ensure_process_available(game_id)?;
+        let library_before = self.library.as_ref().expect("checked ready").clone();
+        let Some(index) = Self::find_game_index(&library_before, game_id) else {
+            return Ok(());
+        };
+        let mut next_library = library_before;
+        next_library.games.remove(index);
+        persistence::save_library(&self.data_dir, &next_library)?;
+        self.library = Some(next_library);
+        self.sessions
+            .retain(|_, session| session.game_id.as_deref() != Some(game_id));
+        Ok(())
     }
 
     /// 动作预检用：除“确认已停止”以外的所有进程状态都拒绝开始存档动作。
