@@ -775,3 +775,105 @@ fn interrupted_upload_repair_never_resends_archive_when_missing_or_mismatched() 
         .skip(request_count_before)
         .all(|request| request.method != "PUT"));
 }
+
+#[test]
+fn repeated_upload_uses_create_first_directory_and_direct_verification_without_rediscovery() {
+    let fixture = CloudFixture::new();
+    // First upload creates the game/snapshots directory chain (fallback path).
+    let first = fixture.build(
+        "game-opt",
+        "优化夹具",
+        "snap-opt-1",
+        "2026-12-25T23:00:00+08:00",
+    );
+    let _ = fixture.upload(&first);
+
+    let before_second = fixture.server.requests().len();
+    let second = fixture.build(
+        "game-opt",
+        "优化夹具",
+        "snap-opt-2",
+        "2026-12-25T23:10:00+08:00",
+    );
+    let published = fixture.upload(&second);
+    let second_requests: Vec<_> = fixture
+        .server
+        .requests()
+        .into_iter()
+        .skip(before_second)
+        .filter(|request| request.path.contains("snap-opt-2"))
+        .collect();
+    let second_methods: Vec<&str> = second_requests
+        .iter()
+        .map(|request| request.method.as_str())
+        .collect();
+    assert_eq!(second_methods, vec!["MKCOL", "PROPFIND", "PUT", "PUT"]);
+    assert_eq!(published.snapshot.snapshot_id, "snap-opt-2");
+
+    let before_verify = fixture.server.requests().len();
+    let verified =
+        verify_newly_uploaded_cloud_snapshot(fixture.data.path(), None, &second.manifest_bytes)
+            .unwrap();
+    let verify_requests: Vec<_> = fixture
+        .server
+        .requests()
+        .into_iter()
+        .skip(before_verify)
+        .collect();
+    let verify_methods: Vec<&str> = verify_requests
+        .iter()
+        .map(|request| request.method.as_str())
+        .collect();
+    // Only a fresh manifest GET and a full archive GET; no directory discovery/list.
+    assert_eq!(verify_methods, vec!["GET", "GET"]);
+    assert_eq!(verified.manifest, second.manifest);
+    assert_eq!(
+        fs::read(&verified.archive_path).unwrap(),
+        fs::read(&second.archive_path).unwrap()
+    );
+}
+
+#[test]
+fn direct_verify_retries_transient_get_500_without_relisting_directories() {
+    let fixture = CloudFixture::new();
+    let package = fixture.build(
+        "game-verify-retry",
+        "校验限流夹具",
+        "snap-verify-retry",
+        "2026-12-25T23:15:00+08:00",
+    );
+    let expected = SnapshotLayout::readable(
+        "game-verify-retry",
+        "snap-verify-retry",
+        "校验限流夹具",
+        "2026-12-25T23:15:00+08:00",
+    )
+    .unwrap();
+    let manifest_remote = fixture.snapshot_remote(
+        expected.game_directory(),
+        expected.snapshot_directory(),
+        SNAPSHOT_MANIFEST_FILE,
+    );
+    let _ = fixture.upload(&package);
+    // First manifest GET attempt exhausts its read retries (HTTP 500 = OpenList 限流).
+    for _ in 0..4 {
+        fixture
+            .server
+            .inject_status_fault("GET", &manifest_remote, 500);
+    }
+    let before_verify = fixture.server.requests().len();
+    let verified =
+        verify_newly_uploaded_cloud_snapshot(fixture.data.path(), None, &package.manifest_bytes)
+            .unwrap();
+    let verify_requests: Vec<_> = fixture
+        .server
+        .requests()
+        .into_iter()
+        .skip(before_verify)
+        .collect();
+    assert!(verify_requests
+        .iter()
+        .all(|request| request.method == "GET"));
+    assert!(verify_requests.len() > 2);
+    assert_eq!(verified.manifest, package.manifest);
+}

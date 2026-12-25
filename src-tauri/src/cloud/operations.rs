@@ -175,7 +175,7 @@ pub(crate) fn map_storage_error(error: &StorageError) -> ApiError {
         ),
         StorageErrorKind::Retryable => (
             "CLOUD_UNREACHABLE",
-            "无法连接本机 WebDAV 服务或读取超时；请确认 OpenList 已启动且回环地址可访问",
+            "无法连接本机 WebDAV 服务/读取超时，或 OpenList 暂时返回 HTTP 500（可能是夸克限流）；请确认 OpenList 已启动，稍后再核对",
             "RETRY",
         ),
         StorageErrorKind::QuotaExceeded => (
@@ -1257,7 +1257,7 @@ pub fn download_cloud_snapshot_to_cache(
     safe_id(snapshot_id, "snapshotId")?;
     let record = require_operational_binding(data_dir, binding_id)?;
     let config = config_for_record(&record)?;
-    let (mut snapshot, manifest, location, manifest_sha256) = {
+    let (snapshot, manifest, location, manifest_sha256) = {
         let mut provider = provider_for_record(data_dir, &record)?;
         let initial = locate_cloud_snapshot(
             &mut provider,
@@ -1269,6 +1269,32 @@ pub fn download_cloud_snapshot_to_cache(
         let digest = initial.info.manifest_sha256.clone();
         (initial.info, initial.manifest, initial.location, digest)
     };
+    download_cloud_snapshot_from_initial(
+        data_dir,
+        &record,
+        game_id,
+        snapshot_id,
+        snapshot,
+        manifest,
+        location,
+        manifest_sha256,
+    )
+}
+
+/// Full verification and cache adoption for a snapshot whose directory is already known.
+/// Used by the upload verify step so it does not re-list the entire `/games` tree right
+/// after the writes already consumed the Quark request budget. All integrity checks,
+/// fresh-provider manifest/archive downloads and isolated extraction stay identical.
+fn download_cloud_snapshot_from_initial(
+    data_dir: &Path,
+    record: &StorageBindingRecord,
+    game_id: &str,
+    snapshot_id: &str,
+    mut snapshot: CloudSnapshotInfo,
+    manifest: SnapshotManifest,
+    location: SnapshotDirectory,
+    manifest_sha256: String,
+) -> AppResult<VerifiedCloudSnapshot> {
     let expected_size = manifest.archive.size;
     let expected_sha = manifest.archive.sha256.clone();
 
@@ -1460,7 +1486,11 @@ fn reconcile_lost_manifest_write(
                     ) => {}
             Err(error) => return Err(cloud_storage_error(error)),
         }
-        match provider.put(paths.manifest(), manifest_bytes, PutCondition::CreateOnly) {
+        match provider.put_in_prepared_directory(
+            paths.manifest(),
+            manifest_bytes,
+            PutCondition::CreateOnly,
+        ) {
             Ok(outcome) => return Ok(outcome),
             Err(error) if error.code() == "PUT_PRECONDITION_FAILED" => {
                 let readback = provider
@@ -1491,7 +1521,11 @@ fn put_manifest_create_only(
     manifest_bytes: &[u8],
 ) -> AppResult<PutOutcome> {
     let expected = ExpectedObject::from_bytes(manifest_bytes);
-    match provider.put(paths.manifest(), manifest_bytes, PutCondition::CreateOnly) {
+    match provider.put_in_prepared_directory(
+        paths.manifest(),
+        manifest_bytes,
+        PutCondition::CreateOnly,
+    ) {
         Ok(outcome) => Ok(outcome),
         Err(error) if error.code() == "PUT_PRECONDITION_FAILED" => {
             let readback = provider
@@ -1566,6 +1600,107 @@ pub fn ensure_interrupted_cloud_manifest(
     Ok(())
 }
 
+/// Verify a snapshot just published by CLOUD_BACKUP using the exact readable directory
+/// derived from its frozen manifest. Unlike `download_cloud_snapshot_to_cache`, this does
+/// not enumerate `/games` and `/games/.../snapshots` again immediately after the upload.
+/// It still opens a fresh provider, rejects manifest bytes differing from the frozen
+/// manifest, downloads the archive in full, checks its SHA-256 and extracts every file in
+/// isolation before recording the verified cache/index entry. HTTP 500 "限流" on reads is
+/// retried with slow outer backoff; a successful first attempt adds no waiting.
+pub fn verify_newly_uploaded_cloud_snapshot(
+    data_dir: &Path,
+    binding_id: Option<&str>,
+    manifest_bytes: &[u8],
+) -> AppResult<VerifiedCloudSnapshot> {
+    const TRANSIENT_READ_WAITS_SECS: [u64; 5] = [2, 5, 10, 20, 30];
+    let mut wait_index = 0usize;
+    loop {
+        match verify_newly_uploaded_cloud_snapshot_once(data_dir, binding_id, manifest_bytes) {
+            Ok(verified) => return Ok(verified),
+            Err(error)
+                if wait_index < TRANSIENT_READ_WAITS_SECS.len()
+                    && matches!(
+                        error.code.as_str(),
+                        "CLOUD_UNREACHABLE" | "CLOUD_RATE_LIMITED" | "CLOUD_OUTCOME_UNKNOWN"
+                    ) =>
+            {
+                std::thread::sleep(Duration::from_secs(TRANSIENT_READ_WAITS_SECS[wait_index]));
+                wait_index += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn verify_newly_uploaded_cloud_snapshot_once(
+    data_dir: &Path,
+    binding_id: Option<&str>,
+    manifest_bytes: &[u8],
+) -> AppResult<VerifiedCloudSnapshot> {
+    let record = require_operational_binding(data_dir, binding_id)?;
+    let config = config_for_record(&record)?;
+    let manifest = parse_manifest(manifest_bytes, &SaveLimits::default())?;
+    safe_id(&manifest.game_id, "gameId")?;
+    safe_id(&manifest.snapshot_id, "snapshotId")?;
+    if manifest.archive.path != SNAPSHOT_ARCHIVE_FILE {
+        return Err(api_error(
+            "CLOUD_MANIFEST_INVALID",
+            "待校验的云备份清单 archive.path 不是 save.zip，拒绝校验",
+            "REPLAN",
+        ));
+    }
+    let total_bytes = manifest.total_bytes().ok_or_else(|| {
+        api_error(
+            "CLOUD_MANIFEST_INVALID",
+            "云端清单的展开总字节数溢出，拒绝该校验",
+            "REPLAN",
+        )
+    })?;
+    let layout = SnapshotLayout::readable(
+        &manifest.game_id,
+        &manifest.snapshot_id,
+        &manifest.game_name,
+        &manifest.created_at,
+    )
+    .map_err(cloud_storage_error)?;
+    let location = snapshot_directory_paths(
+        &config,
+        layout.game_directory(),
+        layout.snapshot_directory(),
+    )?;
+    let manifest_sha256 = sha256_bytes(manifest_bytes);
+    let snapshot = CloudSnapshotInfo {
+        snapshot_id: manifest.snapshot_id.clone(),
+        game_id: manifest.game_id.clone(),
+        game_name: manifest.game_name.clone(),
+        parent_id: manifest.parent_id.clone(),
+        created_at: manifest.created_at.clone(),
+        file_count: manifest.file_count(),
+        total_bytes,
+        archive_size: manifest.archive.size,
+        manifest_sha256: manifest_sha256.clone(),
+        archive_sha256: manifest.archive.sha256.clone(),
+        binding_id: record.binding_id.clone(),
+        source: CloudSnapshotSource::Cloud,
+    };
+    let verified_game_id = manifest.game_id.clone();
+    let verified_snapshot_id = manifest.snapshot_id.clone();
+    match download_cloud_snapshot_from_initial(
+        data_dir,
+        &record,
+        &verified_game_id,
+        &verified_snapshot_id,
+        snapshot,
+        manifest,
+        location,
+        manifest_sha256,
+    ) {
+        Ok(verified) => Ok(verified),
+        Err(error) if error.code == "CLOUD_OBJECT_NOT_FOUND" => Err(cloud_snapshot_not_found()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Stream a locally frozen snapshot package to the bound cloud account. This performs the
 /// archive-then-manifest publish with create-only conditions and streamed archive upload;
 /// when OpenList loses a write response (observed as HTTP 500 after upload), it polls the
@@ -1626,7 +1761,7 @@ pub fn upload_snapshot_package(
         .map_err(cloud_storage_error)?;
     let mut provider = provider_for_record(data_dir, &record)?;
     provider
-        .ensure_directory(&snapshot_dir)
+        .ensure_directory_for_upload(&snapshot_dir)
         .map_err(cloud_storage_error)?;
     // Quark's connector can rate-limit a write immediately after a burst of MKCOL /
     // visibility probes. A short pause keeps the first archive PUT well-spaced.
@@ -1639,7 +1774,7 @@ pub fn upload_snapshot_package(
     };
     let archive_file =
         fs::File::open(archive_path).map_err(|_| cloud_io_error("无法打开待上传的本地快照归档"))?;
-    let archive_outcome = match provider.put_streaming(
+    let archive_outcome = match provider.put_streaming_in_prepared_directory(
         paths.archive(),
         Box::new(archive_file),
         &expected,

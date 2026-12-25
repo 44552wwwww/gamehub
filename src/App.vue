@@ -219,7 +219,12 @@ async function refreshAfterTask(task: TaskView): Promise<void> {
       }
       await store.refreshGame(gameId)
       await store.loadLocalSaves(gameId, true)
-      await store.loadCloudSnapshots(gameId, true)
+      // CLOUD_BACKUP 的独立校验刚落盘已验证的云索引，refreshGame 会从该索引更新
+      // cloudState；此时再立刻远程列目录会紧接着上传/校验再发一轮 Quark 请求，
+      // 很容易在刚完成上传后撞上限流。快照弹窗打开时仍会强制刷新云端列表。
+      if (task.action !== 'CLOUD_BACKUP') {
+        await store.loadCloudSnapshots(gameId, true)
+      }
     } finally {
       refreshQueue.delete(gameId)
       if (refreshAgain.delete(gameId)) {

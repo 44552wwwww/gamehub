@@ -2425,11 +2425,10 @@ fn execute_cloud_backup(
             intent,
             emit,
         )?;
-        match crate::cloud::download_cloud_snapshot_to_cache(
+        match crate::cloud::verify_newly_uploaded_cloud_snapshot(
             &data_dir,
             Some(&binding_id),
-            &game_id,
-            &snapshot_id,
+            &package.manifest_bytes,
         ) {
             Ok(verified) if readback_matches_package(&verified, &package) => {
                 let outcome = StepOutcome {
@@ -3557,11 +3556,10 @@ fn verify_open_step(
             // readable and identical but manifest.json is absent (e.g. the manifest PUT
             // was rate-limited just before the app restarted), repair only the tiny
             // create-only manifest after that full archive verification.
-            let mut verified_result = crate::cloud::download_cloud_snapshot_to_cache(
+            let mut verified_result = crate::cloud::verify_newly_uploaded_cloud_snapshot(
                 &data_dir,
                 Some(&binding_id),
-                &game_id,
-                &snapshot_id,
+                &package.manifest_bytes,
             );
             let mut repaired_manifest = false;
             if let Err(error) = &verified_result {
@@ -3573,11 +3571,10 @@ fn verify_open_step(
                         &package.manifest_bytes,
                     ) {
                         Ok(()) => {
-                            verified_result = crate::cloud::download_cloud_snapshot_to_cache(
+                            verified_result = crate::cloud::verify_newly_uploaded_cloud_snapshot(
                                 &data_dir,
                                 Some(&binding_id),
-                                &game_id,
-                                &snapshot_id,
+                                &package.manifest_bytes,
                             );
                         }
                         Err(repair_error) => {

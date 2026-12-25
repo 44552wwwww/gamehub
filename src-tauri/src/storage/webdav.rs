@@ -281,6 +281,57 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
         self.ensure_collection_path(&target)
     }
 
+    /// Rate-limit-conscious upload helper. A new snapshot always uses a fresh
+    /// timestamp+snapshotId directory, so try the final MKCOL directly instead of spending
+    /// three PROPFINDs finding the deepest existing parent. If a parent is missing (first
+    /// upload for a game), fall back to the regular ancestor-aware ensure path.
+    pub fn ensure_directory_for_upload(
+        &mut self,
+        path: &ScopedPath,
+    ) -> StorageResult<CollectionOutcome> {
+        self.check_scoped(path)?;
+        let target = path.full_path().clone();
+        let prefix = self.config.test_prefix();
+        let target_segments = target.segment_count();
+        if target_segments <= prefix.segment_count() || !target.starts_with(prefix) {
+            return Err(StorageError::forbidden(
+                "PATH_OUT_OF_SCOPE",
+                "目录创建目标不在绑定的测试前缀内",
+            ));
+        }
+        match self.mkcol(&target) {
+            Ok(CollectionOutcome::Created) => {
+                self.wait_for_collection_visible(&target)?;
+                Ok(CollectionOutcome::Created)
+            }
+            Ok(outcome) => Ok(outcome),
+            Err(error) if matches!(error.code(), "MKCOL_PARENT_MISSING" | "CONFLICT") => {
+                self.ensure_collection_path(&target)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn wait_for_collection_visible(&mut self, directory: &CloudPath) -> StorageResult<()> {
+        let started = Instant::now();
+        let mut delay = Duration::from_secs(1);
+        loop {
+            match self.propfind_resource(directory) {
+                Ok(Some(meta)) if meta.kind == RemoteKind::Collection => return Ok(()),
+                Ok(Some(_)) => return Err(collection_conflict()),
+                Ok(None) | Err(_) if started.elapsed() < Duration::from_secs(180) => {
+                    std::thread::sleep(delay);
+                    delay = (delay * 2).min(Duration::from_secs(5));
+                }
+                Ok(None) => return Err(StorageError::non_retryable(
+                    "MKCOL_VISIBILITY_TIMEOUT",
+                    "远端接受了 MKCOL，但新建目录在等待后仍不可见；未继续上传或删除任何本地文件",
+                )),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     fn ensure_collection_path(&mut self, target: &CloudPath) -> StorageResult<CollectionOutcome> {
         let prefix = self.config.test_prefix();
         let prefix_segments = prefix.segment_count();
@@ -689,11 +740,35 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
         data: &[u8],
         condition: PutCondition,
     ) -> StorageResult<PutOutcome> {
+        self.put_impl_inner(path, data, condition, true)
+    }
+
+    /// Write a small object whose parent directory was already ensured in this provider.
+    /// This avoids a second parent PROPFIND right after an upload in the rate-limit-sensitive
+    /// Quark flow; the scoped-path check and all write/readback logic stay unchanged.
+    pub fn put_in_prepared_directory(
+        &mut self,
+        path: &ScopedPath,
+        data: &[u8],
+        condition: PutCondition,
+    ) -> StorageResult<PutOutcome> {
+        self.put_impl_inner(path, data, condition, false)
+    }
+
+    fn put_impl_inner(
+        &mut self,
+        path: &ScopedPath,
+        data: &[u8],
+        condition: PutCondition,
+        ensure_parent: bool,
+    ) -> StorageResult<PutOutcome> {
         self.check_scoped(path)?;
-        let parent = path.full_path().parent().ok_or_else(|| {
-            StorageError::non_retryable("INVALID_OPERATION_PATH", "写入对象不能位于云端根")
-        })?;
-        self.ensure_collection_path(&parent)?;
+        if ensure_parent {
+            let parent = path.full_path().parent().ok_or_else(|| {
+                StorageError::non_retryable("INVALID_OPERATION_PATH", "写入对象不能位于云端根")
+            })?;
+            self.ensure_collection_path(&parent)?;
+        }
 
         let request = self.build_put_request(path.full_path(), data, &condition)?;
         match self.transport.send(&request, &mut self.credentials) {
@@ -774,11 +849,36 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
         expected: &ExpectedObject,
         condition: PutCondition,
     ) -> StorageResult<PutOutcome> {
+        self.put_streaming_impl_inner(path, reader, expected, condition, true)
+    }
+
+    /// Streaming counterpart of [`Self::put_in_prepared_directory`]. Only call this after
+    /// the parent snapshot directory was created/confirmed through this same provider.
+    pub fn put_streaming_in_prepared_directory(
+        &mut self,
+        path: &ScopedPath,
+        reader: Box<dyn Read + Send>,
+        expected: &ExpectedObject,
+        condition: PutCondition,
+    ) -> StorageResult<PutOutcome> {
+        self.put_streaming_impl_inner(path, reader, expected, condition, false)
+    }
+
+    fn put_streaming_impl_inner(
+        &mut self,
+        path: &ScopedPath,
+        reader: Box<dyn Read + Send>,
+        expected: &ExpectedObject,
+        condition: PutCondition,
+        ensure_parent: bool,
+    ) -> StorageResult<PutOutcome> {
         self.check_scoped(path)?;
-        let parent = path.full_path().parent().ok_or_else(|| {
-            StorageError::non_retryable("INVALID_OPERATION_PATH", "写入对象不能位于云端根")
-        })?;
-        self.ensure_collection_path(&parent)?;
+        if ensure_parent {
+            let parent = path.full_path().parent().ok_or_else(|| {
+                StorageError::non_retryable("INVALID_OPERATION_PATH", "写入对象不能位于云端根")
+            })?;
+            self.ensure_collection_path(&parent)?;
+        }
 
         let request = self.build_put_stream_request(path.full_path(), &condition)?;
         let (digesting, digest_state) = DigestingReader::new(reader);
