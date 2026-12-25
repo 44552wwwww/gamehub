@@ -78,6 +78,7 @@ pub fn run() {
             commands::start_embedded_openlist,
             commands::finish_embedded_openlist,
             commands::open_embedded_openlist,
+            commands::pick_delete_target,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build GameHub")

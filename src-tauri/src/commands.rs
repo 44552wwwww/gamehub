@@ -11,9 +11,22 @@ use crate::embedded_openlist::{self, EmbeddedOpenListInfo};
 use crate::error::{ApiError, ApiResponse, AppResult};
 use crate::models::*;
 use crate::{AppService, AppState};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PickDeleteTargetInput {
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickDeleteTargetResult {
+    pub path: Option<String>,
+}
 
 fn bundled_openlist_exe(app: &AppHandle) -> AppResult<PathBuf> {
     if let Some(path) = std::env::var_os("GAMEHUB_OPENLIST_EXE") {
@@ -369,6 +382,29 @@ pub fn open_embedded_openlist(
     with_service(state, |service| {
         embedded_openlist::open_ui(&service.data_dir, &exe)
     })
+}
+
+#[tauri::command]
+pub fn pick_delete_target(input: PickDeleteTargetInput) -> ApiResponse<PickDeleteTargetResult> {
+    let picked = match input.kind.as_str() {
+        "UNINSTALLER" => rfd::FileDialog::new()
+            .set_title("选择此游戏的官方卸载程序")
+            .add_filter("游戏卸载程序", &["exe", "com", "bat", "cmd"])
+            .pick_file(),
+        "INSTALL_DIRECTORY" => rfd::FileDialog::new()
+            .set_title("选择此游戏专属的安装目录（将只读列出其中文件）")
+            .pick_folder(),
+        _ => {
+            return ApiResponse::failure(ApiError::new(
+                "INVALID_DELETE_PICK_KIND",
+                "删除游戏路径选择类型无效",
+                "CHOOSE_ANOTHER",
+            ))
+        }
+    };
+    ApiResponse::from_result(Ok(PickDeleteTargetResult {
+        path: picked.map(|path| path.to_string_lossy().into_owned()),
+    }))
 }
 
 fn backend_unavailable() -> ApiError {

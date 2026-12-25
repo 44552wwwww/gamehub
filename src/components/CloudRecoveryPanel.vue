@@ -28,7 +28,7 @@ async function loadGames(): Promise<void> {
     games.value = result.games
     if (!result.games.length) {
       notice.value = result.rootPresent
-        ? '网盘绑定目录中还没有结构完整的 GameHub 快照。请先在已登记游戏里“上传并释放”，或选择有备份的账号。'
+        ? '网盘绑定目录中还没有结构完整的 GameHub 快照。请先在已登记游戏里“上传云备份（保留本地）”，或选择有备份的账号。'
         : '网盘绑定目录中还没有 GameHub 快照；不会创建任何远端目录。'
     }
   } catch (cause) {

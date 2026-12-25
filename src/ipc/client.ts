@@ -39,6 +39,8 @@ import {
   type PlanActionInput,
   type PlanActionResult,
   type PreviewArtworkInput,
+  type PickDeleteTargetInput,
+  type PickDeleteTargetResult,
   type RequestInput,
   type RequestView,
   type SaveGameInput,
@@ -260,6 +262,11 @@ export async function openEmbeddedOpenList(): Promise<EmbeddedOpenListInfo> {
 /** After the user adds a working Quark storage in OpenList, auto-create + verify binding. */
 export async function finishEmbeddedOpenList(): Promise<EmbeddedOpenListInfo> {
   return invokeLogical('finishEmbeddedOpenList', {})
+}
+
+/** Native file/folder picker for DELETE_GAME official uninstaller or dedicated install dir. */
+export async function pickDeleteTarget(input: PickDeleteTargetInput): Promise<PickDeleteTargetResult> {
+  return invokeLogical('pickDeleteTarget', input)
 }
 
 export function createRequestId(): string {

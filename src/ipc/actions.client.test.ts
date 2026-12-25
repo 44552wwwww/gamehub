@@ -209,7 +209,7 @@ describe('动作编排逻辑命令映射', () => {
     })
     let caught: unknown
     try {
-      await planAction({ gameId: 'game-1', action: 'OFFLOAD' })
+      await planAction({ gameId: 'game-1', action: 'CLOUD_BACKUP' })
     } catch (error) {
       caught = error
     }

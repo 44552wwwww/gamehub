@@ -405,7 +405,7 @@ describe('TaskStrip 任务展示', () => {
       props: {
         tasks: [
           makeTask({
-            action: 'OFFLOAD',
+            action: 'CLOUD_BACKUP',
             state: 'RUNNING',
             progress: { phase: 'UPLOADING', completedBytes: 512, totalBytes: 1024 },
           }),
@@ -413,7 +413,7 @@ describe('TaskStrip 任务展示', () => {
       },
     })
 
-    expect(wrapper.find('.task-title').text()).toBe('上传并释放空间')
+    expect(wrapper.find('.task-title').text()).toBe('上传云备份（保留本地）')
     expect(wrapper.find('.task-phase').text()).toBe('上传')
     expect(wrapper.find('.task-status').text()).toBe('正在执行')
     expect(wrapper.find('.task-icon').classes()).toContain('task-spinner')
@@ -458,7 +458,7 @@ describe('TaskStrip 任务展示', () => {
       props: {
         tasks: [
           makeTask({
-            action: 'OFFLOAD',
+            action: 'CLOUD_BACKUP',
             state: 'FINISHED',
             progress: { phase: 'VERIFYING', completedBytes: 1024, totalBytes: 1024 },
             result: makeResult({

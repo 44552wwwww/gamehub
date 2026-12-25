@@ -49,11 +49,11 @@ export type GameAction =
   | 'CHANGE_ICON'
   | 'OPEN_LOCATION'
   | 'BACKUP'
-  | 'OFFLOAD'
+  | 'CLOUD_BACKUP'
   | 'RESTORE'
   | 'CLEAR_LOCAL'
   | 'UNDO_CLEAR'
-  | 'UNINSTALL'
+  | 'DELETE_GAME'
   | 'FIND_BACKUP'
 
 export interface PosterFocus {
@@ -233,6 +233,43 @@ export interface EmbeddedOpenListInfo {
 }
 
 export interface EmbeddedOpenListInput {}
+
+export type DeleteGameMode = 'OFFICIAL' | 'PORTABLE'
+export interface DeleteCandidate {
+  path: string
+  size: number
+  scope: 'INSTALL' | 'SAVE'
+  modifiedAt: string | number | null
+  rootId?: string | null
+}
+export interface DeleteWarning {
+  code: string
+  message: string
+}
+export interface DeletePreview {
+  mode: DeleteGameMode
+  installDirectory: string | null
+  uninstallerPath: string | null
+  programPath: string
+  installCandidates: DeleteCandidate[]
+  saveCandidates: DeleteCandidate[]
+  totalFiles: number
+  totalBytes: number
+  hasCloudBackup: boolean
+  cloudBackupSnapshotCount: number
+  requiredConfirmations: string[]
+  blockers: DeleteWarning[]
+  warnings: DeleteWarning[]
+  candidateDigest: string
+  rootsDigest: string
+  installHandledBy: 'GAMEHUB' | 'OFFICIAL_UNINSTALLER'
+}
+export interface PickDeleteTargetInput {
+  kind: 'UNINSTALLER' | 'INSTALL_DIRECTORY'
+}
+export interface PickDeleteTargetResult {
+  path: string | null
+}
 
 export type TaskState =
   | 'ACCEPTED'
@@ -417,12 +454,12 @@ export interface RequestView {
 /** 可进入任务层的业务动作（与 Rust `JobAction` 一致）。 */
 export type JobAction =
   | 'BACKUP'
-  | 'OFFLOAD'
+  | 'CLOUD_BACKUP'
   | 'RESTORE'
   | 'RESTORE_AND_LAUNCH'
   | 'CLEAR_LOCAL'
   | 'UNDO_CLEAR'
-  | 'UNINSTALL'
+  | 'DELETE_GAME'
 
 export type SnapshotSource = 'LOCAL'
 export type RestoreAction = 'CREATE' | 'REPLACE' | 'DELETE'
@@ -524,6 +561,7 @@ export interface PlanActionResult extends ActionPlan {
   restorePreview: RestorePreview | null
   snapshot: SnapshotInfo | null
   recovery: RecoveryItem | null
+  deletePreview?: DeletePreview | null
 }
 
 export interface StartActionInput {
@@ -591,6 +629,7 @@ export const COMMAND_NAMES = {
   startEmbeddedOpenList: 'start_embedded_openlist',
   finishEmbeddedOpenList: 'finish_embedded_openlist',
   openEmbeddedOpenList: 'open_embedded_openlist',
+  pickDeleteTarget: 'pick_delete_target',
 } as const
 
 export type LogicalCommand = keyof typeof COMMAND_NAMES
@@ -625,6 +664,7 @@ export interface CommandInputMap {
   startEmbeddedOpenList: EmbeddedOpenListInput
   finishEmbeddedOpenList: EmbeddedOpenListInput
   openEmbeddedOpenList: EmbeddedOpenListInput
+  pickDeleteTarget: PickDeleteTargetInput
 }
 
 /** 命令返回值（已解包 data）。 */
@@ -657,4 +697,5 @@ export interface CommandResultMap {
   startEmbeddedOpenList: EmbeddedOpenListInfo
   finishEmbeddedOpenList: EmbeddedOpenListInfo
   openEmbeddedOpenList: EmbeddedOpenListInfo
+  pickDeleteTarget: PickDeleteTargetResult
 }

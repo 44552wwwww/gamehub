@@ -39,7 +39,7 @@ const emit = defineEmits<{
   clearLocal: []
   undoClear: [recoveryId: string]
   retryCloud: []
-  offload: []
+  cloudBackup: []
   restoreCloud: [snapshotId: string]
   restoreCloudLaunch: [snapshotId: string]
 }>()
@@ -52,11 +52,10 @@ const canBackup = computed(() => allows('BACKUP'))
 const canClear = computed(() => allows('CLEAR_LOCAL'))
 const canUndo = computed(() => allows('UNDO_CLEAR'))
 const cloudConnected = computed(() => props.storage.state === 'CONNECTED')
-const canOffload = computed(
+const canCloudBackup = computed(
   () =>
     cloudConnected.value &&
-    allows('OFFLOAD') &&
-    props.game.saveState === 'LOCAL' &&
+    allows('CLOUD_BACKUP') &&
     props.game.installState === 'INSTALLED' &&
     props.game.processState !== 'RUNNING',
 )
@@ -70,10 +69,10 @@ const canCloudRestore = computed(
 const canCloudRestoreAndLaunch = computed(
   () => canCloudRestore.value && props.game.processState !== 'RUNNING',
 )
-const offloadTitle = computed(() =>
-  canOffload.value
-    ? '先上传并通过独立完整回读/解包校验，再移除本地登记存档'
-    : '当前状态不能上传并释放：需要已连接网盘、本地进度且游戏已退出',
+const cloudBackupTitle = computed(() =>
+  canCloudBackup.value
+    ? '上传当前存档并通过独立完整回读校验；成功后本地存档保持不变'
+    : '当前状态不能上传云备份：需要已连接网盘、本地可打包存档且游戏已退出',
 )
 const cloudRestoreTitle = computed(() =>
   canCloudRestore.value ? '从云端完整回读校验后恢复，并先显示差异预览' : '当前无法从云端恢复（网盘未连接、没有完整快照或游戏运行中）',
@@ -221,6 +220,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <p class="local-saves-copy">
                 {{ cloudConnected ? `已连接 ${storage.provider ?? '本机 OpenList / WebDAV'}（启动时状态来自上次验证）。这里只显示清单合法且归档大小匹配的云端快照；恢复前会重新独立完整回读并逐文件解包校验。` : '网盘未连接：不会列出或下载任何云端快照，也不会把本机快照伪装成云端备份。' }}
               </p>
+              <div class="cloud-backup-row">
+                <button
+                  class="btn btn-primary btn-small"
+                  type="button"
+                  :disabled="!canCloudBackup"
+                  :title="cloudBackupTitle"
+                  data-testid="cloud-backup"
+                  @click="emit('cloudBackup')"
+                >
+                  上传云备份（保留本地）…
+                </button>
+                <span class="rule-note">先上传再独立完整回读校验；成功后云端新增可恢复快照，本地存档不删除。</span>
+              </div>
               <div v-if="cloudError" class="form-error local-saves-error" role="alert">
                 <span aria-hidden="true">!</span>
                 <p>{{ cloudError }}</p>
@@ -244,7 +256,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 </li>
               </ul>
               <p v-else-if="cloudConnected && cloudLoaded && !cloudError" class="local-saves-empty" data-testid="cloud-snapshots-empty">
-                网盘里还没有这款游戏的完整快照。连接成功不等于已有云端备份；请先使用“上传并释放空间”。
+                网盘里还没有这款游戏的完整快照。连接成功不等于已有云端备份；请先使用“上传云备份（保留本地）”。
               </p>
             </section>
 
@@ -304,27 +316,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             </button>
           </section>
 
-          <section class="local-saves-section local-offload-section" aria-labelledby="local-offload-title">
-            <div class="local-saves-section-head">
-              <h3 id="local-offload-title">上传到网盘并释放本地空间</h3>
-            </div>
-            <p class="local-saves-copy">
-              将当前进度冻结打包并流式上传到已连接的网盘，再由独立新连接完整回读、核对摘要并逐文件隔离解包；只有全部校验通过才移除本地登记存档。任一步失败或源在打包后发生变化都会保留本地文件。
-            </p>
-            <button
-              class="btn btn-primary btn-small"
-              type="button"
-              :disabled="!canOffload"
-              :title="offloadTitle"
-              data-testid="local-offload"
-              @click="emit('offload')"
-            >
-              上传并释放空间…
-            </button>
-            <p v-if="!cloudConnected" class="rule-note">需先连接本机 OpenList / WebDAV；当前未连接，不会上传或删除。</p>
-          </section>
-
-          <p class="local-saves-note">卸载清理尚未启用 · 需单独授权；上传并释放需先连接网盘并逐项确认。</p>
+          <p class="local-saves-note">上传云备份只新增云端快照，不会删除本地存档；云端历史不会自动清空。</p>
         </div>
       </section>
     </div>

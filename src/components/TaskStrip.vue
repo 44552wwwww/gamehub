@@ -35,12 +35,12 @@ type TaskOutcome = 'success' | 'partial' | 'failed' | 'cancelled' | 'unknown'
 
 const ACTION_TEXT: Record<string, string> = {
   BACKUP: '备份存档',
-  OFFLOAD: '上传并释放空间',
+  CLOUD_BACKUP: '上传云备份（保留本地）',
   RESTORE: '恢复存档',
   RESTORE_AND_LAUNCH: '恢复并启动',
   CLEAR_LOCAL: '清空本地存档',
   UNDO_CLEAR: '撤销清空',
-  UNINSTALL: '卸载与清理',
+  DELETE_GAME: '删除游戏',
 }
 
 const STATE_TEXT: Record<string, string> = {

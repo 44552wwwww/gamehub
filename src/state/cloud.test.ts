@@ -8,7 +8,7 @@ const CONNECTED: StorageStatus = {
 const SUMMARY: GameSummary = {
   gameId: 'g1', revision: 1, name: 'Cloud fixture', iconId: null, iconUrl: null,
   installState: 'INSTALLED', processState: 'STOPPED', saveState: 'LOCAL', cloudState: 'AVAILABLE',
-  allowedActions: ['LAUNCH', 'BACKUP', 'OFFLOAD', 'RESTORE'], primaryAction: 'LAUNCH', rulesVersion: 1,
+  allowedActions: ['LAUNCH', 'BACKUP', 'CLOUD_BACKUP', 'RESTORE'], primaryAction: 'LAUNCH', rulesVersion: 1,
 }
 const DETAIL: GameDetail = {
   ...SUMMARY, programPath: 'C:\\Games\\fixture.exe', roots: [], posterId: null, posterUrl: null,

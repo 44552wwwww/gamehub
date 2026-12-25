@@ -7,6 +7,7 @@ import GameDetail from './components/GameDetail.vue'
 import GameEditor from './components/GameEditor.vue'
 import GameList from './components/GameList.vue'
 import LocalSaveDialog from './components/LocalSaveDialog.vue'
+import DeleteGameDialog from './components/DeleteGameDialog.vue'
 import StorageDialog from './components/StorageDialog.vue'
 import TaskStrip from './components/TaskStrip.vue'
 import * as ipc from './ipc/client'
@@ -48,6 +49,7 @@ const taskStore = createTaskStore({ getTask: (taskId) => ipc.getTask({ taskId })
 const editor = ref<{ key: number; gameId: string | null; game: GameDetailModel | null } | null>(null)
 const unlinkTarget = ref<{ gameId: string; name: string } | null>(null)
 const storageOpen = ref(false)
+const deleteGameId = ref<string | null>(null)
 const unlinking = ref(false)
 
 /** 提起预检时冻结的请求参数：计划过期或目标变化后，用同一份参数重新预检。 */
@@ -105,6 +107,9 @@ const selectedLocalSaves = computed(() => {
 
 const localSavesGame = computed<GameDetailModel | null>(() =>
   localSavesGameId.value ? (state.detailsById[localSavesGameId.value] ?? null) : null,
+)
+const deleteGame = computed<GameDetailModel | null>(() =>
+  deleteGameId.value ? (state.detailsById[deleteGameId.value] ?? null) : null,
 )
 const localSavesView = computed(() => {
   const gameId = localSavesGameId.value
@@ -194,6 +199,13 @@ async function refreshAfterTask(task: TaskView): Promise<void> {
   const run = (async () => {
     try {
       // refreshGame 同时更新 gamesById（左栏摘要）与 detailsById；快照/恢复项按同一 gameId 强制重读。
+      if (task.action === 'DELETE_GAME') {
+        await reloadLibrary()
+        if (!state.gamesById[gameId]) {
+          store.forgetGame(gameId)
+          return
+        }
+      }
       await store.refreshGame(gameId)
       await store.loadLocalSaves(gameId, true)
       await store.loadCloudSnapshots(gameId, true)
@@ -283,6 +295,23 @@ async function openLocalSaves(gameId: string): Promise<void> {
   await store.loadCloudSnapshots(gameId, true)
 }
 
+async function openDeleteGame(gameId: string): Promise<void> {
+  if (localSavesGameId.value) return
+  let game = state.detailsById[gameId]
+  if (!game) game = (await store.refreshGame(gameId)) ?? undefined
+  if (game) deleteGameId.value = gameId
+}
+
+function closeDeleteGame(): void {
+  deleteGameId.value = null
+}
+
+function onDeleteTaskStarted(task: TaskView): void {
+  taskStore.replaceTask(task)
+  deleteGameId.value = null
+  if (task.state === 'FINISHED') void refreshAfterTask(task)
+}
+
 function closeLocalSaves(): void {
   if (pendingConfirm.value || confirmBusy.value) return
   planRequestSeq += 1
@@ -346,10 +375,10 @@ function beginUndoClear(recoveryId: string): void {
   })
 }
 
-function beginOffload(): void {
+function beginCloudBackup(): void {
   const game = localSavesGame.value
   if (!game) return
-  void requestPlan({ gameId: game.gameId, gameName: game.name, action: 'OFFLOAD' })
+  void requestPlan({ gameId: game.gameId, gameName: game.name, action: 'CLOUD_BACKUP' })
 }
 
 function beginCloudSnapshotAction(
@@ -643,6 +672,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           @unlink="askUnlink"
           @open-local-saves="openLocalSaves"
           @open-storage="storageOpen = true"
+          @delete-game="openDeleteGame"
         />
         <div v-else-if="selectedGame" class="detail-loading" role="status">
           <p class="muted">正在读取“{{ selectedGame.name }}”的详情…</p>
@@ -699,9 +729,17 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @clear-local="beginLocalAction('CLEAR_LOCAL')"
       @undo-clear="beginUndoClear"
       @retry-cloud="retryCloudSnapshots"
-      @offload="beginOffload"
+      @cloud-backup="beginCloudBackup"
       @restore-cloud="(snapshotId) => beginCloudSnapshotAction('RESTORE', snapshotId)"
       @restore-cloud-launch="(snapshotId) => beginCloudSnapshotAction('RESTORE_AND_LAUNCH', snapshotId)"
+    />
+
+    <DeleteGameDialog
+      v-if="deleteGame"
+      :key="deleteGame.gameId"
+      :game="deleteGame"
+      @close="closeDeleteGame"
+      @started="onDeleteTaskStarted"
     />
 
     <ActionConfirmDialog

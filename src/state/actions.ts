@@ -11,12 +11,12 @@ import { formatBytes } from '../utils/format'
 /** 用户可见的动作名（与 TaskStrip 的任务标题分开：这里是确认前的动作名）。 */
 export const ACTION_LABELS: Record<JobAction, string> = {
   BACKUP: '备份当前进度',
-  OFFLOAD: '上传并释放空间',
+  CLOUD_BACKUP: '上传云备份（保留本地）',
   RESTORE: '恢复本地快照',
   RESTORE_AND_LAUNCH: '恢复并启动',
   CLEAR_LOCAL: '清空本地进度',
   UNDO_CLEAR: '撤销清空',
-  UNINSTALL: '卸载与清理',
+  DELETE_GAME: '删除游戏',
 }
 
 export function actionLabel(action: string): string {
@@ -25,7 +25,7 @@ export function actionLabel(action: string): string {
 
 /** 只有真正会删除本地内容的动作才使用危险色。 */
 export function isDangerAction(action: string): boolean {
-  return action === 'CLEAR_LOCAL' || action === 'UNINSTALL' || action === 'OFFLOAD'
+  return action === 'CLEAR_LOCAL' || action === 'DELETE_GAME'
 }
 
 export function submitLabel(action: string): string {
@@ -40,8 +40,10 @@ export function submitLabel(action: string): string {
       return '清空本地存档'
     case 'UNDO_CLEAR':
       return '确认撤销清空'
-    case 'OFFLOAD':
-      return '确认上传并释放'
+    case 'CLOUD_BACKUP':
+      return '开始上传云备份'
+    case 'DELETE_GAME':
+      return '确认删除游戏'
     default:
       return '确认'
   }
@@ -62,13 +64,13 @@ const CONFIRMATION_COPY: Record<string, { label: string; hint: string }> = {
     label: '我确认清空本地存档；清空前会在本机保留可撤销的恢复副本',
     hint: '清空的是已登记的本地存档文件，不会删除游戏程序或配图。',
   },
-  REMOVE_LOCAL_AFTER_VERIFY: {
-    label: '我确认在校验通过后移除本地副本',
-    hint: '只有回读校验通过才会移除本地内容。',
+  DELETE_GAME: {
+    label: '我确认删除此游戏的本体文件、本地登记存档和游戏卡片',
+    hint: '云端快照、本地快照和恢复包会保留作为最后保护；此操作不能撤销。',
   },
-  UNINSTALL: {
-    label: '我确认卸载并清理',
-    hint: '卸载需要单独授权。',
+  DELETE_WITHOUT_CLOUD_BACKUP: {
+    label: '我确认此游戏没有云备份：本地存档删除后无法找回，未来只能重新开始',
+    hint: '没有可恢复的云快照，本地存档永久删除。',
   },
 }
 

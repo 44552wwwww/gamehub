@@ -28,6 +28,7 @@ const emit = defineEmits<{
   unlink: [gameId: string]
   openLocalSaves: [gameId: string]
   openStorage: []
+  deleteGame: [gameId: string]
 }>()
 
 const moreOpen = ref(false)
@@ -422,7 +423,7 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
             </div>
           </div>
           <p class="local-saves-entry-summary" data-testid="local-saves-summary">{{ localSavesSummary }}</p>
-          <p class="local-saves-entry-note">上传并释放需连接网盘；卸载清理尚未启用 · 需单独授权</p>
+          <p class="local-saves-entry-note">上传云备份只新增云端快照，不会删除本地存档</p>
         </div>
         <button class="btn btn-quiet-bordered btn-small" type="button" @click="emit('openLocalSaves', game.gameId)">本地存档</button>
       </section>
@@ -431,6 +432,15 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
         <div class="detail-footer-left">
           <button v-if="allows('CHANGE_POSTER')" class="btn btn-secondary" type="button" @click="emit('changePoster', game.gameId)">更换海报</button>
           <button v-if="allows('EDIT')" class="btn btn-quiet-bordered" type="button" @click="emit('edit', game.gameId)">编辑游戏</button>
+          <button
+            v-if="allows('DELETE_GAME')"
+            class="btn btn-danger btn-small delete-game-trigger"
+            type="button"
+            title="删除游戏本体、本地登记存档与卡片；云端/本地备份保留"
+            @click="emit('deleteGame', game.gameId)"
+          >
+            删除游戏…
+          </button>
         </div>
         <div v-if="hasMoreActions" ref="moreWrap" class="more-wrap">
           <button ref="moreButton" class="btn btn-quiet-bordered" type="button" :aria-expanded="moreOpen" aria-haspopup="menu" @click="toggleMore">

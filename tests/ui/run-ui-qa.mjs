@@ -1298,8 +1298,8 @@ async function scenarioLocalActions(browser) {
       const entryText = await entry.innerText()
       check(entryText.includes('本地快照（仅本机，不是网盘）'), '详情本地存档区明确“本地快照（仅本机，不是网盘）”')
       check(
-        entryText.includes('上传并释放需连接网盘；卸载清理尚未启用 · 需单独授权'),
-        '详情注明上传释放需连接网盘、卸载清理尚未启用',
+        entryText.includes('上传云备份只新增云端快照，不会删除本地存档'),
+        '详情注明上传云备份只新增云端快照、不删除本地',
       )
       check(
         (await entry.locator('button').count()) === 1 && (await entry.locator('button').innerText()).trim() === '本地存档',
@@ -1338,10 +1338,10 @@ async function scenarioLocalActions(browser) {
         (await localDialog.locator('[data-testid="recovery-empty"]').innerText()).includes('没有可撤销的清空恢复项'),
         '可撤销恢复项空列表有明确空态',
       )
-      check(await localDialog.locator('[data-testid="local-offload"]').isDisabled(), '网盘未连接时上传释放按钮禁用')
+      check(await localDialog.locator('[data-testid="cloud-backup"]').isDisabled(), '网盘未连接时上传云备份按钮禁用')
       check(
-        (await localDialog.innerText()).includes('上传并释放需先连接网盘并逐项确认'),
-        '本地存档弹窗注明上传释放需先连接网盘并逐项确认',
+        (await localDialog.innerText()).includes('上传云备份只新增云端快照，不会删除本地存档；云端历史不会自动清空。'),
+        '本地存档弹窗注明上传云备份不删除本地存档',
       )
 
       // ---------- BACKUP ----------

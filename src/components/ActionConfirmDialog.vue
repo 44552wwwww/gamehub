@@ -86,9 +86,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <p v-if="plan.action === 'BACKUP'" class="plan-note">
             这是本机受管快照，保存在本机应用数据目录，不是网盘备份，也不会自动上传。
           </p>
-          <p v-if="plan.action === 'OFFLOAD'" class="danger-callout">
-            <strong>先上传、再独立回读校验，全部通过后才会删除本地登记存档。</strong>
-            任一步失败、校验不一致或源在打包后变化都会保留本地文件；不会执行卸载，也不会删除游戏程序或配图。
+          <p v-if="plan.action === 'CLOUD_BACKUP'" class="plan-note">
+            先冻结打包当前本地存档并上传，再用新连接完整回读、核对摘要并逐文件解包校验。成功后云端新增可恢复快照，<strong>本地存档保持不动</strong>；失败、校验不一致或结果未知也不会删除本地文件。
           </p>
 
           <div v-if="preview" class="restore-preview" data-testid="restore-preview">
