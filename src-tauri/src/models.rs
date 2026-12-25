@@ -158,6 +158,10 @@ pub struct GameSummary {
     pub save_state: SaveState,
     pub cloud_state: CloudState,
     pub cloud_latest_backup_at: Option<String>,
+    #[serde(default)]
+    pub playtime_seconds: u64,
+    #[serde(default)]
+    pub last_played_at: Option<String>,
     pub allowed_actions: Vec<GameAction>,
     pub primary_action: PrimaryAction,
     pub rules_version: u64,
@@ -176,6 +180,10 @@ pub struct GameDetail {
     pub save_state: SaveState,
     pub cloud_state: CloudState,
     pub cloud_latest_backup_at: Option<String>,
+    #[serde(default)]
+    pub playtime_seconds: u64,
+    #[serde(default)]
+    pub last_played_at: Option<String>,
     pub allowed_actions: Vec<GameAction>,
     pub primary_action: PrimaryAction,
     pub rules_version: u64,

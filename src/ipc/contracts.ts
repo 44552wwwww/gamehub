@@ -79,6 +79,8 @@ export interface GameSummary {
   saveState: SaveState
   cloudState: CloudState
   cloudLatestBackupAt?: string | null
+  playtimeSeconds?: number
+  lastPlayedAt?: string | null
   allowedActions: GameAction[]
   primaryAction: PrimaryAction
   rulesVersion: number

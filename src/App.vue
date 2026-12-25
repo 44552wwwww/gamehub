@@ -160,7 +160,6 @@ watch(
   (gameId) => {
     if (gameId) {
       void store.loadLocalSaves(gameId)
-      void store.loadCloudSnapshots(gameId)
     }
   },
 )

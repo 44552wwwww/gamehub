@@ -147,6 +147,20 @@ const backupTimeText = computed(() =>
 const backupTimeHint = computed(() =>
   latestCloudBackupAt.value ? '最近一次成功校验的云端备份' : '首次云端备份后显示',
 )
+function formatPlaytime(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds))
+  if (safe < 60) return safe > 0 ? `${safe} 秒` : '尚无记录'
+  const hours = Math.floor(safe / 3600)
+  const minutes = Math.floor((safe % 3600) / 60)
+  if (hours > 0) return minutes > 0 ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`
+  return `${minutes} 分钟`
+}
+const playtimeText = computed(() => formatPlaytime(props.game.playtimeSeconds ?? 0))
+const playtimeHint = computed(() =>
+  props.game.lastPlayedAt
+    ? `上次 ${formatDateTime(props.game.lastPlayedAt)}`
+    : '从 GameHub 启动后开始统计',
+)
 
 const TRANSFER_TEXT: Record<string, string> = {
   BACKUP: '备份中',
@@ -398,6 +412,16 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
           </div>
           <strong data-testid="backup-time">{{ backupTimeText }}</strong>
           <span class="muted">{{ backupTimeHint }}</span>
+        </div>
+        <div class="status-card">
+          <div class="status-label">
+            <span class="status-icon status-icon-green" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.6" /><path d="M12 7.5V12l3 1.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+            </span>
+            游戏时长
+          </div>
+          <strong data-testid="playtime-total">{{ playtimeText }}</strong>
+          <span class="muted">{{ playtimeHint }}</span>
         </div>
         <div class="status-card">
           <div class="status-label">

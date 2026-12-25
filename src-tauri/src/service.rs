@@ -61,6 +61,7 @@ pub struct AppService {
     tracked: HashMap<String, TrackedProcess>,
     process_store_error: Option<ApiError>,
     tracking_dirty: bool,
+    playtime: crate::playtime::PlaytimeStore,
     /// DELETE_GAME 的官方卸载器执行器；生产是真实 Command，测试可替换为 fake。
     pub(crate) official_runner: Arc<dyn crate::game_delete::OfficialUninstaller>,
 }
@@ -299,6 +300,7 @@ impl AppService {
         } else {
             None
         };
+        let playtime = crate::playtime::PlaytimeStore::open(&data_dir);
         let mut service = Self {
             data_dir,
             library,
@@ -309,6 +311,7 @@ impl AppService {
             tracked,
             process_store_error,
             tracking_dirty: false,
+            playtime,
             official_runner: Arc::new(crate::game_delete::SystemOfficialUninstaller),
         };
         service.reap_processes();
@@ -485,6 +488,7 @@ impl AppService {
         }
         if !exited.is_empty() {
             for game_id in exited {
+                self.playtime.finish(&game_id, Local::now());
                 self.tracked.remove(&game_id);
             }
             self.tracking_dirty = true;
@@ -563,6 +567,7 @@ impl AppService {
         // 启动/摘要只读本地持久化的“上次验证/最近索引”，不联网、不虚报实时连接。
         let storage_connected = crate::cloud::active_binding_is_verified(&self.data_dir);
         let cloud_state = crate::cloud::cached_cloud_state(&self.data_dir, &stored.game_id);
+        let (playtime_seconds, last_played_at) = self.playtime.summary(&stored.game_id);
         let cloud_latest_backup_at =
             crate::cloud::cached_cloud_snapshots(&self.data_dir, &stored.game_id, None)
                 .into_iter()
@@ -598,6 +603,8 @@ impl AppService {
             save_state: stored.save_state,
             cloud_state,
             cloud_latest_backup_at,
+            playtime_seconds,
+            last_played_at,
             allowed_actions,
             primary_action,
             rules_version: stored.rules_version,
@@ -617,6 +624,8 @@ impl AppService {
             save_state: summary.save_state,
             cloud_state: summary.cloud_state,
             cloud_latest_backup_at: summary.cloud_latest_backup_at,
+            playtime_seconds: summary.playtime_seconds,
+            last_played_at: summary.last_played_at,
             allowed_actions: summary.allowed_actions,
             primary_action: summary.primary_action,
             rules_version: summary.rules_version,
@@ -1681,6 +1690,7 @@ impl AppService {
         // The pending record is already durable. If this update cannot be saved, the
         // current session still tracks the child and the next restart stays conservative.
         let _ = self.persist_tracking();
+        self.playtime.begin(&stored.game_id, Local::now());
         Ok(LaunchGameResult {
             game_id: stored.game_id.clone(),
             launched: true,
