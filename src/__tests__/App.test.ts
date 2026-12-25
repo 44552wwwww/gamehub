@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import App from '../App.vue'
+import GameEditor from '../components/GameEditor.vue'
+import type { Bootstrap, GameDetail, GameSummary, StorageStatus } from '../ipc/contracts'
+
+vi.mock('../ipc/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../ipc/client')>()
+  return {
+    ...actual,
+    getBootstrap: vi.fn(),
+    getGame: vi.fn(),
+    beginEdit: vi.fn(),
+    cancelEdit: vi.fn(),
+    pickLocal: vi.fn(),
+    previewArtwork: vi.fn(),
+    saveGame: vi.fn(),
+    unlinkGame: vi.fn(),
+    launchGame: vi.fn(),
+    openLocation: vi.fn(),
+  }
+})
+
+import * as ipc from '../ipc/client'
+
+const STORAGE: StorageStatus = {
+  state: 'DISCONNECTED',
+  provider: null,
+  message: '未连接网盘',
+  connectedAt: null,
+}
+
+const GAME_ID = 'game-1'
+
+function summary(name: string, revision = 1): GameSummary {
+  return {
+    gameId: GAME_ID,
+    revision,
+    name,
+    iconId: null,
+    iconUrl: null,
+    installState: 'INSTALLED',
+    processState: 'STOPPED',
+    saveState: 'LOCAL',
+    cloudState: 'DISCONNECTED',
+    allowedActions: ['LAUNCH', 'EDIT', 'UNLINK', 'CHANGE_POSTER', 'CHANGE_ICON', 'OPEN_LOCATION'],
+    primaryAction: 'LAUNCH',
+    rulesVersion: 1,
+  }
+}
+
+function detail(name: string, revision = 1): GameDetail {
+  return {
+    ...summary(name, revision),
+    programPath: 'D:\\GameHubFixtures\\Games\\FogValley\\FogValley.exe',
+    roots: [{ rootId: 'root-1', kind: 'DIRECTORY', path: 'D:\\GameHubFixtures\\SaveData\\FogValley' }],
+    posterId: null,
+    posterUrl: null,
+    posterFocus: { x: 0.5, y: 0.5 },
+    createdAt: '2026-12-25T19:00:00+08:00',
+    updatedAt: '2026-12-25T19:00:00+08:00',
+  }
+}
+
+function bootstrap(games: GameSummary[]): Bootstrap {
+  return { schemaVersion: '1.0', games, storage: STORAGE, tasks: [] }
+}
+
+async function settle(): Promise<void> {
+  await flushPromises()
+  await nextTick()
+  await flushPromises()
+  await nextTick()
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+})
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('App 空库与纯文本渲染', () => {
+  it('空库只显示添加入口：主区域只有“添加游戏”，顶栏显示添加 / 找回 / 网盘未连接', async () => {
+    vi.mocked(ipc.getBootstrap).mockResolvedValue(bootstrap([]))
+    const wrapper = mount(App, { attachTo: document.body })
+    await settle()
+
+    expect(wrapper.find('.empty-library').exists()).toBe(true)
+    const mainButtons = wrapper.findAll('.empty-library .empty-card button')
+    expect(mainButtons).toHaveLength(1)
+    expect(mainButtons[0]!.text()).toContain('添加游戏')
+    expect(wrapper.find('.empty-library').text()).not.toContain('从网盘找回')
+    expect(wrapper.find('.empty-library').text()).not.toContain('上传')
+    expect(wrapper.find('.game-list').exists()).toBe(false)
+    expect(wrapper.find('.game-detail').exists()).toBe(false)
+
+    const topbar = wrapper.find('.topbar').text()
+    expect(topbar).toContain('添加游戏')
+    expect(topbar).toContain('从网盘找回')
+    expect(wrapper.find('.storage-chip').text()).toContain('网盘：未连接')
+    expect(wrapper.find('.storage-chip').classes()).toContain('is-disconnected')
+
+    expect(ipc.getBootstrap).toHaveBeenCalledTimes(1)
+    expect(ipc.getGame).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('业务失败后编辑器不关闭，错误文案按纯文本节点渲染（不解析 HTML）', async () => {
+    vi.mocked(ipc.beginEdit).mockResolvedValue({ editId: 'draft-1' })
+    // 卸载时 beforeUnmount 会尝试清理未完成的草稿；给 mock 一个正常的 Promise。
+    vi.mocked(ipc.cancelEdit).mockResolvedValue({ cancelled: true })
+    vi.mocked(ipc.pickLocal).mockImplementation(async (input) => ({
+      selection: {
+        selectionId: 'selection-program',
+        path: 'D:\\GameHubFixtures\\Games\\Duplicate\\Duplicate.exe',
+        fileName: 'Duplicate.exe',
+        purpose: input.purpose,
+      },
+    }))
+    const message = '<img src=x onerror="window.__gamehubXss=1">这个程序已登记为“旧港来信”。无需重复添加，可以直接编辑原记录'
+    vi.mocked(ipc.saveGame).mockRejectedValue(
+      new ipc.IpcBusinessError({
+        code: 'PROGRAM_ALREADY_REGISTERED',
+        message,
+        next: 'OPEN_EXISTING_GAME',
+        taskId: null,
+      }),
+    )
+
+    const wrapper = mount(GameEditor, { props: { game: null }, attachTo: document.body })
+    await settle()
+    expect(document.querySelector('.editor-modal')).not.toBeNull()
+
+    const pickButton = document.querySelector('.path-picker button') as HTMLButtonElement
+    expect(pickButton.disabled).toBe(false)
+    pickButton.click()
+    await settle()
+    const nameInput = document.querySelector('#game-name') as HTMLInputElement
+    expect(nameInput.value).toBe('Duplicate')
+    nameInput.value = '重复测试游戏'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+
+    const form = document.querySelector('.editor-form') as HTMLFormElement
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await settle()
+
+    expect(ipc.saveGame).toHaveBeenCalledTimes(1)
+    const errorParagraph = document.querySelector('.form-error p')
+    expect(errorParagraph).not.toBeNull()
+    expect(errorParagraph!.textContent).toBe(message)
+    expect(errorParagraph!.children).toHaveLength(0)
+    expect(document.querySelector('.form-error img')).toBeNull()
+    expect((window as unknown as Record<string, unknown>).__gamehubXss).toBeUndefined()
+
+    // 业务失败没有关闭编辑器，也保留了用户输入。
+    expect(document.querySelector('.editor-modal')).not.toBeNull()
+    expect((document.querySelector('#game-name') as HTMLInputElement).value).toBe('重复测试游戏')
+    expect(document.querySelector('.editor-footer .btn-primary')?.textContent).toContain('保存游戏')
+    expect((document.querySelector('.form-error') as HTMLElement).getAttribute('role')).toBe('alert')
+    wrapper.unmount()
+  })
+
+  it('编辑保存后强制刷新详情：标题与列表都显示新名称（回归旧详情缓存）', async () => {
+    let saved = false
+    vi.mocked(ipc.getBootstrap).mockImplementation(async () =>
+      bootstrap([saved ? summary('雾谷纪行：重制版', 2) : summary('雾谷纪行')]),
+    )
+    vi.mocked(ipc.getGame).mockImplementation(async () => ({
+      game: saved ? detail('雾谷纪行：重制版', 2) : detail('雾谷纪行'),
+    }))
+    vi.mocked(ipc.beginEdit).mockResolvedValue({ editId: 'draft-edit' })
+    vi.mocked(ipc.cancelEdit).mockResolvedValue({ cancelled: true })
+    vi.mocked(ipc.saveGame).mockImplementation(async () => {
+      saved = true
+      return { game: detail('雾谷纪行：重制版', 2) }
+    })
+
+    const wrapper = mount(App, { attachTo: document.body })
+    await settle()
+    expect(wrapper.find('.game-detail h1').text()).toBe('雾谷纪行')
+
+    const editButton = wrapper.findAll('.detail-footer-left button').find((button) => button.text().includes('编辑游戏'))
+    expect(editButton).toBeDefined()
+    await editButton!.trigger('click')
+    await settle()
+    expect(document.querySelector('.editor-modal')).not.toBeNull()
+
+    const nameInput = document.querySelector('#game-name') as HTMLInputElement
+    expect(nameInput.value).toBe('雾谷纪行')
+    nameInput.value = '雾谷纪行：重制版'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    const form = document.querySelector('.editor-form') as HTMLFormElement
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await settle()
+    await settle()
+
+    expect(ipc.saveGame).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.game-detail h1').text()).toBe('雾谷纪行：重制版')
+    expect(wrapper.find('.game-item-name').text()).toBe('雾谷纪行：重制版')
+    // 初次读取 1 次 + 保存后强制刷新 1 次；旧详情缓存不能让界面停在旧值。
+    expect(ipc.getGame).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+})

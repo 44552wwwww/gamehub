@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { GameAction, GameDetail, PrimaryAction, StorageStatus } from '../ipc/contracts'
 
 const props = defineProps<{
@@ -16,12 +16,16 @@ const emit = defineEmits<{
 }>()
 
 const moreOpen = ref(false)
+const moreMenuStyle = ref<Record<string, string>>({})
+const moreWrap = ref<HTMLElement | null>(null)
+const moreButton = ref<HTMLButtonElement | null>(null)
+const moreMenu = ref<HTMLElement | null>(null)
 const expandedPaths = ref(new Set<string>())
 
 watch(
   () => props.game.gameId,
   () => {
-    moreOpen.value = false
+    closeMenu()
     expandedPaths.value = new Set()
   },
 )
@@ -129,12 +133,72 @@ function togglePath(key: string): void {
   expandedPaths.value = next
 }
 
-function toggleMore(): void {
-  moreOpen.value = !moreOpen.value
+const hasMoreActions = computed(() => allows('EDIT') || allows('OPEN_LOCATION') || allows('UNLINK'))
+
+watch(hasMoreActions, (has) => {
+  if (!has) closeMenu()
+})
+
+function closeMenu(): void {
+  moreOpen.value = false
 }
 
+/** 菜单位于 body（fixed 定位）并夹在视口内，避免被详情滚动容器裁切。 */
+async function placeMoreMenu(): Promise<void> {
+  await nextTick()
+  const button = moreButton.value
+  const menu = moreMenu.value
+  if (!button || !menu) return
+  const rect = button.getBoundingClientRect()
+  const menuRect = menu.getBoundingClientRect()
+  const gap = 6
+  const margin = 8
+  let left = rect.right - menuRect.width
+  left = Math.max(margin, Math.min(left, window.innerWidth - menuRect.width - margin))
+  let top = rect.bottom + gap
+  if (top + menuRect.height > window.innerHeight - margin) top = rect.top - gap - menuRect.height
+  top = Math.max(margin, Math.min(top, window.innerHeight - menuRect.height - margin))
+  moreMenuStyle.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }
+}
+
+function toggleMore(): void {
+  moreOpen.value = !moreOpen.value
+  if (moreOpen.value) void placeMoreMenu()
+}
+
+function onWindowClick(event: MouseEvent): void {
+  if (!moreOpen.value) return
+  const target = event.target as Node | null
+  if (target && (moreMenu.value?.contains(target) || moreWrap.value?.contains(target))) return
+  closeMenu()
+}
+
+function onWindowKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || !moreOpen.value) return
+  closeMenu()
+  moreButton.value?.focus()
+}
+
+function onViewportChange(): void {
+  if (moreOpen.value) closeMenu()
+}
+
+onMounted(() => {
+  window.addEventListener('click', onWindowClick)
+  window.addEventListener('keydown', onWindowKeydown)
+  window.addEventListener('resize', onViewportChange)
+  window.addEventListener('scroll', onViewportChange, true)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('click', onWindowClick)
+  window.removeEventListener('keydown', onWindowKeydown)
+  window.removeEventListener('resize', onViewportChange)
+  window.removeEventListener('scroll', onViewportChange, true)
+})
+
 function pick(action: 'edit' | 'location' | 'unlink'): void {
-  moreOpen.value = false
+  closeMenu()
   if (action === 'edit') emit('edit', props.game.gameId)
   else if (action === 'location') emit('openLocation', props.game.gameId)
   else emit('unlink', props.game.gameId)
@@ -293,17 +357,20 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
           <button v-if="allows('CHANGE_POSTER')" class="btn btn-secondary" type="button" @click="emit('changePoster', game.gameId)">更换海报</button>
           <button v-if="allows('EDIT')" class="btn btn-quiet-bordered" type="button" @click="emit('edit', game.gameId)">编辑游戏</button>
         </div>
-        <div class="more-wrap">
-          <button class="btn btn-quiet-bordered" type="button" :aria-expanded="moreOpen" aria-haspopup="menu" @click="toggleMore">
+        <div v-if="hasMoreActions" ref="moreWrap" class="more-wrap">
+          <button ref="moreButton" class="btn btn-quiet-bordered" type="button" :aria-expanded="moreOpen" aria-haspopup="menu" @click="toggleMore">
             更多 <span aria-hidden="true">⌄</span>
           </button>
-          <div v-if="moreOpen" class="more-menu" role="menu">
-            <button v-if="allows('EDIT')" type="button" role="menuitem" @click="pick('edit')">编辑游戏与外观</button>
-            <button v-if="allows('OPEN_LOCATION')" type="button" role="menuitem" @click="pick('location')">{{ game.installState === 'INSTALLED' ? '打开程序位置' : '打开登记位置' }}</button>
-            <button v-if="allows('UNLINK')" class="danger-item" type="button" role="menuitem" @click="pick('unlink')">移出列表</button>
-          </div>
         </div>
       </div>
     </section>
+
+    <Teleport to="body">
+      <div v-if="moreOpen && hasMoreActions" ref="moreMenu" class="more-menu more-menu-floating" role="menu" :style="moreMenuStyle">
+        <button v-if="allows('EDIT')" type="button" role="menuitem" @click="pick('edit')">编辑游戏与外观</button>
+        <button v-if="allows('OPEN_LOCATION')" type="button" role="menuitem" @click="pick('location')">{{ game.installState === 'INSTALLED' ? '打开程序位置' : '打开登记位置' }}</button>
+        <button v-if="allows('UNLINK')" class="danger-item" type="button" role="menuitem" @click="pick('unlink')">移出列表</button>
+      </div>
+    </Teleport>
   </article>
 </template>

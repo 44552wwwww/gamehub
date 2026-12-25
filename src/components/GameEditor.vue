@@ -83,6 +83,15 @@ const iconUrl = computed(() => {
   return props.game?.iconUrl ?? null
 })
 const hasPoster = computed(() => Boolean(posterUrl.value))
+const posterPreviewStyle = computed(() =>
+  posterUrl.value
+    ? {
+        backgroundImage: `url(${posterUrl.value})`,
+        // 让拖动调整的可见区域在预览中立即可见，而不是保存后才生效。
+        backgroundPosition: `${Math.round(posterFocus.x * 100)}% ${Math.round(posterFocus.y * 100)}%`,
+      }
+    : undefined,
+)
 const iconLetter = computed(() => Array.from(name.value.trim())[0] ?? 'G')
 
 function uid(prefix: string): string {
@@ -435,7 +444,7 @@ onBeforeUnmount(() => {
                   <div
                     class="poster-drop"
                     :class="{ draggable: hasPoster, dragging }"
-                    :style="posterUrl ? { backgroundImage: `url(${posterUrl})` } : undefined"
+                    :style="posterPreviewStyle"
                     @pointerdown="beginPosterDrag"
                     @pointermove="movePosterDrag"
                     @pointerup="endPosterDrag"

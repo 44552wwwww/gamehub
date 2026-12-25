@@ -1017,10 +1017,7 @@ h3 {
   position: relative;
 }
 
-.more-wrap .more-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
+.more-menu-floating {
   min-width: 168px;
 }
 
@@ -1816,7 +1813,8 @@ h3 {
   position: fixed;
   z-index: 800;
   right: 22px;
-  bottom: 22px;
+  /* 避开详情底部固定在视口下沿的“更换海报 / 编辑游戏 / 更多”操作区，提示不遮挡按钮。 */
+  bottom: 100px;
   display: flex;
   align-items: flex-start;
   gap: 12px;

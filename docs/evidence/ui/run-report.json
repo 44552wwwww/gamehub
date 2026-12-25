@@ -1,0 +1,207 @@
+{
+  "generatedAt": "2026-12-25T11:31:48.867Z",
+  "node": "v24.16.0",
+  "browser": "Microsoft Edge headless via playwright-core",
+  "edgeExecutable": "msedge.exe",
+  "baseUrl": "http://127.0.0.1:1420/",
+  "viewports": {
+    "main": {
+      "width": 1120,
+      "height": 720
+    },
+    "minimum": {
+      "width": 900,
+      "height": 600
+    }
+  },
+  "checksPassed": 222,
+  "scenarios": [
+    {
+      "name": "回退配图详情：海报回退、列表图标回退、长路径截断可展开、右键菜单",
+      "ok": true,
+      "checks": 28
+    },
+    {
+      "name": "主流程：空库→添加→取消不改旧图→编辑保存→网盘说明→更多→移出→空库",
+      "ok": true,
+      "checks": 115
+    },
+    {
+      "name": "最小窗口 900×600：详情 / 更多菜单 / 编辑器 / 空库不溢出",
+      "ok": true,
+      "checks": 33
+    },
+    {
+      "name": "业务错误：PROGRAM_ALREADY_REGISTERED / ROOT_MIXED_DIRECTORY 留在编辑器并显示纯文本，可修正后保存",
+      "ok": true,
+      "checks": 23
+    },
+    {
+      "name": "启动：launch_game → 运行中状态，运行中不提供编辑或空的更多菜单",
+      "ok": true,
+      "checks": 13
+    },
+    {
+      "name": "读取失败：get_bootstrap 业务失败显示错误页，不创建空库；重试后恢复",
+      "ok": true,
+      "checks": 10
+    }
+  ],
+  "screenshots": [
+    {
+      "file": "docs/evidence/ui/01-detail-fallback-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 398110,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/02-list-context-menu-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 399104,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/03-empty-library-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 350216,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/04-editor-add-filled-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 191453,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/05-editor-artwork-preview-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 205870,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/06-detail-saved-toast-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 371870,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/07-detail-with-artwork-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 365822,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/08-editor-edit-draft-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 220405,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/09-detail-edited-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 379817,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/10-storage-disconnected-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 185482,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/11-more-menu-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 388396,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/12-unlink-confirm-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 161841,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/13-empty-after-unlink-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 356748,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/14-detail-900x600.png",
+      "width": 900,
+      "height": 600,
+      "bytes": 301811,
+      "viewport": "900x600"
+    },
+    {
+      "file": "docs/evidence/ui/15-more-menu-900x600.png",
+      "width": 900,
+      "height": 600,
+      "bytes": 267704,
+      "viewport": "900x600"
+    },
+    {
+      "file": "docs/evidence/ui/16-editor-900x600.png",
+      "width": 900,
+      "height": 600,
+      "bytes": 145384,
+      "viewport": "900x600"
+    },
+    {
+      "file": "docs/evidence/ui/17-editor-artwork-900x600.png",
+      "width": 900,
+      "height": 600,
+      "bytes": 115965,
+      "viewport": "900x600"
+    },
+    {
+      "file": "docs/evidence/ui/18-empty-library-900x600.png",
+      "width": 900,
+      "height": 600,
+      "bytes": 260176,
+      "viewport": "900x600"
+    },
+    {
+      "file": "docs/evidence/ui/19-editor-error-duplicate-program-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 203267,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/20-editor-error-mixed-directory-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 202583,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/21-running-game-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 356643,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/22-bootstrap-error-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 315882,
+      "viewport": "1120x720"
+    }
+  ],
+  "failure": null
+}
