@@ -1,0 +1,213 @@
+﻿{
+    "schemaVersion":  2,
+    "generatedAt":  "2026-12-25 20:19:38 +08:00",
+    "delivery":  "FINAL archive rebuilt from a7b6ae8; supersedes the c5ba500 archive which is retained only as history",
+    "repository":  "D:\\GameHub",
+    "branch":  "master",
+    "builtFromHead":  "a7b6ae88bac19a8bdec342f87af83beaf56ffaa3",
+    "headBeforeBuild":  "a7b6ae88bac19a8bdec342f87af83beaf56ffaa3",
+    "headAfterBuild":  "a7b6ae88bac19a8bdec342f87af83beaf56ffaa3",
+    "originMasterAtBuild":  "a7b6ae88bac19a8bdec342f87af83beaf56ffaa3",
+    "worktreeCleanBeforeBuild":  true,
+    "worktreeCleanAfterBuild":  true,
+    "statusBeforeBuild":  "",
+    "statusAfterBuild":  "",
+    "commands":  [
+                     {
+                         "step":  "pnpm tauri build",
+                         "cwd":  "D:\\GameHub",
+                         "start":  "2026-12-25 20:17:59.677 +08:00",
+                         "end":  "2026-12-25 20:18:47.985 +08:00",
+                         "exitCode":  0,
+                         "elapsedSeconds":  48.31,
+                         "log":  "logs/01-tauri-build.log"
+                     }
+                 ],
+    "installStepNote":  "This rebuild used the already-installed node_modules; pnpm install was not run in this round.",
+    "toolchain":  {
+                      "node":  "v24.16.0",
+                      "pnpm":  "10.15.1",
+                      "rustc":  "rustc 1.101.0 (4fe83d837 2026-12-22)",
+                      "cargo":  "cargo 1.101.0 (6b5fa4792 2026-12-16)",
+                      "tauriCli":  "tauri-cli 2.13.1",
+                      "rustup":  "1.29.3",
+                      "os":  "Windows 10.0.26300 x86_64"
+                  },
+    "tauriPackages":  {
+                          "tauri":  "2.13.1",
+                          "tauriBuild":  "2.8.1",
+                          "tauriUtils":  "2.11.1",
+                          "wry":  "0.58.2",
+                          "tao":  "0.38.0",
+                          "@tauri-apps/api":  "2.13.0",
+                          "@tauri-apps/cli":  "2.13.1",
+                          "tauriPluginSingleInstance":  "2.5.5"
+                      },
+    "artifacts":  [
+                      {
+                          "filename":  "gamehub.exe",
+                          "releasePath":  "D:\\GameHub-env\\release\\final\\gamehub.exe",
+                          "sourcePath":  "D:\\GameHub\\src-tauri\\target\\release\\gamehub.exe",
+                          "bytes":  12553728,
+                          "lastWrite":  "2026-12-25 20:18:47.957",
+                          "sha256":  "bf5005fd3cc8cbdc17111ebd17abf8747fcdb8db42630b9f49ad723ff0e1f852",
+                          "authenticodeStatus":  "NotSigned",
+                          "fileVersion":  "0.1.0",
+                          "productVersion":  "0.1.0",
+                          "productName":  "GameHub",
+                          "fileDescription":  "GameHub",
+                          "companyName":  "gamehub"
+                      },
+                      {
+                          "filename":  "GameHub_0.1.0_x64_en-US.msi",
+                          "releasePath":  "D:\\GameHub-env\\release\\final\\GameHub_0.1.0_x64_en-US.msi",
+                          "sourcePath":  "D:\\GameHub\\src-tauri\\target\\release\\bundle\\msi\\GameHub_0.1.0_x64_en-US.msi",
+                          "bytes":  4628480,
+                          "lastWrite":  "2026-12-25 20:18:38.896",
+                          "sha256":  "7f9e355071a3afeb66ded9661190ff259feba4277d5907eec4b55b548520d6dc",
+                          "authenticodeStatus":  "NotSigned",
+                          "fileVersion":  null,
+                          "productVersion":  null,
+                          "productName":  null,
+                          "fileDescription":  null,
+                          "companyName":  null
+                      },
+                      {
+                          "filename":  "GameHub_0.1.0_x64-setup.exe",
+                          "releasePath":  "D:\\GameHub-env\\release\\final\\GameHub_0.1.0_x64-setup.exe",
+                          "sourcePath":  "D:\\GameHub\\src-tauri\\target\\release\\bundle\\nsis\\GameHub_0.1.0_x64-setup.exe",
+                          "bytes":  3252089,
+                          "lastWrite":  "2026-12-25 20:18:47.920",
+                          "sha256":  "bf8d6e0ebd82f0f5029ddf073ea05586693912d2a123798f00265bfb87c8978e",
+                          "authenticodeStatus":  "NotSigned",
+                          "fileVersion":  "0.1.0",
+                          "productVersion":  "0.1.0",
+                          "productName":  "GameHub",
+                          "fileDescription":  "GameHub",
+                          "companyName":  ""
+                      }
+                  ],
+    "authenticode":  {
+                         "allNotSigned":  true,
+                         "note":  "No certificate configured; Get-AuthenticodeSignature for all three artifacts reports NotSigned. No signing was performed."
+                     },
+    "msiMetadata":  {
+                        "ProductName":  "GameHub",
+                        "ProductVersion":  "0.1.0",
+                        "Manufacturer":  "gamehub",
+                        "ProductLanguage":  "1033",
+                        "ALLUSERS":  "1",
+                        "ProductCode":  "{04DB72C7-49F0-4E62-A042-713563D5D0B8}",
+                        "UpgradeCode":  "{291C9268-3308-54BD-B4E0-57AD42CF9676}"
+                    },
+    "installedBuildTools":  {
+                                "nsisCache":  "C:\\Users\\14471\\AppData\\Local\\tauri\\NSIS-3.13",
+                                "wixCache":  "C:\\Users\\14471\\AppData\\Local\\tauri\\WixTools-3.14.1",
+                                "note":  "Existing cache reused; no tool download observed as needed."
+                            },
+    "distFiles":  [
+                      {
+                          "path":  "assets\\index-B_okrTFN.js",
+                          "bytes":  157783,
+                          "lastWrite":  "2026-12-25 20:18:05.280",
+                          "sha256":  "a1dbe32dc8b05101f137ff66d1404e75e1e59c1286cb5c917c03c818fa0458b0"
+                      },
+                      {
+                          "path":  "assets\\index-B_okrTFN.js.map",
+                          "bytes":  881155,
+                          "lastWrite":  "2026-12-25 20:18:05.280",
+                          "sha256":  "687fdffc794d3bf970276273498b44168af369d1e64fccf2b76036b8ff562e5d"
+                      },
+                      {
+                          "path":  "assets\\index-TZduzSNM.css",
+                          "bytes":  34885,
+                          "lastWrite":  "2026-12-25 20:18:05.279",
+                          "sha256":  "3b2b4f87b97cec89e27133c78d17380fb0da046007812f668957d5196866ee1e"
+                      },
+                      {
+                          "path":  "index.html",
+                          "bytes":  442,
+                          "lastWrite":  "2026-12-25 20:18:05.279",
+                          "sha256":  "b04e35f18a9f9a0cba325d3814042cab3f5426dcbebf34cc87b1e76209a4fb38"
+                      }
+                  ],
+    "distIdenticalToPrevious":  true,
+    "comparisonToC5ba500":  [
+                                {
+                                    "filename":  "gamehub.exe",
+                                    "previousSha256":  "fa9b778da884e3ed10037ffa773e0e9811abfc026ea4f9bd8cac5325aa7b470c",
+                                    "newSha256":  "bf5005fd3cc8cbdc17111ebd17abf8747fcdb8db42630b9f49ad723ff0e1f852",
+                                    "identical":  false,
+                                    "previousBytes":  12553728,
+                                    "newBytes":  12553728,
+                                    "sizeIdentical":  true
+                                },
+                                {
+                                    "filename":  "GameHub_0.1.0_x64_en-US.msi",
+                                    "previousSha256":  "487991d35b42cb7a420ec4312ff77b741ed48e02e5b1b91f30d273ed24246ae7",
+                                    "newSha256":  "7f9e355071a3afeb66ded9661190ff259feba4277d5907eec4b55b548520d6dc",
+                                    "identical":  false,
+                                    "previousBytes":  4628480,
+                                    "newBytes":  4628480,
+                                    "sizeIdentical":  true
+                                },
+                                {
+                                    "filename":  "GameHub_0.1.0_x64-setup.exe",
+                                    "previousSha256":  "ff8b5f4faf6855a98de1cf9c1bb37934d4a2eadc64d80ec4b1733dc716b3512c",
+                                    "newSha256":  "bf8d6e0ebd82f0f5029ddf073ea05586693912d2a123798f00265bfb87c8978e",
+                                    "identical":  false,
+                                    "previousBytes":  3251760,
+                                    "newBytes":  3252089,
+                                    "sizeIdentical":  false
+                                }
+                            ],
+    "comparisonSummary":  "All three artifact SHA-256 values changed after rebuild (not byte-reproducible). gamehub.exe and the MSI have the same byte size as before; the NSIS setup grew by 329 bytes. Frontend dist file hashes are identical. Source delta c5ba500..a7b6ae8 is docs-only (docs/evidence/totk-real-save-upload/README.md and result.json).",
+    "artifactsIdenticalToPrevious":  false,
+    "previousArchive":  {
+                            "builtFromHead":  "c5ba500c61291fb815158d615407325c754d5050",
+                            "directory":  "history/c5ba500",
+                            "provenance":  "history/c5ba500/provenance.json",
+                            "sums":  "history/c5ba500/SHA256SUMS.txt",
+                            "report":  "history/c5ba500/FINAL_BUILD_REPORT.c5ba500.md",
+                            "artifactsDirectory":  "history/c5ba500/artifacts",
+                            "status":  "superseded; retained as history only and NOT the current delivery provenance",
+                            "sha256ByFilename":  {
+                                                     "gamehub.exe":  "fa9b778da884e3ed10037ffa773e0e9811abfc026ea4f9bd8cac5325aa7b470c",
+                                                     "GameHub_0.1.0_x64_en-US.msi":  "487991d35b42cb7a420ec4312ff77b741ed48e02e5b1b91f30d273ed24246ae7",
+                                                     "GameHub_0.1.0_x64-setup.exe":  "ff8b5f4faf6855a98de1cf9c1bb37934d4a2eadc64d80ec4b1733dc716b3512c"
+                                                 }
+                        },
+    "smokeTest":  {
+                      "exePath":  "D:\\GameHub-env\\release\\final\\gamehub.exe",
+                      "dataDir":  "D:\\GameHub-env\\release\\smoke-data",
+                      "startedAt":  "2026-12-25 20:19:21.773 +08:00",
+                      "endedAt":  "2026-12-25 20:19:26.669 +08:00",
+                      "ownPid":  3056,
+                      "aliveAfter4s":  true,
+                      "windowTitleAfter4s":  "GameHub",
+                      "mainWindowHandleAfter4s":  6556892,
+                      "stoppedOnlyOwnPid":  true,
+                      "otherNewGameHubProcesses":  0,
+                      "smokeDataFileCount":  0,
+                      "smokeDataDirExists":  true,
+                      "note":  "Final exe was launched for 4 seconds with GAMEHUB_DATA_DIR=D:\\GameHub-env\\release\\smoke-data; only the self-started PID was stopped. No installer was run; no personal game directory was touched. WebView2 uses its standard identifier profile under %LOCALAPPDATA%\\com.gamehub.desktop.",
+                      "log":  "logs/03-smoke-exe.txt"
+                  },
+    "logs":  {
+                 "preBuildState":  "logs/00-pre-build-state.json",
+                 "build":  "logs/01-tauri-build.log",
+                 "buildMeta":  "logs/01-tauri-build.meta.json",
+                 "postBuildObservation":  "logs/02-post-build-observation.json",
+                 "smoke":  "logs/03-smoke-exe.txt",
+                 "smokeJson":  "logs/03-smoke-exe.json",
+                 "historyDirectory":  "history/c5ba500"
+             },
+    "notes":  [
+                  "This archive was built from clean master a7b6ae88bac19a8bdec342f87af83beaf56ffaa3; HEAD and origin/master were equal at the start check and the worktree stayed clean after the build.",
+                  "Only ignored build/test outputs changed: coverage/, dist/, node_modules/, scripts/t01/.t01/, src-tauri/gen/, src-tauri/target/.",
+                  "All three artifact SHA-256 hashes differ from the previous c5ba500 archive although source delta is docs-only; the build is not byte-reproducible, and the MSI ProductCode differs from the previous build. Publish the hashes listed here, not the c5ba500 ones.",
+                  "Hashes in SHA256SUMS.txt were verified against copied files after copying.",
+                  "No code signing was performed; all artifacts are NotSigned. Installers were not installed; no uninstall, network or business acceptance tests were performed.",
+                  "Previous c5ba500 record and artifacts are preserved under history/c5ba500/ and must not be presented as the current delivery archive."
+              ]
+}
