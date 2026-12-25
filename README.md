@@ -14,7 +14,8 @@ Windows 本地游戏库与存档管理桌面端。技术栈为 Tauri 2 + Vue 3 +
 
 - 第一份已完成：可运行的 Tauri 单窗口、本地登记/编辑/解除登记、配图、启动与策略。
 - 第二份的核心模块已实现并通过临时夹具测试：存档快照与安全解包、恢复回滚、清空/撤销/受控释放、幂等任务日志、卸载只读计划与模拟驱动。
-- 动作编排后端已接入 Tauri：`planAction` / `startAction` / `resumeTask` / `cancelTask` / `listSnapshots` / `listRecoveryItems`（蛇形注册）已与 `jobs`、`saves` 和 `service` 的游戏状态打通。**本地安全动作**（`BACKUP`、`RESTORE`、`RESTORE_AND_LAUNCH`、`CLEAR_LOCAL`、`UNDO_CLEAR`）可真实执行；`OFFLOAD` 因未连接真实网盘、`UNINSTALL` 因真实卸载未获授权，均返回明确的业务错误且不产生任何副作用。操作弹窗与按钮仍由 UI 代理接入，本分支未改 Vue 组件。
+- 动作编排后端已接入 Tauri：`planAction` / `startAction` / `resumeTask` / `cancelTask` / `listSnapshots` / `listRecoveryItems`（蛇形注册）已与 `jobs`、`saves` 和 `service` 的游戏状态打通。**本地安全动作**（`BACKUP`、`RESTORE`、`RESTORE_AND_LAUNCH`、`CLEAR_LOCAL`、`UNDO_CLEAR`）可真实执行；`OFFLOAD` 因未连接真实网盘、`UNINSTALL` 因真实卸载未获授权，均返回明确的业务错误且不产生任何副作用。
+- 本地存档界面（`feat/actions-ui`）已接入：详情新增“本地存档”入口与弹窗，展示**本地受管快照（仅本机，不是网盘）**、创建时间 / 大小 / 文件数与可撤销清空恢复项；备份、恢复（含恢复并启动）、清空、撤销清空都走 `planAction → 确认 → startAction`，`taskChanged` 驱动 TaskStrip，终态刷新详情 / 快照 / 恢复项 / 列表摘要；重启后停在 `CHECKING` / `WAITING_USER` 的任务提供“继续核对 / 取消（若允许）”。`RESTORE_AND_LAUNCH` 启动失败只提供“仅重试启动”，不重放恢复。`OFFLOAD` / `UNINSTALL` 仍无可用入口，界面只注明尚未启用。
 - 第三份已交付回环 WebDAV 契约、路径/凭据脱敏、先数据包后清单、独立回读校验及 fake transport 测试；**真实夸克 T01/T07 未验证**，界面保持“网盘：未连接”。
 - T01 回环 WebDAV 验证工具、使用边界与离线自测见 [scripts/t01/README.md](scripts/t01/README.md) 和 [scripts/t01/SELFTEST-REPORT.md](scripts/t01/SELFTEST-REPORT.md)；离线自测不是真实网盘验收。
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { TaskView } from '../ipc/contracts'
+import { canAttemptCancelTask, canResumeTask, needsLaunchRetry } from '../state/actions'
 import { formatBytes, progressPercent } from '../utils/format'
 
 /** TaskView 不含事件独有字段；这里按可选字段读取，不修改共享契约。 */
@@ -8,11 +9,29 @@ interface TaskStripTask extends TaskView {
   recoverableErrorCode?: string | null
 }
 
-const props = defineProps<{
-  tasks: TaskStripTask[]
+const props = withDefaults(
+  defineProps<{
+    tasks: TaskStripTask[]
+    actionBusyTaskId?: string | null
+    actionErrors?: Record<string, string>
+    retryLaunchBusyId?: string | null
+    launchRetriedIds?: string[]
+  }>(),
+  {
+    actionBusyTaskId: null,
+    actionErrors: () => ({}),
+    retryLaunchBusyId: null,
+    launchRetriedIds: () => [],
+  },
+)
+
+const emit = defineEmits<{
+  resume: [taskId: string]
+  cancel: [taskId: string]
+  retryLaunch: [taskId: string, gameId: string]
 }>()
 
-type TaskOutcome = 'success' | 'partial' | 'failed' | 'unknown'
+type TaskOutcome = 'success' | 'partial' | 'failed' | 'cancelled' | 'unknown'
 
 const ACTION_TEXT: Record<string, string> = {
   BACKUP: '备份存档',
@@ -37,6 +56,7 @@ const OUTCOME_TEXT: Record<TaskOutcome, string> = {
   success: '成功',
   partial: '部分完成',
   failed: '失败',
+  cancelled: '已取消',
   unknown: '已结束，结果待核对',
 }
 
@@ -44,6 +64,7 @@ const OUTCOME_ICON: Record<TaskOutcome, string> = {
   success: '✓',
   partial: '◐',
   failed: '✕',
+  cancelled: '—',
   unknown: '?',
 }
 
@@ -114,6 +135,8 @@ const SPINNING_STATES: ReadonlySet<string> = new Set(['RUNNING', 'CHECKING', 'RO
  */
 function resolveOutcome(task: TaskStripTask): TaskOutcome | null {
   if (task.state !== 'FINISHED') return null
+  // 取消是明确的结果，不冒充失败，也不是可重试的失败。
+  if (task.error?.code === 'TASK_CANCELLED') return 'cancelled'
   const result = task.result
   const completed = result?.completedSteps.length ?? 0
   const hasCompletionEvidence = completed > 0 || (result?.removedBytes ?? 0) > 0 || (result?.restoredFiles ?? 0) > 0
@@ -152,6 +175,7 @@ const rows = computed(() =>
 
     const errorText = task.error?.message?.trim() ?? ''
     const recoverable = typeof task.recoverableErrorCode === 'string' ? task.recoverableErrorCode.trim() : ''
+    const needsRetryLaunch = needsLaunchRetry(task)
 
     return {
       task,
@@ -168,6 +192,13 @@ const rows = computed(() =>
       details,
       errorText,
       recoverableText: recoverable ? `可恢复错误码：${recoverable}` : '',
+      canResume: canResumeTask(task),
+      canAttemptCancel: canAttemptCancelTask(task),
+      needsRetryLaunch,
+      launchRetryDone: props.launchRetriedIds.includes(task.taskId),
+      actionBusy: props.actionBusyTaskId === task.taskId,
+      launchBusy: props.retryLaunchBusyId === task.taskId,
+      actionError: props.actionErrors[task.taskId] ?? '',
     }
   }),
 )
@@ -206,6 +237,43 @@ const rows = computed(() =>
         <div v-if="row.details.length" class="task-strip-line secondary task-result-details">
           <span v-for="(detail, index) in row.details" :key="index" class="task-detail">{{ detail }}</span>
         </div>
+        <div v-if="row.actionError" class="task-action-error" role="alert">{{ row.actionError }}</div>
+      </div>
+      <div v-if="row.canResume || row.needsRetryLaunch" class="task-strip-actions">
+        <template v-if="row.canResume">
+          <button
+            class="btn btn-quiet-bordered btn-small"
+            type="button"
+            :disabled="row.actionBusy"
+            @click="emit('resume', row.task.taskId)"
+          >
+            {{ row.actionBusy ? '正在处理…' : '继续核对' }}
+          </button>
+          <button
+            class="btn btn-quiet-bordered btn-small"
+            type="button"
+            :disabled="row.actionBusy"
+            :title="'只有没有在途副作用的保守任务才会被取消；否则后端返回 TASK_CANNOT_CANCEL'"
+            @click="emit('cancel', row.task.taskId)"
+          >
+            取消（若允许）
+          </button>
+        </template>
+        <template v-if="row.needsRetryLaunch">
+          <span class="task-retry-note" data-testid="launch-retry-note">
+            {{ row.launchRetryDone ? '已仅重试启动' : '存档已恢复、游戏未启动' }}
+          </span>
+          <button
+            v-if="!row.launchRetryDone"
+            class="btn btn-secondary btn-small"
+            type="button"
+            :disabled="row.launchBusy"
+            :title="'只调用 launchGame 重试启动，不会再次恢复存档'"
+            @click="emit('retryLaunch', row.task.taskId, row.task.gameId)"
+          >
+            {{ row.launchBusy ? '正在重试启动…' : '仅重试启动' }}
+          </button>
+        </template>
       </div>
     </div>
   </div>
@@ -238,6 +306,10 @@ const rows = computed(() =>
   color: var(--red);
 }
 
+.task-icon-cancelled {
+  color: var(--muted);
+}
+
 .task-icon-unknown {
   color: var(--muted);
 }
@@ -253,6 +325,10 @@ const rows = computed(() =>
 
 .task-strip-row.is-failed .task-status {
   color: #ff9aa6;
+}
+
+.task-strip-row.is-cancelled .task-status {
+  color: var(--muted);
 }
 
 .task-strip-row.is-unknown .task-status {
@@ -307,6 +383,36 @@ const rows = computed(() =>
 
 .task-detail {
   max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.task-strip-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.task-strip-actions .btn-small {
+  min-height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.task-retry-note {
+  color: var(--amber);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.task-action-error {
+  margin-top: 3px;
+  color: #ff9aa6;
+  font-size: 11px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 

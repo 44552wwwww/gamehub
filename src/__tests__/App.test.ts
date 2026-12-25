@@ -20,8 +20,19 @@ vi.mock('../ipc/client', async (importOriginal) => {
     unlinkGame: vi.fn(),
     launchGame: vi.fn(),
     openLocation: vi.fn(),
+    listSnapshots: vi.fn(),
+    listRecoveryItems: vi.fn(),
+    planAction: vi.fn(),
+    startAction: vi.fn(),
+    resumeTask: vi.fn(),
+    cancelTask: vi.fn(),
+    getTask: vi.fn(),
   }
 })
+
+vi.mock('../ipc/events', () => ({
+  listenTaskChanged: vi.fn(async () => () => {}),
+}))
 
 import * as ipc from '../ipc/client'
 
@@ -77,6 +88,8 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(ipc.listSnapshots).mockResolvedValue({ snapshots: [] })
+  vi.mocked(ipc.listRecoveryItems).mockResolvedValue({ items: [] })
 })
 
 afterEach(() => {

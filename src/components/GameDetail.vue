@@ -1,10 +1,23 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { GameAction, GameDetail, PrimaryAction, StorageStatus } from '../ipc/contracts'
+import type {
+  GameAction,
+  GameDetail,
+  PrimaryAction,
+  RecoveryItem,
+  SnapshotInfo,
+  StorageStatus,
+} from '../ipc/contracts'
+import { formatBytes, formatDateTime } from '../utils/format'
 
 const props = defineProps<{
   game: GameDetail
   storage: StorageStatus
+  snapshots?: SnapshotInfo[]
+  recoveryItems?: RecoveryItem[]
+  localSavesLoading?: boolean
+  localSavesLoaded?: boolean
+  localSavesError?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -13,6 +26,7 @@ const emit = defineEmits<{
   changePoster: [gameId: string]
   openLocation: [gameId: string]
   unlink: [gameId: string]
+  openLocalSaves: [gameId: string]
 }>()
 
 const moreOpen = ref(false)
@@ -110,6 +124,33 @@ const cloudText = computed(() => {
   }
 })
 
+const latestSnapshot = computed(() => {
+  const snapshots = props.snapshots ?? []
+  if (!snapshots.length) return null
+  return snapshots.reduce((latest, snapshot) =>
+    new Date(snapshot.createdAt).getTime() > new Date(latest.createdAt).getTime() ? snapshot : latest,
+  )
+})
+
+const localSnapshotCount = computed(() => props.snapshots?.length ?? 0)
+const recoveryCount = computed(() => props.recoveryItems?.filter((item) => item.status === 'AVAILABLE').length ?? 0)
+
+/** 详情中的本地存档摘要：只呈现本机快照与恢复项，绝不借用/伪造云端状态。 */
+const localSavesSummary = computed(() => {
+  if (props.localSavesError) return '本地存档列表读取失败，可打开后重试'
+  if (props.localSavesLoading && !props.localSavesLoaded) return '正在读取本地存档…'
+  if (!props.localSavesLoaded) return '打开后读取本机快照与可撤销恢复项'
+  const parts: string[] = []
+  parts.push(localSnapshotCount.value ? `${localSnapshotCount.value} 个本地快照` : '尚无本地快照')
+  if (latestSnapshot.value) {
+    parts.push(
+      `最近 ${formatDateTime(latestSnapshot.value.createdAt)} · ${formatBytes(latestSnapshot.value.totalBytes)} · ${latestSnapshot.value.fileCount} 个文件`,
+    )
+  }
+  if (recoveryCount.value) parts.push(`${recoveryCount.value} 个可撤销清空`)
+  return parts.join(' · ')
+})
+
 const glyph = computed(() => Array.from(props.game.name.trim())[0] ?? 'G')
 const posterPosition = computed(
   () => `${Math.round(props.game.posterFocus.x * 100)}% ${Math.round(props.game.posterFocus.y * 100)}%`,
@@ -186,7 +227,9 @@ function onWindowKeydown(event: KeyboardEvent): void {
 }
 
 function onViewportChange(): void {
-  if (moreOpen.value) closeMenu()
+  // 滚动 / 缩放时浮层仍锚定在“更多”按钮：重新定位而不是把菜单关掉。
+  // （浏览器在点击前把菜单项滚入视口时会触发 scroll，直接关闭会让点击落空。）
+  if (moreOpen.value) void placeMoreMenu()
 }
 
 onMounted(() => {
@@ -358,6 +401,23 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
           <span>未登记存档位置，GameHub 只负责启动游戏，不读取或改动存档。</span>
         </div>
       </div>
+
+      <section class="local-saves-entry" aria-labelledby="local-saves-entry-title">
+        <div class="local-saves-entry-copy">
+          <div class="local-saves-entry-head">
+            <span class="status-icon status-icon-green" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M5 7.2A2.2 2.2 0 0 1 7.2 5h7.9L19 8.9v7.9a2.2 2.2 0 0 1-2.2 2.2H7.2A2.2 2.2 0 0 1 5 16.8V7.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /><path d="M8.5 5v4.2h6V5M8.5 19v-5.6h7V19" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /></svg>
+            </span>
+            <div>
+              <h2 id="local-saves-entry-title">本地存档</h2>
+              <p class="local-saves-entry-scope">本地快照（仅本机，不是网盘）</p>
+            </div>
+          </div>
+          <p class="local-saves-entry-summary" data-testid="local-saves-summary">{{ localSavesSummary }}</p>
+          <p class="local-saves-entry-note">上传并释放 / 卸载清理尚未启用 · 需真实网盘 / 单独授权</p>
+        </div>
+        <button class="btn btn-quiet-bordered btn-small" type="button" @click="emit('openLocalSaves', game.gameId)">本地存档</button>
+      </section>
 
       <div class="detail-footer">
         <div class="detail-footer-left">

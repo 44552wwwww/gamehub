@@ -624,4 +624,103 @@ describe('TaskStrip 任务展示', () => {
     expect(wrapper.find('.task-phase').text()).toBe('FUTURE_PHASE')
     expect(wrapper.find('.task-percent').text()).toBe('0%')
   })
+
+  it('TASK_CANCELLED 是明确的“已取消”，不冒充失败或成功', () => {
+    const wrapper = mount(TaskStrip, {
+      props: {
+        tasks: [
+          makeTask({
+            action: 'CLEAR_LOCAL',
+            state: 'FINISHED',
+            error: makeError({ code: 'TASK_CANCELLED', message: '任务已取消', next: 'REVIEW_RESULT' }),
+            result: null,
+          }),
+        ],
+      },
+    })
+    const row = wrapper.find('.task-strip-row')
+    expect(row.attributes('data-outcome')).toBe('cancelled')
+    expect(row.find('.task-status').text()).toBe('已取消')
+    expect(row.find('.task-icon').text()).toBe('—')
+    expect(row.classes()).toContain('is-cancelled')
+    expect(row.attributes('data-outcome')).not.toBe('failed')
+    expect(row.text()).not.toContain('成功')
+  })
+
+  it('CHECKING / WAITING_USER 显示“继续核对 / 取消（若允许）”并发出 taskId', async () => {
+    const wrapper = mount(TaskStrip, {
+      props: {
+        tasks: [
+          makeTask({ taskId: 'task-checking', action: 'BACKUP', state: 'CHECKING', seq: 4 }),
+          makeTask({ taskId: 'task-waiting', action: 'RESTORE', state: 'WAITING_USER', seq: 3 }),
+        ],
+      },
+    })
+    const rows = wrapper.findAll('.task-strip-row')
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      const labels = row.findAll('.task-strip-actions button').map((button) => button.text())
+      expect(labels).toEqual(['继续核对', '取消（若允许）'])
+    }
+    const resume = rows[0]!.findAll('.task-strip-actions button')[0]!
+    const cancel = rows[1]!.findAll('.task-strip-actions button')[1]!
+    await resume.trigger('click')
+    await cancel.trigger('click')
+    expect(wrapper.emitted('resume')).toEqual([['task-checking']])
+    expect(wrapper.emitted('cancel')).toEqual([['task-waiting']])
+    expect(wrapper.emitted('retryLaunch')).toBeUndefined()
+  })
+
+  it('任务操作进行中禁用按钮，并可在行内显示后端错误（如 TASK_CANNOT_CANCEL）', () => {
+    const wrapper = mount(TaskStrip, {
+      props: {
+        tasks: [makeTask({ taskId: 'task-waiting', state: 'WAITING_USER' })],
+        actionBusyTaskId: 'task-waiting',
+        actionErrors: { 'task-waiting': '不能安全取消：任务有待回滚内容，请先继续核对' },
+      },
+    })
+    const buttons = wrapper.findAll('.task-strip-actions button')
+    expect(buttons).toHaveLength(2)
+    for (const button of buttons) expect(button.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('.task-action-error').text()).toContain('不能安全取消')
+    expect(wrapper.find('.task-action-error').attributes('role')).toBe('alert')
+  })
+
+  it('error.next=RETRY_LAUNCH_ONLY 时显示“存档已恢复、游戏未启动”和“仅重试启动”', async () => {
+    const task = makeTask({
+      taskId: 'task-launch',
+      gameId: 'game-7',
+      action: 'RESTORE_AND_LAUNCH',
+      state: 'FINISHED',
+      error: makeError({
+        code: 'LAUNCH_FAILED',
+        message: '存档进度已恢复（local），但游戏未启动；仅可重试启动：调用 launchGame',
+        next: 'RETRY_LAUNCH_ONLY',
+        taskId: 'task-launch',
+      }),
+      result: makeResult({ completedSteps: ['RESTORE'], failedItems: ['LAUNCH'], launchState: 'NOT_LAUNCHED' }),
+    })
+    const wrapper = mount(TaskStrip, { props: { tasks: [task] } })
+    expect(wrapper.find('.task-status').text()).toBe('部分完成')
+    expect(wrapper.find('[data-testid="launch-retry-note"]').text()).toBe('存档已恢复、游戏未启动')
+    const retry = wrapper.get('.task-strip-actions button')
+    expect(retry.text()).toBe('仅重试启动')
+    await retry.trigger('click')
+    expect(wrapper.emitted('retryLaunch')).toEqual([['task-launch', 'game-7']])
+    // 不能仅凭“部分完成”推断：next 不是 RETRY_LAUNCH_ONLY 时没有这个按钮。
+    const other = makeTask({
+      taskId: 'task-other',
+      state: 'FINISHED',
+      error: makeError({ code: 'LAUNCH_FAILED', next: 'RETRY_TASK' }),
+      result: makeResult({ completedSteps: ['RESTORE'], failedItems: ['LAUNCH'] }),
+    })
+    expect(mount(TaskStrip, { props: { tasks: [other] } }).find('.task-strip-actions').exists()).toBe(false)
+
+    await wrapper.setProps({ retryLaunchBusyId: 'task-launch' })
+    expect(wrapper.get('.task-strip-actions button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.task-strip-actions button').text()).toBe('正在重试启动…')
+    await wrapper.setProps({ retryLaunchBusyId: null, launchRetriedIds: ['task-launch'] })
+    expect(wrapper.find('[data-testid="launch-retry-note"]').text()).toBe('已仅重试启动')
+    expect(wrapper.find('.task-strip-actions button').exists()).toBe(false)
+  })
 })

@@ -32,8 +32,8 @@ export function createMockBackend(arg) {
     return prefix + '-' + seq
   }
 
-  function apiError(code, message, next) {
-    return { ok: false, error: { code: code, message: message, next: next, taskId: null } }
+  function apiError(code, message, next, taskId) {
+    return { ok: false, error: { code: code, message: message, next: next, taskId: taskId || null } }
   }
 
   function ok(data) {
@@ -46,6 +46,20 @@ export function createMockBackend(arg) {
 
   function normalize(value) {
     return lower(value).replace(/\\+$/, '')
+  }
+
+  function repeat(character, count) {
+    return new Array(count + 1).join(character)
+  }
+
+  function sameStringSet(left, right) {
+    var a = (left || []).slice().sort()
+    var b = (right || []).slice().sort()
+    if (a.length !== b.length) return false
+    for (var i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false
+    }
+    return true
   }
 
   function isSameOrAncestor(directory, filePath) {
@@ -104,10 +118,25 @@ export function createMockBackend(arg) {
     else if (game.saveState === 'NEW_GAME') primary = 'START_NEW'
     else if (game.saveState === 'UNKNOWN') primary = 'CHECK_PATH'
     else if (game.saveState === 'OFFLOADED' || game.saveState === 'MISSING') primary = 'CONNECT_STORAGE'
-    // storage is disconnected throughout this first-slice mock, so no
-    // cloud-only actions (BACKUP/OFFLOAD/RESTORE/...) are ever advertised.
     var primaryAsAction = primary === 'LAUNCH' ? 'LAUNCH' : primary === 'LAUNCH_ONLY' ? 'LAUNCH_ONLY' : primary
-    return { primaryAction: primary, allowedActions: [primaryAsAction].concat(EXTRA_ACTIONS) }
+    var allowed = [primaryAsAction].concat(EXTRA_ACTIONS)
+    // 本地动作不依赖网盘（与 Rust compute_policy 相同）。OFFLOAD 仍不出现：
+    // 这个替身从未连接真实网盘，也不返回任何云端快照。
+    if (game.saveState === 'LOCAL' || game.saveState === 'NEW_GAME') {
+      allowed.push('BACKUP', 'CLEAR_LOCAL')
+    }
+    if ((state.snapshots[game.gameId] || []).length > 0) allowed.push('RESTORE')
+    if (
+      (state.recovery[game.gameId] || []).some(function (item) { return item.status === 'AVAILABLE' }) &&
+      (game.saveState === 'LOCAL' || game.saveState === 'NEW_GAME')
+    ) {
+      allowed.push('UNDO_CLEAR')
+    }
+    var deduped = []
+    allowed.forEach(function (action) {
+      if (deduped.indexOf(action) < 0) deduped.push(action)
+    })
+    return { primaryAction: primary, allowedActions: deduped }
   }
 
   function summaryOf(game) {
@@ -160,6 +189,22 @@ export function createMockBackend(arg) {
     return null
   }
 
+  var seededTasks = (seed.tasks || []).map(function (task, index) {
+    return {
+      taskId: task.taskId || 'task-seed-' + (index + 1),
+      requestId: task.requestId || 'request-seed-' + (index + 1),
+      gameId: task.gameId || 'game-seed-1',
+      bindingId: null,
+      snapshotId: task.snapshotId || null,
+      action: task.action || 'BACKUP',
+      state: task.state || 'CHECKING',
+      seq: task.seq != null ? task.seq : 1,
+      progress: task.progress || null,
+      error: task.error || null,
+      result: task.result || null,
+    }
+  })
+
   var state = {
     games: (seed.games || []).map(makeRecord),
     storage: seed.storage || {
@@ -168,7 +213,18 @@ export function createMockBackend(arg) {
       message: '未连接网盘',
       connectedAt: null,
     },
-    tasks: [],
+    tasks: seededTasks,
+    snapshots: {},
+    recovery: {},
+    plans: {},
+    requests: {},
+    taskPlans: {},
+    eventListeners: [],
+    callbacks: {},
+    callbackSeq: 0,
+    actionOutcomes: clone(seed.actionOutcomes) || {},
+    taskFailures: clone(seed.taskFailures) || {},
+    taskStepMs: seed.taskStepMs != null ? seed.taskStepMs : 40,
     edits: {},
     running: {},
     calls: [],
@@ -188,6 +244,38 @@ export function createMockBackend(arg) {
       iconAlt: { path: 'D:\\GameHubFixtures\\Artwork\\fog-valley-icon-alt.png' },
     },
   }
+
+  ;(seed.snapshots || []).forEach(function (snapshot, index) {
+    var owner = findGame(snapshot.gameId)
+    var entry = {
+      snapshotId: snapshot.snapshotId || 'snap-seed-' + (index + 1),
+      gameId: snapshot.gameId,
+      gameName: snapshot.gameName || (owner ? owner.name : '未命名游戏'),
+      createdAt: snapshot.createdAt || NOW,
+      parentId: snapshot.parentId || null,
+      fileCount: snapshot.fileCount != null ? snapshot.fileCount : 4,
+      totalBytes: snapshot.totalBytes != null ? snapshot.totalBytes : 8192,
+      manifestSha256: snapshot.manifestSha256 || repeat('a', 64),
+      archiveSha256: snapshot.archiveSha256 || repeat('b', 64),
+      source: 'LOCAL',
+    }
+    if (!state.snapshots[entry.gameId]) state.snapshots[entry.gameId] = []
+    state.snapshots[entry.gameId].push(entry)
+  })
+
+  ;(seed.recoveryItems || seed.recovery || []).forEach(function (item, index) {
+    var entry = {
+      recoveryId: item.recoveryId || 'ghrec-seed-' + (index + 1),
+      gameId: item.gameId,
+      taskId: item.taskId || null,
+      createdAt: item.createdAt || NOW,
+      totalBytes: item.totalBytes != null ? item.totalBytes : 4096,
+      fileCount: item.fileCount != null ? item.fileCount : 3,
+      status: item.status || 'AVAILABLE',
+    }
+    if (!state.recovery[entry.gameId]) state.recovery[entry.gameId] = []
+    state.recovery[entry.gameId].push(entry)
+  })
 
   function pickFor(purpose) {
     var base = state.defaults[purpose === 'PROGRAM' ? 'program' : purpose === 'SAVE_DIRECTORY' ? 'saveDirectory' : purpose === 'SAVE_FILE' ? 'saveFile' : purpose === 'POSTER' ? 'poster' : 'icon']
@@ -346,6 +434,622 @@ export function createMockBackend(arg) {
     return ok({ game: detailOf(stored) })
   }
 
+  // ---------------------------------------------------------------------------
+  // Local save actions, plans, tasks and taskChanged events (test stand-in only)
+  // ---------------------------------------------------------------------------
+
+  function findTask(taskId) {
+    for (var ti = 0; ti < state.tasks.length; ti += 1) {
+      if (state.tasks[ti].taskId === taskId) return state.tasks[ti]
+    }
+    return null
+  }
+
+  function findActiveTask() {
+    for (var ai = 0; ai < state.tasks.length; ai += 1) {
+      if (state.tasks[ai].state !== 'FINISHED') return state.tasks[ai]
+    }
+    return null
+  }
+
+  function findSnapshot(gameId, snapshotId) {
+    var list = state.snapshots[gameId] || []
+    for (var si = 0; si < list.length; si += 1) {
+      if (list[si].snapshotId === snapshotId) return list[si]
+    }
+    return null
+  }
+
+  function mockStats(game) {
+    var roots = game.roots || []
+    return {
+      fileCount: game.mockFileCount != null ? game.mockFileCount : roots.length ? roots.length + 1 : 0,
+      totalBytes: game.mockTotalBytes != null ? game.mockTotalBytes : roots.length ? roots.length * 4096 : 0,
+    }
+  }
+
+  function hashOf(character) {
+    return repeat(character, 64)
+  }
+
+  /** Deterministic restore diff: one CREATE, one REPLACE, one DELETE, two unchanged files. */
+  function makeRestorePreview(game, snapshot) {
+    var root = game.roots[0] || { rootId: 'root-seed-1', kind: 'DIRECTORY', path: 'D:\\GameHubFixtures\\SaveData\\' + game.name }
+    var base = String(root.path || '').replace(/[\\/]+$/, '')
+    var separator = base.indexOf('/') >= 0 && base.indexOf('\\') < 0 ? '/' : '\\'
+    function target(name) {
+      return base + separator + name
+    }
+    return {
+      snapshotId: snapshot.snapshotId,
+      manifestSha256: snapshot.manifestSha256,
+      defaultStrategy: 'MERGE',
+      targets: [{ rootId: root.rootId, path: root.path, directoryStrategy: 'MERGE' }],
+      items: [
+        {
+          index: 0,
+          rootId: root.rootId,
+          path: 'new-progress.sav',
+          archivePath: 'new-progress.sav',
+          action: 'CREATE',
+          target: target('new-progress.sav'),
+          staged: 'mock-staging/new-progress.sav',
+          snapshotSize: 1024,
+          snapshotSha256: hashOf('c'),
+          currentSize: null,
+          currentSha256: null,
+        },
+        {
+          index: 1,
+          rootId: root.rootId,
+          path: 'slot01.sav',
+          archivePath: 'slot01.sav',
+          action: 'REPLACE',
+          target: target('slot01.sav'),
+          staged: 'mock-staging/slot01.sav',
+          snapshotSize: 2048,
+          snapshotSha256: hashOf('d'),
+          currentSize: 1024,
+          currentSha256: hashOf('e'),
+        },
+        {
+          index: 2,
+          rootId: root.rootId,
+          path: 'old-cache.tmp',
+          archivePath: 'old-cache.tmp',
+          action: 'DELETE',
+          target: target('old-cache.tmp'),
+          staged: null,
+          snapshotSize: null,
+          snapshotSha256: null,
+          currentSize: 512,
+          currentSha256: hashOf('f'),
+        },
+      ],
+      unchangedFiles: 2,
+      unchangedBytes: 2048,
+      createFiles: 1,
+      replaceFiles: 1,
+      deleteFiles: 1,
+      restoreBytes: 3072,
+      deleteBytes: 512,
+    }
+  }
+
+  function createPlan(game, action, snapshotId, options, confirmations, message, extra) {
+    var planId = nextId('plan')
+    var plan = {
+      planId: planId,
+      gameId: game.gameId,
+      action: action,
+      bindingId: null,
+      snapshotId: snapshotId || null,
+      options: clone(options || {}),
+      optionsDigest: 'options-digest-' + planId,
+      requestFingerprint: 'request-fingerprint-' + planId,
+      targetFingerprint: 'target-fingerprint-' + planId,
+      requiredConfirmations: (confirmations || []).slice(),
+      allowedCleanup: [],
+      createdAt: NOW,
+      expiresAt: '2099-12-31T23:59:59+08:00',
+    }
+    var view = Object.assign({}, plan, {
+      message: message,
+      restorePreview: extra && extra.restorePreview ? clone(extra.restorePreview) : null,
+      snapshot: extra && extra.snapshot ? clone(extra.snapshot) : null,
+      recovery: extra && extra.recovery ? clone(extra.recovery) : null,
+    })
+    state.plans[planId] = { view: clone(view), taskId: null }
+    return clone(view)
+  }
+
+  function disabledActionError(action) {
+    if (action === 'OFFLOAD') {
+      return apiError(
+        'CLOUD_NOT_CONNECTED',
+        'OFFLOAD 需要真实网盘连接并完成独立回读校验；当前没有已连接的可信网盘，未创建计划、未删除任何文件。可先使用本地 BACKUP。',
+        'CONNECT_STORAGE',
+      )
+    }
+    return apiError(
+      'UNINSTALL_NOT_AUTHORIZED',
+      '真实卸载与残留清理尚未启用且未获得单独授权；没有调用卸载器，也没有删除任何文件。请使用 Windows 卸载入口或只读卸载计划。',
+      'OPEN_UNINSTALLER',
+    )
+  }
+
+  function localProgressError(game, operation) {
+    if (game.saveState === 'OFFLOADED' || game.saveState === 'MISSING') {
+      return apiError(
+        'SAVE_OFFLOADED',
+        '本地进度状态为仅云端/缺失，不能直接' + operation + '；请先恢复或重新核对本地存档',
+        'RESTORE_FROM_CLOUD',
+      )
+    }
+    if (game.saveState === 'UNKNOWN') {
+      return apiError('SAVE_STATE_UNKNOWN', '本地进度状态尚未核对，不能直接' + operation + '；请先检查存档位置', 'CHECK_PATH')
+    }
+    if (game.saveState === 'NOT_CONFIGURED' || !game.roots.length) {
+      return apiError('SAVE_NOT_CONFIGURED', '尚未登记这个游戏的存档位置，无法进行本地存档操作', 'EDIT_GAME')
+    }
+    return null
+  }
+
+  function emitToWindow(eventName, payload) {
+    state.eventListeners.slice().forEach(function (listener) {
+      if (listener.event !== eventName) return
+      var handler = state.callbacks[listener.handler]
+      if (typeof handler !== 'function') return
+      setTimeout(function () {
+        // 监听可能在定时器触发前被取消（组件卸载）。
+        if (typeof state.callbacks[listener.handler] !== 'function') return
+        state.callbacks[listener.handler]({ event: eventName, id: listener.handler, payload: clone(payload) })
+      }, 0)
+    })
+  }
+
+  function taskEvent(task) {
+    var event = clone(task)
+    event.recoverableErrorCode = task.state === 'FINISHED' ? null : task.error ? task.error.code : null
+    return event
+  }
+
+  function emitTask(task) {
+    emitToWindow('taskChanged', taskEvent(task))
+  }
+
+  function emptyResult() {
+    return {
+      completedSteps: [],
+      retainedItems: [],
+      failedItems: [],
+      removedBytes: 0,
+      restoredFiles: 0,
+      launchState: '',
+    }
+  }
+
+  function scheduleTask(task) {
+    var stepMs = state.taskStepMs
+    setTimeout(function () {
+      if (task.state !== 'ACCEPTED') return
+      task.state = 'RUNNING'
+      task.seq += 1
+      emitTask(task)
+      setTimeout(function () {
+        finishMockTask(task)
+      }, stepMs * 4)
+    }, stepMs)
+  }
+
+  function finishMockTask(task) {
+    if (task.state === 'FINISHED') return
+    var game = findGame(task.gameId)
+    var planEntry = state.taskPlans[task.taskId] || null
+    var plan = planEntry ? planEntry.view : null
+    var action = task.action
+    var result = emptyResult()
+    var error = null
+    var failure = state.taskFailures[action]
+    if (failure) {
+      delete state.taskFailures[action]
+      error = {
+        code: failure.code || 'TASK_FAILED',
+        message: failure.message || '任务执行失败',
+        next: failure.next || 'RETRY',
+        taskId: task.taskId,
+      }
+      result.failedItems = [action]
+    } else if (action === 'BACKUP' && game) {
+      var stats = mockStats(game)
+      var snapshotId = plan && plan.options && plan.options.snapshotId ? plan.options.snapshotId : nextId('snap')
+      var created = {
+        snapshotId: snapshotId,
+        gameId: game.gameId,
+        gameName: game.name,
+        createdAt: NOW,
+        parentId: null,
+        fileCount: stats.fileCount,
+        totalBytes: stats.totalBytes,
+        manifestSha256: hashOf('1'),
+        archiveSha256: hashOf('2'),
+        source: 'LOCAL',
+      }
+      if (!state.snapshots[game.gameId]) state.snapshots[game.gameId] = []
+      state.snapshots[game.gameId].unshift(created)
+      if (game.saveState === 'NEW_GAME') game.saveState = 'LOCAL'
+      result.completedSteps = ['backup-snapshot-1']
+      result.retainedItems = [snapshotId]
+    } else if ((action === 'RESTORE' || action === 'RESTORE_AND_LAUNCH') && game) {
+      var preview = plan && plan.restorePreview ? plan.restorePreview : null
+      game.restoreCount = (game.restoreCount || 0) + 1
+      game.saveState = 'LOCAL'
+      result.completedSteps = ['restore-files-1']
+      result.restoredFiles = preview ? preview.createFiles + preview.replaceFiles : 1
+      if (action === 'RESTORE_AND_LAUNCH') {
+        if (state.actionOutcomes[action] === 'LAUNCH_FAILED') {
+          error = {
+            code: 'LAUNCH_FAILED',
+            message:
+              '存档进度已恢复（local），但游戏未启动（模拟启动失败）；不会再次恢复存档，仅可重试启动：调用 launchGame',
+            next: 'RETRY_LAUNCH_ONLY',
+            taskId: task.taskId,
+          }
+          result.failedItems = ['LAUNCH']
+          result.launchState = 'NOT_LAUNCHED'
+        } else {
+          result.completedSteps.push('launch-game-1')
+          result.launchState = 'LAUNCHED'
+          game.processState = 'RUNNING'
+          state.running[game.gameId] = true
+        }
+      }
+    } else if (action === 'CLEAR_LOCAL' && game) {
+      var clearStats = mockStats(game)
+      var recoveryId = nextId('ghrec')
+      var recoveryItem = {
+        recoveryId: recoveryId,
+        gameId: game.gameId,
+        taskId: task.taskId,
+        createdAt: NOW,
+        totalBytes: clearStats.totalBytes,
+        fileCount: clearStats.fileCount,
+        status: 'AVAILABLE',
+      }
+      if (!state.recovery[game.gameId]) state.recovery[game.gameId] = []
+      state.recovery[game.gameId].unshift(recoveryItem)
+      game.saveState = 'NEW_GAME'
+      result.completedSteps = ['clear-local-files-1']
+      result.retainedItems = [recoveryId]
+      result.removedBytes = clearStats.totalBytes
+    } else if (action === 'UNDO_CLEAR' && game) {
+      var undoRecoveryId = plan && plan.options && plan.options.recoveryId ? plan.options.recoveryId : null
+      var undoItem = null
+      ;(state.recovery[game.gameId] || []).forEach(function (item) {
+        if (item.recoveryId === undoRecoveryId) undoItem = item
+      })
+      if (undoItem) undoItem.status = 'UNDONE'
+      game.saveState = 'LOCAL'
+      result.completedSteps = ['undo-clear-restore-1']
+      result.restoredFiles = undoItem ? undoItem.fileCount : 0
+      if (undoItem) result.retainedItems = [undoItem.recoveryId]
+    } else {
+      error = {
+        code: 'TASK_FAILED',
+        message: '替身没有该动作的执行结果：' + action,
+        next: 'REVIEW_RESULT',
+        taskId: task.taskId,
+      }
+      result.failedItems = [action]
+    }
+    task.state = 'FINISHED'
+    task.seq += 1
+    task.error = error
+    task.result = result
+    task.progress = null
+    emitTask(task)
+  }
+
+  function handlePlanAction(input) {
+    var game = findGame(input.gameId)
+    if (!game) return apiError('GAME_NOT_FOUND', '这款游戏已不在本机登记中', 'REFRESH_LIBRARY')
+    var action = String(input.action || '').toUpperCase()
+    if (action === 'OFFLOAD' || action === 'UNINSTALL') return disabledActionError(action)
+    if (['BACKUP', 'RESTORE', 'RESTORE_AND_LAUNCH', 'CLEAR_LOCAL', 'UNDO_CLEAR'].indexOf(action) < 0) {
+      return apiError('INVALID_JOB_INPUT', '不支持的动作：' + input.action, 'FIX_INPUT')
+    }
+    if (game.processState === 'RUNNING') {
+      return apiError('GAME_RUNNING', '游戏正在运行，退出游戏后才能开始存档动作', 'WAIT_OR_EXIT')
+    }
+    var active = findActiveTask()
+    if (active) {
+      return apiError(
+        'TASK_BUSY',
+        '已有未完成任务 ' + active.taskId + '，请等待它结束（首版同一时间只执行一个重任务）',
+        'WAIT_OR_VIEW_TASK',
+        active.taskId,
+      )
+    }
+    var options = input.options && typeof input.options === 'object' ? input.options : {}
+
+    if (action === 'BACKUP') {
+      var blocked = localProgressError(game, '备份本地存档')
+      if (blocked) return blocked
+      var backupStats = mockStats(game)
+      var proposedSnapshotId = nextId('snap')
+      return ok(
+        createPlan(
+          game,
+          'BACKUP',
+          null,
+          { snapshotId: proposedSnapshotId, localOnly: true, rootsDigest: 'roots-' + game.gameId },
+          [],
+          '将把当前 ' +
+            backupStats.fileCount +
+            ' 个存档文件（' +
+            backupStats.totalBytes +
+            ' 字节）打包为本机受管快照（本地快照，不上传云端）；确认后开始',
+          null,
+        ),
+      )
+    }
+
+    if (action === 'RESTORE' || action === 'RESTORE_AND_LAUNCH') {
+      var snapshotId = input.snapshotId != null ? String(input.snapshotId).trim() : ''
+      if (!snapshotId) return apiError('SNAPSHOT_REQUIRED', '从本地快照恢复需要先选择一个 snapshotId', 'CHOOSE_SNAPSHOT')
+      var snapshot = findSnapshot(game.gameId, snapshotId)
+      if (!snapshot) return apiError('SNAPSHOT_NOT_FOUND', '找不到所选本地快照，请刷新本地存档列表后重新选择', 'REFRESH_SNAPSHOTS')
+      if (!game.roots.length) {
+        return apiError('SAVE_NOT_CONFIGURED', '尚未登记这个游戏的存档位置，无法进行本地存档操作', 'EDIT_GAME')
+      }
+      if (action === 'RESTORE_AND_LAUNCH' && game.installState === 'MISSING') {
+        return apiError(
+          'GAME_MISSING',
+          '找不到可启动的已登记程序，无法生成“恢复并启动”计划；可以先只做 RESTORE，或重新关联程序',
+          'RELINK_PROGRAM',
+        )
+      }
+      var preview = makeRestorePreview(game, snapshot)
+      var previewId = nextId('preview')
+      var restoreMessage =
+        '差异预览已生成：新建 ' +
+        preview.createFiles +
+        '、替换 ' +
+        preview.replaceFiles +
+        '、只删除 ' +
+        preview.deleteFiles +
+        ' 个快照外文件（本次不删除其它文件），' +
+        preview.unchangedFiles +
+        ' 个文件相同；确认后才写入本地存档'
+      return ok(
+        createPlan(
+          game,
+          action,
+          snapshotId,
+          { previewId: previewId, previewDigest: 'preview-digest-' + previewId },
+          ['REPLACE_LOCAL'],
+          restoreMessage,
+          { restorePreview: preview, snapshot: snapshot },
+        ),
+      )
+    }
+
+    if (action === 'CLEAR_LOCAL') {
+      var clearBlocked = localProgressError(game, '清空本地存档')
+      if (clearBlocked) return clearBlocked
+      var clearStats = mockStats(game)
+      return ok(
+        createPlan(
+          game,
+          'CLEAR_LOCAL',
+          null,
+          { rootsDigest: 'roots-' + game.gameId },
+          ['CLEAR_LOCAL'],
+          '将先把 ' +
+            clearStats.fileCount +
+            ' 个文件（' +
+            clearStats.totalBytes +
+            ' 字节）备份到本机可撤销恢复区并校验，然后才清空登记存档；确认后开始',
+          null,
+        ),
+      )
+    }
+
+    var undoBlocked = localProgressError(game, '撤销清空')
+    if (undoBlocked) return undoBlocked
+    var recoveryId = options.recoveryId != null ? String(options.recoveryId).trim() : ''
+    if (!recoveryId) {
+      return apiError('RECOVERY_ID_REQUIRED', '撤销清空需要提供 options.recoveryId（来自 listRecoveryItems）', 'LIST_RECOVERY')
+    }
+    var recoveryItem = null
+    ;(state.recovery[game.gameId] || []).forEach(function (item) {
+      if (item.recoveryId === recoveryId) recoveryItem = item
+    })
+    if (!recoveryItem) return apiError('RECOVERY_NOT_FOUND', '找不到可撤销的清空恢复项，请刷新列表', 'LIST_RECOVERY')
+    if (recoveryItem.status !== 'AVAILABLE') {
+      return apiError('RECOVERY_ALREADY_USED', '这条清空恢复项已经撤销过，不能再次使用', 'REFRESH_RECOVERY')
+    }
+    return ok(
+      createPlan(
+        game,
+        'UNDO_CLEAR',
+        null,
+        { recoveryId: recoveryId },
+        [],
+        '将用清空前的恢复包恢复 ' +
+          recoveryItem.fileCount +
+          ' 个文件（' +
+          recoveryItem.totalBytes +
+          ' 字节），并把本地进度状态写回 LOCAL；确认后开始',
+        { recovery: recoveryItem },
+      ),
+    )
+  }
+
+  function handleStartAction(input) {
+    if (!input || typeof input !== 'object') return apiError('INVALID_JOB_INPUT', 'start_action 缺少输入', 'FIX_INPUT')
+    var entry = state.plans[input.planId]
+    if (!entry) return apiError('PLAN_NOT_FOUND', '计划 ' + input.planId + ' 不存在，请重新预检', 'REPLAN')
+    var plan = entry.view
+    if (plan.action === 'OFFLOAD' || plan.action === 'UNINSTALL') return disabledActionError(plan.action)
+    var requestId = String(input.requestId || '')
+    if (!requestId) return apiError('INVALID_JOB_INPUT', 'requestId 不能为空', 'FIX_INPUT')
+    var existingRequest = state.requests[requestId]
+    if (existingRequest) {
+      if (existingRequest.planId !== plan.planId) {
+        return apiError(
+          'REQUEST_CONFLICT',
+          'requestId ' +
+            requestId +
+            ' 已用于另一组参数（原计划 ' +
+            existingRequest.planId +
+            '）；改参必须使用新的 requestId',
+          'NEW_REQUEST_ID',
+          existingRequest.taskId,
+        )
+      }
+      var replayTask = findTask(existingRequest.taskId)
+      return ok({
+        task: clone(replayTask),
+        requestId: requestId,
+        originalRequestId: replayTask.requestId,
+        created: false,
+      })
+    }
+    var given = Array.isArray(input.confirmations) ? input.confirmations : []
+    if (!sameStringSet(plan.requiredConfirmations, given)) {
+      return apiError(
+        'CONFIRMATIONS_MISMATCH',
+        '确认项与计划不一致（需要 ' + (plan.requiredConfirmations.join('、') || '（无）') + '）；请按当前预检重新确认',
+        'RECONFIRM',
+      )
+    }
+    if (entry.taskId) {
+      var samePlanTask = findTask(entry.taskId)
+      state.requests[requestId] = { planId: plan.planId, taskId: samePlanTask.taskId }
+      return ok({
+        task: clone(samePlanTask),
+        requestId: requestId,
+        originalRequestId: samePlanTask.requestId,
+        created: false,
+      })
+    }
+    var active = findActiveTask()
+    if (active) {
+      return apiError(
+        'TASK_BUSY',
+        '已有未完成任务 ' + active.taskId + '，请等待它结束（首版同一时间只执行一个重任务）',
+        'WAIT_OR_VIEW_TASK',
+        active.taskId,
+      )
+    }
+    var game = findGame(plan.gameId)
+    if (!game) return apiError('GAME_NOT_FOUND', '这款游戏已不在本机登记中', 'REFRESH_LIBRARY')
+    if (game.processState === 'RUNNING') {
+      return apiError('GAME_RUNNING', '游戏正在运行，退出游戏后才能开始这个动作', 'WAIT_OR_EXIT')
+    }
+    var task = {
+      taskId: nextId('task'),
+      requestId: requestId,
+      gameId: plan.gameId,
+      bindingId: null,
+      snapshotId: plan.snapshotId || null,
+      action: plan.action,
+      state: 'ACCEPTED',
+      seq: 1,
+      progress: null,
+      error: null,
+      result: null,
+    }
+    state.tasks.push(task)
+    state.requests[requestId] = { planId: plan.planId, taskId: task.taskId }
+    entry.taskId = task.taskId
+    state.taskPlans[task.taskId] = entry
+    emitTask(task)
+    scheduleTask(task)
+    return ok({ task: clone(task), requestId: requestId, originalRequestId: requestId, created: true })
+  }
+
+  function finishResumedTask(task) {
+    if (task.state === 'FINISHED') return
+    var result = emptyResult()
+    var stepByAction = {
+      BACKUP: 'backup-snapshot-1',
+      RESTORE: 'restore-files-1',
+      RESTORE_AND_LAUNCH: 'restore-files-1',
+      CLEAR_LOCAL: 'clear-local-files-1',
+      UNDO_CLEAR: 'undo-clear-restore-1',
+      OFFLOAD: 'offload-1',
+      UNINSTALL: 'uninstall-1',
+    }
+    result.completedSteps = [stepByAction[task.action] || String(task.action).toLowerCase() + '-resumed']
+    if (task.action === 'RESTORE_AND_LAUNCH') {
+      result.completedSteps.push('launch-game-1')
+      result.launchState = 'LAUNCHED'
+      var resumedGame = findGame(task.gameId)
+      if (resumedGame) {
+        resumedGame.processState = 'RUNNING'
+        state.running[resumedGame.gameId] = true
+      }
+    }
+    task.state = 'FINISHED'
+    task.seq += 1
+    task.error = null
+    task.result = result
+    task.progress = null
+    emitTask(task)
+  }
+
+  function handleResumeTask(input) {
+    var task = findTask(input.taskId)
+    if (!task) return apiError('TASK_NOT_FOUND', '找不到任务 ' + input.taskId + '，请刷新任务列表', 'REFRESH')
+    if (task.state === 'FINISHED') {
+      return apiError('TASK_STATE_CONFLICT', '任务已经结束，无需恢复核对', 'REFRESH', task.taskId)
+    }
+    if (task.state !== 'CHECKING' && task.state !== 'WAITING_USER') {
+      return apiError(
+        'TASK_STATE_CONFLICT',
+        '任务仍在执行中，无需恢复核对；请等待任务事件',
+        'WAIT_OR_VIEW_TASK',
+        task.taskId,
+      )
+    }
+    var accepted = clone(task)
+    setTimeout(function () {
+      if (task.state === 'FINISHED') return
+      task.state = 'RUNNING'
+      task.seq += 1
+      task.error = null
+      emitTask(task)
+      setTimeout(function () {
+        finishResumedTask(task)
+      }, state.taskStepMs * 4)
+    }, 0)
+    return ok(accepted)
+  }
+
+  function handleCancelTask(input) {
+    var task = findTask(input.taskId)
+    if (!task) return apiError('TASK_NOT_FOUND', '找不到任务 ' + input.taskId + '，请刷新任务列表', 'REFRESH')
+    if (task.state === 'FINISHED') {
+      return apiError('TASK_STATE_CONFLICT', '任务已经完成，不能再取消', 'REFRESH', task.taskId)
+    }
+    if (task.state !== 'CHECKING') {
+      var cannotMessage =
+        task.state === 'WAITING_USER'
+          ? '任务有待回滚内容或已完成但未写回的本地状态，不能取消；请先用 resumeTask 核对完成'
+          : '任务正在执行（可能已有步骤在写入文件），不能安全取消；请等待步骤结果'
+      return apiError('TASK_CANNOT_CANCEL', cannotMessage, 'WAIT_OR_VIEW_TASK', task.taskId)
+    }
+    task.state = 'FINISHED'
+    task.seq += 1
+    task.progress = null
+    task.error = { code: 'TASK_CANCELLED', message: '任务已取消', next: 'REVIEW_RESULT', taskId: task.taskId }
+    task.result = emptyResult()
+    emitTask(task)
+    return ok(clone(task))
+  }
+
   function handle(command, input) {
     switch (command) {
       case 'get_bootstrap':
@@ -437,12 +1141,75 @@ export function createMockBackend(arg) {
         if (!locationGame) return apiError('GAME_NOT_FOUND', '这款游戏已不在本机登记中', 'REFRESH_LIBRARY')
         return ok({ opened: true })
       }
+      case 'get_task': {
+        var singleTask = findTask(input.taskId)
+        if (!singleTask) return apiError('TASK_NOT_FOUND', '找不到任务 ' + input.taskId + '，请刷新任务列表', 'REFRESH')
+        return ok(clone(singleTask))
+      }
+      case 'get_request': {
+        var requestRecord = state.requests[input.requestId]
+        if (!requestRecord) {
+          return apiError('REQUEST_NOT_FOUND', '找不到请求 ' + input.requestId + '，请重新查询任务', 'REFRESH')
+        }
+        var requestTask = findTask(requestRecord.taskId)
+        var requestPlan = state.plans[requestRecord.planId]
+        return ok({
+          requestId: input.requestId,
+          planId: requestRecord.planId,
+          taskId: requestRecord.taskId,
+          originalRequestId: requestTask ? requestTask.requestId : input.requestId,
+          fingerprint: requestPlan ? requestPlan.view.requestFingerprint : '',
+          gameId: requestTask ? requestTask.gameId : '',
+          action: requestTask ? requestTask.action : '',
+          bindingId: null,
+          snapshotId: requestTask ? requestTask.snapshotId : null,
+          options: requestPlan ? clone(requestPlan.view.options) : {},
+          acceptedAt: NOW,
+        })
+      }
+      case 'plan_action':
+        return handlePlanAction(input)
+      case 'start_action':
+        return handleStartAction(input)
+      case 'resume_task':
+        return handleResumeTask(input)
+      case 'cancel_task':
+        return handleCancelTask(input)
+      case 'list_snapshots': {
+        var snapshotOwner = findGame(input.gameId)
+        if (!snapshotOwner) return apiError('GAME_NOT_FOUND', '这款游戏已不在本机登记中', 'REFRESH_LIBRARY')
+        var snapshotList = (state.snapshots[snapshotOwner.gameId] || []).slice().sort(function (left, right) {
+          return new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()
+        })
+        return ok({ snapshots: clone(snapshotList) })
+      }
+      case 'list_recovery_items': {
+        var recoveryOwner = findGame(input.gameId)
+        if (!recoveryOwner) return apiError('GAME_NOT_FOUND', '这款游戏已不在本机登记中', 'REFRESH_LIBRARY')
+        var recoveryList = (state.recovery[recoveryOwner.gameId] || []).filter(function (item) {
+          return input.includeUndone || item.status === 'AVAILABLE'
+        })
+        return ok({ items: clone(recoveryList) })
+      }
       default:
         return null
     }
   }
 
   async function invoke(command, args) {
+    // @tauri-apps/api/event 的 listen() 走 plugin:event|listen；它不是业务命令，
+    // 不入 state.calls（业务命令仍严格断言只有一个 { input } 入参）。
+    if (command === 'plugin:event|listen') {
+      state.eventListeners.push({ event: args.event, handler: args.handler })
+      return args.handler
+    }
+    if (command === 'plugin:event|unlisten') {
+      state.eventListeners = state.eventListeners.filter(function (listener) {
+        return !(listener.event === args.event && listener.handler === args.eventId)
+      })
+      return null
+    }
+
     var argKeys = args && typeof args === 'object' ? Object.keys(args) : []
     var input = args && typeof args === 'object' ? args.input : undefined
     var callRecord = { command: command, argKeys: argKeys, input: clone(input) }
@@ -481,7 +1248,33 @@ export function createMockBackend(arg) {
     return response
   }
 
-  window.__TAURI_INTERNALS__ = { invoke: invoke, metadata: { currentWebview: { label: 'main', windowLabel: 'main' } } }
+  function registerCallback(callback, once) {
+    state.callbackSeq += 1
+    var id = 3000 + state.callbackSeq
+    state.callbacks[id] = function (data) {
+      if (once) delete state.callbacks[id]
+      if (typeof callback === 'function') return callback(data)
+    }
+    return id
+  }
+
+  window.__TAURI_INTERNALS__ = {
+    invoke: invoke,
+    transformCallback: registerCallback,
+    unregisterCallback: function (id) {
+      delete state.callbacks[id]
+    },
+    callbacks: state.callbacks,
+    metadata: { currentWebview: { label: 'main', windowLabel: 'main' } },
+  }
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener: function (event, id) {
+      delete state.callbacks[id]
+      state.eventListeners = state.eventListeners.filter(function (listener) {
+        return !(listener.event === event && listener.handler === id)
+      })
+    },
+  }
 
   window.__GAMEHUB_MOCK__ = {
     version: 1,
@@ -496,6 +1289,10 @@ export function createMockBackend(arg) {
         }),
         storage: state.storage,
         tasks: state.tasks,
+        snapshots: state.snapshots,
+        recoveryItems: state.recovery,
+        eventListeners: state.eventListeners.length,
+        planCount: Object.keys(state.plans).length,
         calls: state.calls,
         savedInputs: state.savedInputs,
         businessErrors: state.businessErrors,
@@ -526,6 +1323,18 @@ export function createMockBackend(arg) {
     },
     failNext: function (command, error) {
       state.failNext[command] = error || {}
+    },
+    /** Persistent outcome override, e.g. setActionOutcome('RESTORE_AND_LAUNCH', 'LAUNCH_FAILED'). */
+    setActionOutcome: function (action, outcome) {
+      if (outcome === undefined || outcome === null) delete state.actionOutcomes[action]
+      else state.actionOutcomes[action] = outcome
+    },
+    /** One-shot task failure for the next task with this action. */
+    failTask: function (action, error) {
+      state.taskFailures[action] = clone(error) || {}
+    },
+    setTaskStepMs: function (ms) {
+      state.taskStepMs = ms
     },
     finishProcess: function (gameId) {
       var g = findGame(gameId)

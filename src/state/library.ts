@@ -6,6 +6,10 @@ import type {
   GameSummary,
   GetGameInput,
   GetGameResult,
+  ListRecoveryItemsResult,
+  ListSnapshotsResult,
+  RecoveryItem,
+  SnapshotInfo,
   StorageStatus,
 } from '../ipc/contracts'
 
@@ -15,6 +19,7 @@ import type {
  * - gamesById 存后端摘要，gameOrder 保持登记顺序；
  * - detailsById 按 gameId 缓存详情；
  * - snapshotsByScope 键为 bindingId + gameId（第二份实现云端后使用）；
+ * - 本地受管快照与可撤销恢复项按 gameId 单独缓存（只来自本地，不代表网盘）；
  * - 任务展示状态单独由 state/tasks.ts 管理，避免两份状态分叉。
  * 编辑草稿由编辑组件独立持有，不写入这里。
  */
@@ -24,6 +29,11 @@ export interface LibraryState {
   gamesById: Record<string, GameSummary>
   detailsById: Record<string, GameDetail>
   snapshotsByScope: Record<string, unknown[]>
+  snapshotsByGame: Record<string, SnapshotInfo[]>
+  recoveryByGame: Record<string, RecoveryItem[]>
+  localSavesLoadingByGame: Record<string, boolean>
+  localSavesLoadedByGame: Record<string, boolean>
+  localSavesErrorByGame: Record<string, string | null>
   storage: StorageStatus
   loading: boolean
   fatalError: string | null
@@ -35,6 +45,8 @@ export interface LibraryState {
 export interface LibraryDependencies {
   getBootstrap: () => Promise<Bootstrap>
   getGame: (input: GetGameInput) => Promise<GetGameResult>
+  listSnapshots: (input: { gameId: string }) => Promise<ListSnapshotsResult>
+  listRecoveryItems: (input: { gameId: string; includeUndone?: boolean }) => Promise<ListRecoveryItemsResult>
 }
 
 const DISCONNECTED_STORAGE: StorageStatus = {
@@ -51,6 +63,11 @@ function emptyState(): LibraryState {
     gamesById: {},
     detailsById: {},
     snapshotsByScope: {},
+    snapshotsByGame: {},
+    recoveryByGame: {},
+    localSavesLoadingByGame: {},
+    localSavesLoadedByGame: {},
+    localSavesErrorByGame: {},
     storage: { ...DISCONNECTED_STORAGE },
     loading: false,
     fatalError: null,
@@ -64,9 +81,14 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
   const deps: LibraryDependencies = {
     getBootstrap: overrides.getBootstrap ?? ipc.getBootstrap,
     getGame: overrides.getGame ?? ipc.getGame,
+    listSnapshots: overrides.listSnapshots ?? ipc.listSnapshots,
+    listRecoveryItems: overrides.listRecoveryItems ?? ipc.listRecoveryItems,
   }
   const state = reactive<LibraryState>(emptyState())
   const detailRequests = new Map<string, Promise<void>>()
+  /** 每个 gameId 最新的本地存档读取令牌；迟到响应只有令牌仍最新时才写回。 */
+  const localSavesTokens = new Map<string, number>()
+  const localSavesRequests = new Map<string, Promise<void>>()
 
   function storeDetail(game: GameDetail): void {
     state.gamesById[game.gameId] = game
@@ -164,6 +186,58 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     }
   }
 
+  /**
+   * 读取某款游戏的本地快照与可撤销恢复项。两路并行、按 gameId 分开缓存；
+   * 失败时保留已有数据并给出错误，由界面提供显式重试。
+   * `force=false` 时已加载或正在加载就不重复请求；终态刷新传 `force=true`。
+   */
+  async function loadLocalSaves(gameId: string, force = false): Promise<void> {
+    if (!state.gamesById[gameId]) return
+    if (!force) {
+      const pending = localSavesRequests.get(gameId)
+      if (pending) return pending
+      if (state.localSavesLoadedByGame[gameId] && !state.localSavesErrorByGame[gameId]) return
+    }
+
+    const token = (localSavesTokens.get(gameId) ?? 0) + 1
+    localSavesTokens.set(gameId, token)
+    state.localSavesLoadingByGame[gameId] = true
+    state.localSavesErrorByGame[gameId] = null
+
+    const request = (async () => {
+      const [snapshotResult, recoveryResult] = await Promise.allSettled([
+        deps.listSnapshots({ gameId }),
+        deps.listRecoveryItems({ gameId }),
+      ])
+      // 同一游戏更晚的请求已经发出：这份响应已经过时，不能覆盖更新的状态。
+      if (localSavesTokens.get(gameId) !== token) return
+
+      const errors: string[] = []
+      if (snapshotResult.status === 'fulfilled') {
+        state.snapshotsByGame[gameId] = snapshotResult.value.snapshots
+        state.snapshotsByScope[`local:${gameId}`] = snapshotResult.value.snapshots
+      } else {
+        errors.push(`本地快照读取失败：${ipc.errorText(snapshotResult.reason)}`)
+      }
+      if (recoveryResult.status === 'fulfilled') {
+        state.recoveryByGame[gameId] = recoveryResult.value.items
+      } else {
+        errors.push(`可撤销恢复项读取失败：${ipc.errorText(recoveryResult.reason)}`)
+      }
+      state.localSavesErrorByGame[gameId] = errors.length ? errors.join('；') : null
+      // 两路都成功才算完整加载；部分失败时保留旧列表并显示错误与重试。
+      if (errors.length === 0) state.localSavesLoadedByGame[gameId] = true
+      state.localSavesLoadingByGame[gameId] = false
+    })()
+    localSavesRequests.set(gameId, request)
+    try {
+      await request
+    } finally {
+      if (localSavesRequests.get(gameId) === request) localSavesRequests.delete(gameId)
+      if (localSavesTokens.get(gameId) === token) state.localSavesLoadingByGame[gameId] = false
+    }
+  }
+
   async function ensureDetail(gameId: string | null): Promise<void> {
     if (gameId) await loadDetail(gameId)
   }
@@ -172,6 +246,14 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     delete state.gamesById[gameId]
     delete state.detailsById[gameId]
     state.gameOrder = state.gameOrder.filter((id) => id !== gameId)
+    localSavesTokens.set(gameId, (localSavesTokens.get(gameId) ?? 0) + 1)
+    localSavesRequests.delete(gameId)
+    delete state.snapshotsByGame[gameId]
+    delete state.recoveryByGame[gameId]
+    delete state.localSavesLoadingByGame[gameId]
+    delete state.localSavesLoadedByGame[gameId]
+    delete state.localSavesErrorByGame[gameId]
+    delete state.snapshotsByScope[`local:${gameId}`]
     if (state.selectedGameId === gameId) {
       state.selectedGameId = state.gameOrder[0] ?? null
     }
@@ -187,6 +269,7 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     setNotice,
     storeDetail,
     loadDetail,
+    loadLocalSaves,
   }
 }
 

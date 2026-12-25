@@ -193,6 +193,16 @@ async function closeToast(page) {
   }
 }
 
+async function waitForFinishedTasks(page, count) {
+  await waitFor(
+    page,
+    (expected) => window.__GAMEHUB_MOCK__.snapshot().tasks.filter((task) => task.state === 'FINISHED').length >= expected,
+    count,
+    `已有 ${count} 个 FINISHED 任务`,
+    10000,
+  )
+}
+
 // ---------------------------------------------------------------------------
 // environment discovery / server lifecycle
 // ---------------------------------------------------------------------------
@@ -869,6 +879,14 @@ async function scenarioMainJourney(browser) {
         'unlink_game',
         'launch_game',
         'open_location',
+        'get_task',
+        'get_request',
+        'plan_action',
+        'start_action',
+        'resume_task',
+        'cancel_task',
+        'list_recovery_items',
+        'list_snapshots',
       ])
       check(snap.calls.every((call) => known.has(call.command)), '主流程只调用了合同内的真实命令')
       await assertClean(issues, '主流程场景')
@@ -1221,6 +1239,779 @@ async function scenarioBootstrapFailure(browser) {
 }
 
 // ---------------------------------------------------------------------------
+// scenario: local save actions (backup → restore → clear → undo → errors)
+// ---------------------------------------------------------------------------
+
+const ACTION_GAME_SEED = {
+  gameId: 'game-seed-1',
+  name: '雾谷纪行',
+  programPath: P.program,
+  poster: true,
+  icon: true,
+  roots: [{ rootId: 'root-seed-1', kind: 'DIRECTORY', path: P.saveDirectory }],
+  saveState: 'LOCAL',
+}
+
+function actionDialogLocators(page) {
+  return {
+    localDialog: page.locator('[data-testid="local-saves-dialog"]'),
+    confirmDialog: page.locator('[data-testid="action-confirm"]'),
+  }
+}
+
+async function scenarioLocalActions(browser) {
+  await runScenario('本地存档：备份快照 → 恢复差异确认 → 清空取消/确认 → 撤销清空 → 错误/失败展示', async () => {
+    const seed = { games: [ACTION_GAME_SEED], taskStepMs: 40 }
+    const { context, page, issues } = await openPage(browser, { seed, viewport: VIEW_1120 })
+    const { localDialog, confirmDialog } = actionDialogLocators(page)
+    try {
+      await page.locator('.game-detail h1').waitFor({ state: 'visible' })
+      await waitForDetailTitle(page, '雾谷纪行')
+
+      // ---------- detail entry ----------
+      const entry = page.locator('.local-saves-entry')
+      await entry.waitFor({ state: 'visible' })
+      await waitFor(
+        page,
+        () => (document.querySelector('.local-saves-entry-summary')?.textContent || '').includes('尚无本地快照'),
+        undefined,
+        '详情本地存档摘要读取完成（空快照）',
+      )
+      const entryText = await entry.innerText()
+      check(entryText.includes('本地快照（仅本机，不是网盘）'), '详情本地存档区明确“本地快照（仅本机，不是网盘）”')
+      check(
+        entryText.includes('上传并释放 / 卸载清理尚未启用 · 需真实网盘 / 单独授权'),
+        '详情注明上传释放/卸载清理尚未启用，需真实网盘/单独授权',
+      )
+      check(
+        (await entry.locator('button').count()) === 1 && (await entry.locator('button').innerText()).trim() === '本地存档',
+        '本地存档区只有一个次要“本地存档”入口',
+      )
+      check(
+        !(await entry.locator('button').evaluate((el) => el.classList.contains('btn-primary'))),
+        '本地存档入口不是主按钮样式',
+      )
+      check((await page.locator('.storage-chip').innerText()).includes('网盘：未连接'), '本地快照入口出现后网盘仍诚实显示未连接')
+      let snap = await snapshot(page)
+      check(
+        snap.calls.some((call) => call.command === 'list_snapshots' && call.input.gameId === 'game-seed-1') &&
+          snap.calls.some((call) => call.command === 'list_recovery_items' && call.input.gameId === 'game-seed-1'),
+        '选中游戏后按 gameId 调用 list_snapshots 与 list_recovery_items',
+      )
+
+      await entry.locator('button').click()
+      await localDialog.waitFor({ state: 'visible' })
+      check(
+        (await localDialog.getAttribute('role')) === 'dialog' && (await localDialog.getAttribute('aria-modal')) === 'true',
+        '本地存档弹窗具备 dialog / aria-modal',
+      )
+      check((await localDialog.locator('#local-saves-title').innerText()).includes('雾谷纪行'), '本地存档弹窗标题带游戏名')
+      checkEqual(
+        (await localDialog.locator('.local-saves-scope').innerText()).trim(),
+        '本地快照（仅本机，不是网盘）',
+        '本地存档弹窗明确“本地快照（仅本机，不是网盘）”',
+      )
+      await localDialog.locator('[data-testid="snapshots-empty"]').waitFor({ state: 'visible' })
+      check(
+        (await localDialog.locator('[data-testid="snapshots-empty"]').innerText()).includes('还没有本地快照'),
+        '本地快照空列表有明确空态',
+      )
+      check(
+        (await localDialog.locator('[data-testid="recovery-empty"]').innerText()).includes('没有可撤销的清空恢复项'),
+        '可撤销恢复项空列表有明确空态',
+      )
+      check((await localDialog.getByRole('button', { name: /上传|卸载/ }).count()) === 0, '本地存档弹窗不提供可点击的上传释放/卸载清理按钮')
+      check(
+        (await localDialog.innerText()).includes('上传并释放 / 卸载清理尚未启用 · 需真实网盘 / 单独授权'),
+        '本地存档弹窗原位注明上传释放/卸载清理尚未启用',
+      )
+
+      // ---------- BACKUP ----------
+      await localDialog.locator('[data-testid="local-backup"]').click()
+      await confirmDialog.waitFor({ state: 'visible' })
+      const backupTitle = await confirmDialog.locator('#plan-confirm-title').innerText()
+      check(backupTitle.includes('备份当前进度') && backupTitle.includes('雾谷纪行'), '备份确认弹窗展示动作名与游戏名')
+      const backupText = await confirmDialog.innerText()
+      check(backupText.includes('本机受管快照') && backupText.includes('不上传云端'), '备份确认展示后端计划说明（本机受管快照、不上传云端）')
+      check((await confirmDialog.locator('.confirm-checks').count()) === 0, 'BACKUP 没有强制确认项（requiredConfirmations 为空）')
+      check(!(await confirmDialog.locator('[data-testid="confirm-action"]').isDisabled()), 'BACKUP 无确认项时可以直接确认')
+      await shot(page, '23-local-backup-confirm-1120x720.png', VIEW_1120)
+      snap = await snapshot(page)
+      const backupPlanCall = snap.calls.filter((call) => call.command === 'plan_action').slice(-1)[0]
+      check(
+        backupPlanCall?.input.gameId === 'game-seed-1' &&
+          backupPlanCall?.input.action === 'BACKUP' &&
+          !('snapshotId' in backupPlanCall.input) &&
+          !('options' in backupPlanCall.input),
+        'BACKUP 调用 planAction({gameId, action})，没有多余参数',
+      )
+      await confirmDialog.locator('[data-testid="confirm-action"]').click()
+      await waitForFinishedTasks(page, 1)
+      await confirmDialog.waitFor({ state: 'detached' })
+      await localDialog.waitFor({ state: 'detached' })
+      check((await page.locator('.task-strip').count()) === 1, '提交后 TaskStrip 出现')
+      await waitFor(
+        page,
+        () => document.querySelector('.task-strip-row[data-state="FINISHED"] .task-status')?.textContent?.trim() === '成功',
+        undefined,
+        'BACKUP 任务终态显示成功',
+      )
+      snap = await snapshot(page)
+      const backupStartCall = snap.calls.filter((call) => call.command === 'start_action').slice(-1)[0]
+      check(
+        !!backupStartCall &&
+          typeof backupStartCall.input.requestId === 'string' &&
+          backupStartCall.input.requestId.length > 8 &&
+          Array.isArray(backupStartCall.input.confirmations) &&
+          backupStartCall.input.confirmations.length === 0 &&
+          /^plan-/.test(String(backupStartCall.input.planId)),
+        'BACKUP 的 startAction 带新 requestId、planId 与空 confirmations',
+      )
+      check((snap.snapshots['game-seed-1'] || []).length === 1, 'BACKUP 终态后 mock 中出现 1 个本地快照')
+      check(snap.games[0].saveState === 'LOCAL', 'BACKUP 后备存状态仍为 LOCAL')
+      const backupRow = page.locator('.task-strip-row').last()
+      check((await backupRow.locator('.task-title').innerText()).trim() === '备份存档', 'TaskStrip 显示真实动作“备份存档”')
+      check((await backupRow.innerText()).includes('已完成步骤：backup-snapshot-1'), 'TaskStrip 展示后端 result.completedSteps')
+      await waitFor(
+        page,
+        () => (document.querySelector('.local-saves-entry-summary')?.textContent || '').includes('1 个本地快照'),
+        undefined,
+        '终态后详情本地存档摘要刷新为 1 个本地快照',
+      )
+      const snapshotsCallsAfterBackup = (await snapshot(page)).calls.filter((call) => call.command === 'list_snapshots').length
+      check(snapshotsCallsAfterBackup >= 2, '终态后重新调用 listSnapshots 刷新快照列表')
+
+      // ---------- snapshot list ----------
+      await page.locator('.local-saves-entry button').click()
+      await localDialog.waitFor({ state: 'visible' })
+      await localDialog.locator('[data-testid="snapshot-item"]').waitFor({ state: 'visible' })
+      const snapshotItem = localDialog.locator('[data-testid="snapshot-item"]').first()
+      const snapshotItemText = await snapshotItem.innerText()
+      check(snapshotItemText.includes('仅本机'), '快照项标注“仅本机”')
+      check(snapshotItemText.includes('4.00 KiB') && snapshotItemText.includes('2 个文件'), '快照项展示大小与文件数')
+      check(snapshotItemText.includes('2026-12-25'), '快照项展示创建时间（按系统时区）')
+      await shot(page, '24-local-snapshots-1120x720.png', VIEW_1120)
+      snap = await snapshot(page)
+      const firstSnapshotId = snap.snapshots['game-seed-1'][0].snapshotId
+
+      // ---------- RESTORE: diff preview + required confirmation ----------
+      await snapshotItem.getByRole('button', { name: '恢复', exact: true }).click()
+      await confirmDialog.waitFor({ state: 'visible' })
+      const restoreTitle = await confirmDialog.locator('#plan-confirm-title').innerText()
+      check(restoreTitle.includes('恢复本地快照') && restoreTitle.includes('雾谷纪行'), '恢复确认弹窗展示动作名与游戏名')
+      const restorePreview = confirmDialog.locator('[data-testid="restore-preview"]')
+      await restorePreview.waitFor({ state: 'visible' })
+      const statTexts = (await restorePreview.locator('.restore-stat').allInnerTexts()).map((text) =>
+        text.replace(/\s+/g, ' ').trim(),
+      )
+      checkEqual(statTexts.join('|'), '新建 1|替换 1|仅删除 1|相同 2', '恢复差异显示新建 / 替换 / 仅删除 / 相同数量')
+      const restoreBytesText = (await restorePreview.locator('.restore-bytes').innerText()).replace(/\s+/g, ' ')
+      check(
+        restoreBytesText.includes('将写入 3.00 KiB') && restoreBytesText.includes('将删除 512 B'),
+        '恢复差异显示写入与删除字节数',
+      )
+      check(
+        (await restorePreview.locator('.restore-strategy').innerText()).includes('合并（保留快照外的文件）'),
+        '恢复差异标明目录根合并策略（保留快照外文件）',
+      )
+      const restoreItems = await restorePreview.locator('[data-testid="restore-item"]').allInnerTexts()
+      check(restoreItems.length === 3, '恢复差异逐项列出 3 个受影响文件')
+      check(
+        restoreItems[0].includes('新建') &&
+          restoreItems[0].includes('new-progress.sav') &&
+          restoreItems[1].includes('替换') &&
+          restoreItems[1].includes('slot01.sav') &&
+          restoreItems[1].includes('当前 1.00 KiB') &&
+          restoreItems[2].includes('删除') &&
+          restoreItems[2].includes('old-cache.tmp') &&
+          restoreItems[2].includes('将删除 512 B'),
+        '差异项展示动作、路径、当前/快照大小或将删除字节',
+      )
+      const replaceCheck = confirmDialog.locator('input[data-confirmation="REPLACE_LOCAL"]')
+      check((await replaceCheck.count()) === 1, 'RESTORE 按 requiredConfirmations 提供 REPLACE_LOCAL checkbox')
+      check(await confirmDialog.locator('[data-testid="confirm-action"]').isDisabled(), '未勾选 REPLACE_LOCAL 时不能提交恢复')
+      await replaceCheck.check()
+      check(!(await confirmDialog.locator('[data-testid="confirm-action"]').isDisabled()), '勾选 REPLACE_LOCAL 后确认按钮可用')
+      await shot(page, '25-restore-preview-confirm-1120x720.png', VIEW_1120)
+      snap = await snapshot(page)
+      const restorePlanCall = snap.calls.filter((call) => call.command === 'plan_action').slice(-1)[0]
+      check(
+        restorePlanCall?.input.action === 'RESTORE' &&
+          restorePlanCall?.input.snapshotId === firstSnapshotId &&
+          restorePlanCall?.input.gameId === 'game-seed-1',
+        '选择快照后调用 planAction({gameId, action:RESTORE, snapshotId})',
+      )
+      const listCallsBeforeRestore = snap.calls.filter((call) => call.command === 'list_snapshots').length
+      await confirmDialog.locator('[data-testid="confirm-action"]').click()
+      await waitForFinishedTasks(page, 2)
+      snap = await snapshot(page)
+      const restoreStartCall = snap.calls.filter((call) => call.command === 'start_action').slice(-1)[0]
+      check(
+        !!restoreStartCall && JSON.stringify(restoreStartCall.input.confirmations) === '["REPLACE_LOCAL"]',
+        'RESTORE 提交 confirmations 与计划完全一致（["REPLACE_LOCAL"]）',
+      )
+      check(
+        snap.games[0].restoreCount === 1 && snap.games[0].saveState === 'LOCAL',
+        'RESTORE 任务成功执行（mock restoreCount=1，saveState=LOCAL）',
+      )
+      await waitFor(
+        page,
+        (before) => window.__GAMEHUB_MOCK__.snapshot().calls.filter((call) => call.command === 'list_snapshots').length > before,
+        listCallsBeforeRestore,
+        'RESTORE 终态后重新读取快照列表',
+      )
+      const restoreRow = page.locator('.task-strip-row').last()
+      check(
+        (await restoreRow.locator('.task-title').innerText()).trim() === '恢复存档' &&
+          (await restoreRow.locator('.task-status').innerText()).trim() === '成功',
+        'TaskStrip 显示 RESTORE 成功终态',
+      )
+
+      // ---------- CLEAR_LOCAL: cancel must not call startAction ----------
+      await page.locator('.local-saves-entry button').click()
+      await localDialog.waitFor({ state: 'visible' })
+      await localDialog.locator('[data-testid="snapshot-item"]').waitFor({ state: 'visible' })
+      const startCallsBeforeClear = (await snapshot(page)).calls.filter((call) => call.command === 'start_action').length
+      await localDialog.locator('[data-testid="local-clear"]').click()
+      await confirmDialog.waitFor({ state: 'visible' })
+      const clearTitle = await confirmDialog.locator('#plan-confirm-title').innerText()
+      check(clearTitle.includes('清空本地进度') && clearTitle.includes('雾谷纪行'), '清空确认弹窗展示动作名与游戏名')
+      const clearCallout = await confirmDialog.locator('[data-testid="clear-callout"]').innerText()
+      check(
+        clearCallout.includes('会清空本地存档') && clearCallout.includes('恢复副本') && clearCallout.includes('撤销清空'),
+        '清空强确认说明会清空本地存档但保留可撤销恢复副本',
+      )
+      const clearCheck = confirmDialog.locator('input[data-confirmation="CLEAR_LOCAL"]')
+      check((await clearCheck.count()) === 1, 'CLEAR_LOCAL 确认项有明确 checkbox')
+      check(await confirmDialog.locator('[data-testid="confirm-action"]').isDisabled(), '未勾选 CLEAR_LOCAL 时不能提交清空')
+      check(
+        (await confirmDialog.locator('[data-testid="confirm-action"]').getAttribute('class') ?? '').includes('btn-danger'),
+        '清空确认按钮使用危险样式',
+      )
+      await clearCheck.check()
+      await shot(page, '26-clear-local-confirm-1120x720.png', VIEW_1120)
+      await confirmDialog.getByRole('button', { name: '取消', exact: true }).click()
+      await confirmDialog.waitFor({ state: 'detached' })
+      check(await localDialog.isVisible(), '取消清空确认后回到本地存档弹窗')
+      snap = await snapshot(page)
+      checkEqual(
+        snap.calls.filter((call) => call.command === 'start_action').length,
+        startCallsBeforeClear,
+        '取消清空确认没有调用 start_action',
+      )
+      check(
+        snap.games[0].saveState === 'LOCAL' && (snap.recoveryItems['game-seed-1'] || []).length === 0,
+        '取消清空后本地状态与恢复项未改变',
+      )
+
+      // ---------- CLEAR_LOCAL: confirm → recovery appears ----------
+      await localDialog.locator('[data-testid="local-clear"]').click()
+      await confirmDialog.waitFor({ state: 'visible' })
+      await confirmDialog.locator('input[data-confirmation="CLEAR_LOCAL"]').check()
+      snap = await snapshot(page)
+      const recoveryListCallsBeforeClear = snap.calls.filter((call) => call.command === 'list_recovery_items').length
+      await confirmDialog.locator('[data-testid="confirm-action"]').click()
+      await waitForFinishedTasks(page, 3)
+      snap = await snapshot(page)
+      const clearStartCall = snap.calls.filter((call) => call.command === 'start_action').slice(-1)[0]
+      check(
+        JSON.stringify(clearStartCall?.input.confirmations) === '["CLEAR_LOCAL"]',
+        'CLEAR_LOCAL 提交 confirmations=["CLEAR_LOCAL"]',
+      )
+      check(snap.games[0].saveState === 'NEW_GAME', '清空成功后库状态持久化为 NEW_GAME')
+      const clearedRecovery = (snap.recoveryItems['game-seed-1'] || []).filter((item) => item.status === 'AVAILABLE')
+      check(clearedRecovery.length === 1, '清空成功后出现 1 个 AVAILABLE 恢复项')
+      await waitFor(
+        page,
+        (before) => window.__GAMEHUB_MOCK__.snapshot().calls.filter((call) => call.command === 'list_recovery_items').length > before,
+        recoveryListCallsBeforeClear,
+        'CLEAR_LOCAL 终态后重新读取恢复项',
+      )
+      await waitFor(
+        page,
+        () => (document.querySelector('.local-saves-entry-summary')?.textContent || '').includes('可撤销清空'),
+        undefined,
+        '终态后详情摘要出现可撤销清空',
+      )
+      const clearRow = page.locator('.task-strip-row').last()
+      check(
+        (await clearRow.locator('.task-title').innerText()).trim() === '清空本地存档' &&
+          (await clearRow.locator('.task-status').innerText()).trim() === '成功',
+        'TaskStrip 显示 CLEAR_LOCAL 成功终态',
+      )
+      check((await clearRow.innerText()).includes('已完成步骤：clear-local-files-1'), 'CLEAR_LOCAL 结果展示后端步骤与保留项')
+      await page.locator('.local-saves-entry button').click()
+      await localDialog.waitFor({ state: 'visible' })
+      await localDialog.locator('[data-testid="recovery-item"]').waitFor({ state: 'visible' })
+      check((await localDialog.locator('[data-testid="snapshot-item"]').count()) === 1, '清空后已有本地快照仍在列表中')
+      const recoveryItem = localDialog.locator('[data-testid="recovery-item"]').first()
+      const recoveryText = await recoveryItem.innerText()
+      check(
+        recoveryText.includes('可撤销') && recoveryText.includes('4.00 KiB') && recoveryText.includes('2 个文件'),
+        '恢复项展示状态、大小与文件数',
+      )
+      const undoButton = recoveryItem.getByRole('button', { name: '撤销清空', exact: true })
+      check(!(await undoButton.isDisabled()), 'AVAILABLE 恢复项提供可用的“撤销清空”按钮')
+      await shot(page, '27-recovery-available-1120x720.png', VIEW_1120)
+      const recoveryId = clearedRecovery[0].recoveryId
+
+      // ---------- UNDO_CLEAR ----------
+      const listSnapshotsBeforeUndo = (await snapshot(page)).calls.filter((call) => call.command === 'list_snapshots').length
+      await undoButton.click()
+      await confirmDialog.waitFor({ state: 'visible' })
+      const undoTitle = await confirmDialog.locator('#plan-confirm-title').innerText()
+      check(undoTitle.includes('撤销清空') && undoTitle.includes('雾谷纪行'), '撤销清空确认弹窗展示动作名与游戏名')
+      const undoConfirmText = await confirmDialog.innerText()
+      check(undoConfirmText.includes('恢复包') && undoConfirmText.includes('写回 LOCAL'), '撤销清空确认展示将恢复文件并写回 LOCAL')
+      check((await confirmDialog.locator('.confirm-checks').count()) === 0, 'UNDO_CLEAR 没有强制确认项，可直接确认')
+      snap = await snapshot(page)
+      const undoPlanCall = snap.calls.filter((call) => call.command === 'plan_action').slice(-1)[0]
+      check(
+        undoPlanCall?.input.action === 'UNDO_CLEAR' &&
+          undoPlanCall?.input.options?.recoveryId === recoveryId &&
+          Object.keys(undoPlanCall?.input.options || {}).join(',') === 'recoveryId',
+        'UNDO_CLEAR 调用 planAction(options:{recoveryId})，不带多余选项',
+      )
+      await confirmDialog.locator('[data-testid="confirm-action"]').click()
+      await waitForFinishedTasks(page, 4)
+      snap = await snapshot(page)
+      check(snap.games[0].saveState === 'LOCAL', '撤销清空成功后 saveState 写回 LOCAL')
+      check(snap.recoveryItems['game-seed-1'][0].status === 'UNDONE', '撤销清空后恢复项标记为 UNDONE')
+      await waitFor(
+        page,
+        (before) => window.__GAMEHUB_MOCK__.snapshot().calls.filter((call) => call.command === 'list_snapshots').length > before,
+        listSnapshotsBeforeUndo,
+        'UNDO_CLEAR 终态后重新读取快照列表',
+      )
+      await waitFor(
+        page,
+        () => !(document.querySelector('.local-saves-entry-summary')?.textContent || '').includes('可撤销清空'),
+        undefined,
+        '撤销清空后详情摘要不再显示可撤销清空',
+      )
+      const undoRow = page.locator('.task-strip-row').last()
+      check(
+        (await undoRow.locator('.task-title').innerText()).trim() === '撤销清空' &&
+          (await undoRow.locator('.task-status').innerText()).trim() === '成功',
+        'TaskStrip 显示 UNDO_CLEAR 成功终态',
+      )
+      await page.locator('.local-saves-entry button').click()
+      await localDialog.waitFor({ state: 'visible' })
+      await localDialog.locator('[data-testid="recovery-empty"]').waitFor({ state: 'visible' })
+      check((await localDialog.locator('[data-testid="recovery-item"]').count()) === 0, '撤销成功后默认恢复项列表为空（UNDONE 不再可撤销）')
+      check((await localDialog.locator('[data-testid="snapshot-item"]').count()) === 1, '撤销清空不清除本地快照')
+
+      // ---------- plan error: plain text, no confirm, no startAction ----------
+      const startCallsBeforeErrors = (await snapshot(page)).calls.filter((call) => call.command === 'start_action').length
+      await page.evaluate(() => {
+        window.__GAMEHUB_MOCK__.failNext('plan_action', {
+          code: 'SAVE_NOT_CONFIGURED',
+          message: '<b>注入</b>：当前没有可备份的本地存档',
+          next: 'EDIT_GAME',
+        })
+      })
+      await localDialog.locator('[data-testid="local-backup"]').click()
+      const actionError = localDialog.locator('.local-saves-action-error')
+      await actionError.waitFor({ state: 'visible' })
+      const actionErrorText = await actionError.locator('p').innerText()
+      check(
+        actionErrorText.includes('<b>注入</b>') && actionErrorText.includes('当前没有可备份的本地存档'),
+        'planAction 业务错误以纯文本原样显示',
+      )
+      check(
+        (await actionError.locator('p').evaluate((el) => el.children.length)) === 0 && (await actionError.locator('b').count()) === 0,
+        'planAction 错误没有解析成 HTML（禁止 v-html）',
+      )
+      check((await confirmDialog.count()) === 0, 'planAction 失败时不弹确认框、不调用 startAction')
+      snap = await snapshot(page)
+      checkEqual(
+        snap.calls.filter((call) => call.command === 'start_action').length,
+        startCallsBeforeErrors,
+        'planAction 失败后 start_action 次数未增加',
+      )
+      checkEqual(snap.businessErrors[snap.businessErrors.length - 1].code, 'SAVE_NOT_CONFIGURED', 'mock 返回注入的 planAction 业务错误')
+      await shot(page, '28-local-action-error-1120x720.png', VIEW_1120)
+
+      // ---------- task failure: FINISHED + error shows failed, no fake success ----------
+      await page.evaluate(() => {
+        window.__GAMEHUB_MOCK__.failTask('BACKUP', {
+          code: 'BACKUP_FAILED',
+          message: '打包本地快照失败（模拟）',
+          next: 'RETRY',
+        })
+      })
+      await localDialog.locator('[data-testid="local-backup"]').click()
+      await confirmDialog.waitFor({ state: 'visible' })
+      check((await localDialog.locator('.local-saves-action-error').count()) === 0, '重新预检成功后清除上一条动作错误')
+      await confirmDialog.locator('[data-testid="confirm-action"]').click()
+      await waitForFinishedTasks(page, 5)
+      await waitFor(
+        page,
+        () => {
+          const rows = document.querySelectorAll('.task-strip-row')
+          const last = rows[rows.length - 1]
+          return !!last && last.getAttribute('data-outcome') === 'failed'
+        },
+        undefined,
+        '失败的 BACKUP 任务终态显示失败',
+      )
+      const failedRow = page.locator('.task-strip-row').last()
+      check((await failedRow.locator('.task-status').innerText()).trim() === '失败', '任务终态 error 显示“失败”而不是成功')
+      check(
+        (await failedRow.locator('.task-error').innerText()).includes('打包本地快照失败（模拟）'),
+        'TaskStrip 展示后端任务错误消息',
+      )
+      check((await failedRow.locator('.task-error').evaluate((el) => el.children.length)) === 0, '任务错误以纯文本渲染')
+      snap = await snapshot(page)
+      check((snap.snapshots['game-seed-1'] || []).length === 1, '失败的 BACKUP 没有新增假快照')
+      await page.locator('.detail-pane').evaluate((el) => {
+        el.scrollTop = 0
+      })
+      await tick(page, 80)
+      await shot(page, '29-task-failure-1120x720.png', VIEW_1120)
+      check(snap.unexpectedErrors.length === 0, '本地存档流程没有 mock 未处理命令或契约违规')
+      check(
+        snap.calls.every((call) => call.argKeys.length === 1 && call.argKeys[0] === 'input'),
+        '业务命令每次 invoke 仍只有一个 input 入参',
+      )
+      check(snap.eventListeners === 1, 'taskChanged 事件监听通过 @tauri-apps/api/event listen 注册')
+      await assertClean(issues, '本地存档动作场景')
+    } finally {
+      await context.close()
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// scenario: RESTORE_AND_LAUNCH fails at launch → only launch retry, never replay restore
+// ---------------------------------------------------------------------------
+
+async function scenarioRestoreAndLaunchRetry(browser) {
+  await runScenario('恢复并启动失败：显示“存档已恢复、游戏未启动”，仅重试启动且不重放恢复', async () => {
+    const seed = {
+      games: [ACTION_GAME_SEED],
+      snapshots: [
+        {
+          snapshotId: 'snap-launch-1',
+          gameId: 'game-seed-1',
+          gameName: '雾谷纪行',
+          createdAt: '2026-12-25T18:00:00+08:00',
+          fileCount: 3,
+          totalBytes: 3072,
+        },
+      ],
+      actionOutcomes: { RESTORE_AND_LAUNCH: 'LAUNCH_FAILED' },
+      taskStepMs: 30,
+    }
+    const { context, page, issues } = await openPage(browser, { seed, viewport: VIEW_1120 })
+    const { localDialog, confirmDialog } = actionDialogLocators(page)
+    try {
+      await page.locator('.game-detail h1').waitFor({ state: 'visible' })
+      await waitForDetailTitle(page, '雾谷纪行')
+      await page.locator('.local-saves-entry button').click()
+      await localDialog.waitFor({ state: 'visible' })
+      await localDialog.locator('[data-testid="snapshot-item"]').waitFor({ state: 'visible' })
+      await localDialog.locator('[data-testid="snapshot-item"]').getByRole('button', { name: '恢复并启动', exact: true }).click()
+      await confirmDialog.waitFor({ state: 'visible' })
+      check(
+        (await confirmDialog.locator('#plan-confirm-title').innerText()).includes('恢复并启动'),
+        '确认弹窗展示动作“恢复并启动”与游戏名',
+      )
+      await confirmDialog.locator('[data-testid="restore-preview"]').waitFor({ state: 'visible' })
+      await confirmDialog.locator('input[data-confirmation="REPLACE_LOCAL"]').check()
+      let snap = await snapshot(page)
+      const launchPlanCall = snap.calls.filter((call) => call.command === 'plan_action').slice(-1)[0]
+      check(
+        launchPlanCall?.input.action === 'RESTORE_AND_LAUNCH' && launchPlanCall?.input.snapshotId === 'snap-launch-1',
+        '恢复并启动调用 planAction({action:RESTORE_AND_LAUNCH, snapshotId})',
+      )
+      check(snap.calls.filter((call) => call.command === 'plan_action' || call.command === 'start_action').length === 1, '确认前只发起一次 planAction，尚未 startAction')
+      await confirmDialog.locator('[data-testid="confirm-action"]').click()
+      await waitForFinishedTasks(page, 1)
+      await waitFor(
+        page,
+        () => {
+          const rows = document.querySelectorAll('.task-strip-row')
+          const last = rows[rows.length - 1]
+          return !!last && last.getAttribute('data-outcome') === 'partial'
+        },
+        undefined,
+        '恢复并启动任务终态为部分完成',
+      )
+      snap = await snapshot(page)
+      const row = page.locator('.task-strip-row').last()
+      check((await row.locator('.task-status').innerText()).trim() === '部分完成', '恢复成功但启动失败显示“部分完成”')
+      check((await row.locator('.task-error').innerText()).includes('游戏未启动'), 'TaskStrip 展示后端 LAUNCH_FAILED 消息')
+      checkEqual(
+        (await row.locator('[data-testid="launch-retry-note"]').innerText()).trim(),
+        '存档已恢复、游戏未启动',
+        '终态提示“存档已恢复、游戏未启动”',
+      )
+      check((await row.locator('.task-strip-actions button').count()) === 1 && (await row.locator('.task-strip-actions button').innerText()).trim() === '仅重试启动', '提供唯一的“仅重试启动”按钮')
+      check(
+        snap.games[0].restoreCount === 1 && snap.games[0].saveState === 'LOCAL' && snap.games[0].processState === 'STOPPED',
+        '失败终态后存档已恢复（LOCAL/restoreCount=1）但游戏仍在 STOPPED',
+      )
+      await shot(page, '30-launch-failed-retry-1120x720.png', VIEW_1120)
+      const beforeRetry = await snapshot(page)
+      const startCallsBeforeRetry = beforeRetry.calls.filter((call) => call.command === 'start_action').length
+      const planCallsBeforeRetry = beforeRetry.calls.filter((call) => call.command === 'plan_action').length
+
+      await row.locator('.task-strip-actions button').click()
+      await waitFor(
+        page,
+        () => window.__GAMEHUB_MOCK__.snapshot().games[0]?.processState === 'RUNNING',
+        undefined,
+        '仅重试启动后游戏进入 RUNNING',
+      )
+      await waitForToast(page, '游戏已启动（没有再次恢复存档）')
+      await waitFor(
+        page,
+        () => document.querySelector('[data-testid="launch-retry-note"]')?.textContent?.trim() === '已仅重试启动',
+        undefined,
+        '仅重试启动成功后按钮消失',
+      )
+      snap = await snapshot(page)
+      const launchCall = snap.calls.filter((call) => call.command === 'launch_game').slice(-1)[0]
+      check(
+        launchCall?.input.gameId === 'game-seed-1' &&
+          typeof launchCall?.input.requestId === 'string' &&
+          launchCall.input.requestId.length > 8,
+        '“仅重试启动”调用 launchGame({gameId, requestId})',
+      )
+      checkEqual(
+        snap.calls.filter((call) => call.command === 'start_action').length,
+        startCallsBeforeRetry,
+        '仅重试启动没有再次调用 startAction',
+      )
+      checkEqual(
+        snap.calls.filter((call) => call.command === 'plan_action').length,
+        planCallsBeforeRetry,
+        '仅重试启动没有再次 planAction',
+      )
+      check(snap.games[0].restoreCount === 1, '仅重试启动没有重放恢复（restoreCount 仍为 1）')
+      check((await page.locator('[data-testid="launch-retry-note"]').locator('..').locator('button').count()) === 0, '重试启动成功后不再提供重复启动按钮')
+      await closeToast(page)
+      await shot(page, '31-launch-retry-done-1120x720.png', VIEW_1120)
+      await assertClean(issues, '恢复并启动重试场景')
+    } finally {
+      await context.close()
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// scenario: recovered (unfinished) tasks → resume / cancel / TASK_CANNOT_CANCEL
+// ---------------------------------------------------------------------------
+
+async function scenarioRecoveredTasks(browser) {
+  await runScenario('重启后的保守任务：继续核对 / 取消（若允许），TASK_CANNOT_CANCEL 不谎报取消', async () => {
+    const seed = {
+      games: [ACTION_GAME_SEED],
+      taskStepMs: 30,
+      tasks: [
+        {
+          taskId: 'task-checking',
+          requestId: 'request-checking',
+          gameId: 'game-seed-1',
+          action: 'BACKUP',
+          state: 'CHECKING',
+          seq: 5,
+        },
+        {
+          taskId: 'task-waiting',
+          requestId: 'request-waiting',
+          gameId: 'game-seed-1',
+          action: 'RESTORE',
+          state: 'WAITING_USER',
+          seq: 3,
+        },
+      ],
+    }
+    const { context, page, issues } = await openPage(browser, { seed, viewport: VIEW_1120 })
+    try {
+      await page.locator('.game-detail h1').waitFor({ state: 'visible' })
+      await waitFor(
+        page,
+        () => document.querySelectorAll('.task-strip-row').length === 2,
+        undefined,
+        'bootstrap 中恢复 2 个未结束任务到 TaskStrip',
+      )
+      const rows = page.locator('.task-strip-row')
+      checkEqual(await rows.count(), 2, 'TaskStrip 展示 2 个未结束任务')
+      const checkingRow = rows.filter({ hasText: '备份存档' })
+      const waitingRow = rows.filter({ hasText: '恢复存档' })
+      check((await checkingRow.getAttribute('data-state')) === 'CHECKING', 'CHECKING 任务保留真实状态')
+      check((await waitingRow.getAttribute('data-state')) === 'WAITING_USER', 'WAITING_USER 任务保留真实状态')
+      for (const row of [checkingRow, waitingRow]) {
+        const labels = (await row.locator('.task-strip-actions button').allInnerTexts()).map((text) => text.trim())
+        checkEqual(labels.join('|'), '继续核对|取消（若允许）', '保守任务提供显式“继续核对 / 取消（若允许）”按钮')
+      }
+      check((await snapshot(page)).calls.filter((call) => call.command === 'resume_task' || call.command === 'cancel_task').length === 0, '未点击前不自动 resumeTask / cancelTask')
+
+      // WAITING_USER has unfinished intent: cancel must be refused, not faked.
+      await waitingRow.getByRole('button', { name: '取消（若允许）', exact: true }).click()
+      await waitFor(
+        page,
+        () => window.__GAMEHUB_MOCK__.snapshot().businessErrors.some((error) => error.code === 'TASK_CANNOT_CANCEL'),
+        undefined,
+        'WAITING_USER 任务取消返回 TASK_CANNOT_CANCEL',
+      )
+      await waitingRow.locator('.task-action-error').waitFor({ state: 'visible' })
+      const cancelError = await waitingRow.locator('.task-action-error').innerText()
+      check(cancelError.includes('不能安全取消') && cancelError.includes('先用 resumeTask 核对完成'), 'TASK_CANNOT_CANCEL 行内显示原因并引导继续核对')
+      check((await waitingRow.getAttribute('data-state')) === 'WAITING_USER', 'TASK_CANNOT_CANCEL 后任务仍为 WAITING_USER')
+      check((await waitingRow.getByRole('button', { name: '继续核对', exact: true }).count()) === 1, '取消被拒后仍可继续核对')
+      let snap = await snapshot(page)
+      check(snap.tasks.find((task) => task.taskId === 'task-waiting')?.state === 'WAITING_USER', 'mock 中任务没有被谎报为已取消')
+      checkEqual(snap.calls.filter((call) => call.command === 'cancel_task').length, 1, '取消点击只调用一次 cancelTask')
+      checkEqual(snap.calls.filter((call) => call.command === 'cancel_task')[0].input.taskId, 'task-waiting', 'cancelTask 传入 taskId')
+      await shot(page, '32-recovered-task-cannot-cancel-1120x720.png', VIEW_1120)
+
+      // Resume the WAITING_USER task: real events drive RUNNING → FINISHED.
+      await waitingRow.getByRole('button', { name: '继续核对', exact: true }).click()
+      await waitFor(
+        page,
+        () => window.__GAMEHUB_MOCK__.snapshot().tasks.find((task) => task.taskId === 'task-waiting')?.state === 'FINISHED',
+        undefined,
+        'resumeTask 后任务通过事件进入 FINISHED',
+      )
+      await waitFor(
+        page,
+        () => document.querySelectorAll('.task-strip-row')[1]?.getAttribute('data-outcome') === 'success',
+        undefined,
+        '继续核对后任务显示成功结果',
+      )
+      snap = await snapshot(page)
+      checkEqual(snap.calls.filter((call) => call.command === 'resume_task').length, 1, '继续核对调用一次 resumeTask')
+      checkEqual(snap.calls.filter((call) => call.command === 'resume_task')[0].input.taskId, 'task-waiting', 'resumeTask 传入 taskId')
+      check((await waitingRow.locator('.task-strip-actions').count()) === 0, '终态后不再显示继续核对/取消按钮')
+      check((await waitingRow.locator('.task-status').innerText()).trim() === '成功', '继续核对后的任务终态为成功')
+
+      // CHECKING without open intent: cancel is allowed and finishes as TASK_CANCELLED.
+      await checkingRow.getByRole('button', { name: '取消（若允许）', exact: true }).click()
+      await waitFor(
+        page,
+        () => window.__GAMEHUB_MOCK__.snapshot().tasks.find((task) => task.taskId === 'task-checking')?.state === 'FINISHED',
+        undefined,
+        '可取消的 CHECKING 任务进入 FINISHED',
+      )
+      await waitFor(
+        page,
+        () => document.querySelectorAll('.task-strip-row')[0]?.getAttribute('data-outcome') === 'cancelled',
+        undefined,
+        '取消后的 CHECKING 任务显示已取消',
+      )
+      const cancelledRow = page.locator('.task-strip-row').first()
+      check((await cancelledRow.locator('.task-status').innerText()).trim() === '已取消', '可安全取消的任务显示“已取消”')
+      check((await cancelledRow.locator('.task-error').innerText()).includes('任务已取消'), '取消终态带有 TASK_CANCELLED 的说明')
+      snap = await snapshot(page)
+      checkEqual(snap.calls.filter((call) => call.command === 'cancel_task').length, 2, '第二次 cancelTask 成功受理')
+      checkEqual(
+        snap.tasks.find((task) => task.taskId === 'task-checking')?.error?.code,
+        'TASK_CANCELLED',
+        'CHECKING 任务终态 error.code=TASK_CANCELLED',
+      )
+      check(snap.unexpectedErrors.length === 0, '恢复任务流程没有 mock 未处理命令或契约违规')
+      await assertClean(issues, '恢复任务场景')
+    } finally {
+      await context.close()
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// scenario: local-save dialogs at 900×600, Escape layering, load error + retry
+// ---------------------------------------------------------------------------
+
+async function scenarioLocalSavesMinWindow(browser) {
+  await runScenario('最小窗口 900×600：本地存档弹窗 / 确认弹窗不溢出，Escape 分层关闭，加载失败可重试', async () => {
+    const seed = {
+      games: [ACTION_GAME_SEED],
+      snapshots: [
+        {
+          snapshotId: 'snap-small-1',
+          gameId: 'game-seed-1',
+          gameName: '雾谷纪行',
+          createdAt: '2026-12-25T18:00:00+08:00',
+          fileCount: 3,
+          totalBytes: 3072,
+        },
+      ],
+      taskStepMs: 30,
+    }
+    const { context, page, issues } = await openPage(browser, { seed, viewport: VIEW_900 })
+    const { localDialog, confirmDialog } = actionDialogLocators(page)
+    try {
+      await page.locator('.game-detail h1').waitFor({ state: 'visible' })
+      await waitForDetailTitle(page, '雾谷纪行')
+      await page.locator('.local-saves-entry button').click()
+      await localDialog.waitFor({ state: 'visible' })
+      await localDialog.locator('[data-testid="snapshot-item"]').waitFor({ state: 'visible' })
+      let box = await localDialog.boundingBox()
+      check(
+        box.x >= 0 && box.y >= 0 && box.x + box.width <= 900 && box.y + box.height <= 600,
+        '900×600 下本地存档弹窗完整位于视口内',
+      )
+      let overflow = await localDialog.evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }))
+      check(overflow.sw <= overflow.cw + 1, '900×600 下本地存档弹窗没有横向溢出')
+      await assertNoPageOverflow(page, '900×600 本地存档弹窗')
+      await shot(page, '33-local-saves-900x600.png', VIEW_900)
+
+      await localDialog.locator('[data-testid="local-backup"]').click()
+      await confirmDialog.waitFor({ state: 'visible' })
+      box = await confirmDialog.boundingBox()
+      check(
+        box.x >= 0 && box.y >= 0 && box.x + box.width <= 900 && box.y + box.height <= 600,
+        '900×600 下动作确认弹窗完整位于视口内',
+      )
+      overflow = await confirmDialog.evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }))
+      check(overflow.sw <= overflow.cw + 1, '900×600 下动作确认弹窗没有横向溢出')
+      await shot(page, '34-local-backup-confirm-900x600.png', VIEW_900)
+      // Escape closes only the top-most plan confirmation; the local saves dialog stays.
+      await page.keyboard.press('Escape')
+      await confirmDialog.waitFor({ state: 'detached' })
+      check(await localDialog.isVisible(), 'Escape 只关闭最上层确认弹窗，本地存档弹窗保留')
+      await page.keyboard.press('Escape')
+      await localDialog.waitFor({ state: 'detached' })
+      checkEqual((await snapshot(page)).calls.filter((call) => call.command === 'start_action').length, 0, 'Escape 取消后没有调用 start_action')
+
+      // List load failure → inline error + explicit retry (no fake empty state).
+      await page.evaluate(() => {
+        window.__GAMEHUB_MOCK__.failNext('list_snapshots', {
+          code: 'SNAPSHOT_IO',
+          message: '无法读取本地快照目录（模拟）',
+          next: 'RETRY_OR_CHECK_DISK',
+        })
+      })
+      await page.locator('.local-saves-entry button').click()
+      await localDialog.waitFor({ state: 'visible' })
+      const loadError = localDialog.locator('[data-testid="local-saves-error"]')
+      await loadError.waitFor({ state: 'visible' })
+      const loadErrorText = await loadError.innerText()
+      check(
+        loadErrorText.includes('本地快照读取失败') && loadErrorText.includes('无法读取本地快照目录（模拟）'),
+        '本地存档列表读取失败显示错误文本',
+      )
+      checkEqual((await loadError.getByRole('button', { name: '重试', exact: true }).count()), 1, '列表读取失败提供显式“重试”按钮')
+      checkEqual((await snapshot(page)).businessErrors.slice(-1)[0].code, 'SNAPSHOT_IO', 'mock 返回注入的列表读取业务错误')
+      await shot(page, '35-local-saves-load-error-900x600.png', VIEW_900)
+      await loadError.getByRole('button', { name: '重试', exact: true }).click()
+      await loadError.waitFor({ state: 'detached' })
+      await localDialog.locator('[data-testid="snapshot-item"]').waitFor({ state: 'visible' })
+      check(
+        (await localDialog.locator('[data-testid="snapshot-item"]').innerText()).includes('3.00 KiB'),
+        '重试成功后恢复显示真实快照（3.00 KiB / 3 个文件）',
+      )
+      await assertNoPageOverflow(page, '900×600 本地存档重试后')
+      await assertClean(issues, '900×600 本地存档场景')
+    } finally {
+      await context.close()
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
 // entry point
 // ---------------------------------------------------------------------------
 
@@ -1263,6 +2054,10 @@ async function main() {
     await scenarioEditorErrors(browser)
     await scenarioLaunch(browser)
     await scenarioBootstrapFailure(browser)
+    await scenarioLocalActions(browser)
+    await scenarioRestoreAndLaunchRetry(browser)
+    await scenarioRecoveredTasks(browser)
+    await scenarioLocalSavesMinWindow(browser)
   } catch (error) {
     failure = error
   } finally {

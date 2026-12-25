@@ -32,7 +32,7 @@ pnpm test:ui
    - `window.__GAMEHUB_MOCK__`：只给测试断言用的只读快照和故障注入接口。生产代码不引用它。
    - 替身状态只存在该页面的 JS 内存里；每个场景开新的浏览器 context，所以场景之间天然隔离，不会读写真实 `%LOCALAPPDATA%\GameHub`。
 
-4. **跑 6 个场景、断言 mock 契约、截图**，然后无论通过与否都在 `finally` 里关闭浏览器和自己启动的 Vite，不遗留后台进程。
+4. **跑 10 个场景、断言 mock 契约、截图**，然后无论通过与否都在 `finally` 里关闭浏览器和自己启动的 Vite，不遗留后台进程。
 
 5. 写出 `docs/evidence/ui/*.png` 与 `docs/evidence/ui/run-report.json`（断言数、场景结果、每张截图的宽高和字节数）。
 
@@ -55,6 +55,11 @@ pnpm test:ui
 | `unlink_game` | 只从内存库移除登记；不删除任何“文件” |
 | `launch_game` | 只把内存里 `processState` 改为 `RUNNING`，返回假 pid；不启动任何进程 |
 | `open_location` | 只记录调用；不打开资源管理器 |
+| `plan_action` | 校验游戏 / 运行中 / 忙碌 / 确认项后生成确定性计划；`RESTORE*` 返回固定差异预览（新建 1 / 替换 1 / 仅删除 1 / 相同 2），`BACKUP` / `CLEAR_LOCAL` 必填确认项按契约生成，`UNDO_CLEAR` 需要 `options.recoveryId`。`OFFLOAD` → `CLOUD_NOT_CONNECTED`，`UNINSTALL` → `UNINSTALL_NOT_AUTHORIZED`，均不建计划 |
+| `start_action` | 校验 planId / 确认项集合 / requestId 幂等 / 全局单任务；返回 ACCEPTED 任务并用定时器模拟 `RUNNING → FINISHED`，`taskChanged` 通过真实 `@tauri-apps/api/event` 的 listen 注册路径投递 |
+| `resume_task` / `cancel_task` | `CHECKING` / `WAITING_USER` 的 resume 会继续到 FINISHED；`cancel_task` 对 `WAITING_USER` 返回 `TASK_CANNOT_CANCEL`，对无在途意图的 `CHECKING` 结束为 `TASK_CANCELLED` |
+| `get_task` / `get_request` | 按 taskId / requestId 返回已记录的任务与请求视图（供事件缺号重新核对与幂等断言） |
+| `list_snapshots` / `list_recovery_items` | 从页面内存返回**本地**快照与恢复项；`source` 固定 `LOCAL`，`UNDO_CLEAR` 成功后恢复项标记 `UNDONE` 且默认列表不再返回；绝不会返回云端快照 |
 
 所有响应严格保持 `{ok:true,data}` / `{ok:false,error:{code,message,next,taskId:null}}` 与 camelCase 字段；每次 invoke 都记录 `argKeys`，测试断言它恰好是 `['input']`（除 `input` 外没有第二个参数）。
 
@@ -64,7 +69,9 @@ pnpm test:ui
 - `ROOT_MIXED_DIRECTORY`：把包含程序的目录或它的上级目录选作存档目录
 - 以及 `INVALID_NAME`、`REVISION_CONFLICT`、`GAME_RUNNING`、`ROOT_OVERLAP`、`ROOT_INVALID`、`ROOT_SELECTION_INVALID`、`SELECTION_INVALID`、`ARTWORK_PREVIEW_REQUIRED` / `ARTWORK_PREVIEW_INVALID` / `ARTWORK_SLOT_MISMATCH`、`GAME_NOT_FOUND`、`DRAFT_EXPIRED` 等边界校验
 
-`window.__GAMEHUB_MOCK__` 还提供 `failNext(command, error)`（一次性注入任意业务失败）与 `setPick(purpose, path)`（覆盖下一次文件选择返回的路径）供脚本使用。它从不返回 `CONNECTED` 状态，也没有上传/快照列表的假数据。
+`window.__GAMEHUB_MOCK__` 还提供 `failNext(command, error)`（一次性注入任意业务失败）、`failTask(action, error)`（下一次该动作的任务终态失败）、`setActionOutcome(action, 'LAUNCH_FAILED')`（让 `RESTORE_AND_LAUNCH` 恢复成功后启动失败）与 `setPick(purpose, path)`（覆盖下一次文件选择返回的路径）供脚本使用。快照 / 恢复项只存在页面内存、只属于本地受管数据，**不是云端数据**；替身从不返回 `CONNECTED` 状态，也不模拟上传。
+
+`@tauri-apps/api/event` 的 `listen` 会调用 `plugin:event|listen`（参数不是 `{ input }`），替身单独实现了这个测试用事件插件与 `transformCallback`，业务命令的 `{ input }` 契约断言不包含这些插件调用；`taskChanged` 事件只用于测试替身驱动的确定性任务，不连接真实后端。
 
 ## 场景（`run-ui-qa.mjs`）
 
@@ -76,6 +83,10 @@ pnpm test:ui
 | 4 | 业务错误留在编辑器 | `PROGRAM_ALREADY_REGISTERED`、`ROOT_MIXED_DIRECTORY` 显示在编辑器内且不关闭；草稿/输入保留；修正后可以成功保存 |
 | 5 | 启动 → 运行中 | 主按钮调用 `launch_game` 并进入运行中；主按钮禁用、标签/列表“运行中”；运行中不提供编辑按钮，也没有空的“更多”菜单 |
 | 6 | `get_bootstrap` 失败 → 重试 | 显示错误页而不是空库；说明“没有创建空库”；点“重试读取”后恢复空库 |
+| 7 | 本地存档动作：备份 → 恢复 → 清空 → 撤销 → 错误/失败 | 详情本地存档入口与空态；`BACKUP` 计划确认后 `start_action` 产生本地快照并刷新；`RESTORE` 确认弹窗显示后端 `restorePreview` 差异、必须勾选 `REPLACE_LOCAL`；`CLEAR_LOCAL` 取消不调用 `start_action`、确认需勾选且出现恢复项；`UNDO_CLEAR` 成功后列表与详情刷新；`plan_action` 失败与任务失败都显示纯文本错误且不伪造成功 |
+| 8 | `RESTORE_AND_LAUNCH` 启动失败 | `error.next=RETRY_LAUNCH_ONLY` 时显示“存档已恢复、游戏未启动”；点“仅重试启动”只调用 `launch_game`，不新增 `plan_action` / `start_action`，也不重放恢复 |
+| 9 | 重启后的保守任务 | bootstrap 的 `CHECKING` / `WAITING_USER` 显示“继续核对 / 取消（若允许）”；`TASK_CANNOT_CANCEL` 保持任务状态并引导继续核对；`resume_task` 后由事件进入成功，`CHECKING` 可取消为“已取消” |
+| 10 | 900×600 本地存档弹窗 | 本地存档与确认弹窗都在视口内且无横向溢出；Escape 只关闭最上层确认再关闭本地存档；`list_snapshots` 失败显示错误与“重试”，重试后恢复真实快照 |
 
 主流程（场景 2）逐步点测：
 
@@ -87,6 +98,14 @@ pnpm test:ui
 - 网盘：顶栏“从网盘找回”和状态 chip 都只打开“网盘尚未连接”说明；状态是未连接；没有已连接状态元素、假上传入口或假快照；Escape / “知道了”可关。
 - 更多菜单：打开后完整位于视口内；Escape、点击外部都关闭；“打开程序位置”调用 `open_location({gameId})`。
 - 移出：更多 → 移出列表 → 确认弹窗带游戏名与“不删除游戏程序/存档/配图”说明；先“取消”游戏仍在，再确认 → 回到空库；`unlink_game` 带 `requestId`；mock 库为空、无残留草稿。
+
+本地存档（场景 7）逐步点测：
+
+- 详情底部新增次要“本地存档”区（`本地快照（仅本机，不是网盘）` + 未启用说明），选中游戏时按 `gameId` 调用 `list_snapshots` / `list_recovery_items`；网盘仍显示未连接。
+- 弹窗空态 → 备份计划确认（`requiredConfirmations=[]`）→ `start_action` → TaskStrip 成功 → 快照项出现（创建时间 / 大小 / 文件数 / 仅本机）。
+- 恢复：`restorePreview` 的 create/replace/delete/unchanged 数量、写入 / 删除字节、合并策略和 3 个差异文件；未勾选 `REPLACE_LOCAL` 禁用确认，勾选后提交并刷新。
+- 清空：先勾选 `CLEAR_LOCAL` 后取消 → `start_action` 次数不变；再次确认 → `saveState=NEW_GAME`、恢复项 AVAILABLE；撤销清空 → `options.recoveryId` 正确、成功写回 `LOCAL`、恢复项 `UNDONE` 且默认列表为空、快照仍在。
+- 失败：注入 `plan_action` 业务错误（消息含 `<b>`）证明纯文本渲染、不弹确认、不调用 `start_action`；注入任务失败证明 TaskStrip 显示失败 / 后端错误且不新增快照。
 
 ## 环境变量
 

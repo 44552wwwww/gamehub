@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T11:31:48.867Z",
+  "generatedAt": "2026-12-25T12:11:32.674Z",
   "node": "v24.16.0",
   "browser": "Microsoft Edge headless via playwright-core",
   "edgeExecutable": "msedge.exe",
@@ -14,7 +14,7 @@
       "height": 600
     }
   },
-  "checksPassed": 222,
+  "checksPassed": 376,
   "scenarios": [
     {
       "name": "回退配图详情：海报回退、列表图标回退、长路径截断可展开、右键菜单",
@@ -45,6 +45,26 @@
       "name": "读取失败：get_bootstrap 业务失败显示错误页，不创建空库；重试后恢复",
       "ok": true,
       "checks": 10
+    },
+    {
+      "name": "本地存档：备份快照 → 恢复差异确认 → 清空取消/确认 → 撤销清空 → 错误/失败展示",
+      "ok": true,
+      "checks": 90
+    },
+    {
+      "name": "恢复并启动失败：显示“存档已恢复、游戏未启动”，仅重试启动且不重放恢复",
+      "ok": true,
+      "checks": 19
+    },
+    {
+      "name": "重启后的保守任务：继续核对 / 取消（若允许），TASK_CANNOT_CANCEL 不谎报取消",
+      "ok": true,
+      "checks": 26
+    },
+    {
+      "name": "最小窗口 900×600：本地存档弹窗 / 确认弹窗不溢出，Escape 分层关闭，加载失败可重试",
+      "ok": true,
+      "checks": 19
     }
   ],
   "screenshots": [
@@ -52,14 +72,14 @@
       "file": "docs/evidence/ui/01-detail-fallback-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 398110,
+      "bytes": 422199,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/02-list-context-menu-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 399104,
+      "bytes": 423167,
       "viewport": "1120x720"
     },
     {
@@ -87,49 +107,49 @@
       "file": "docs/evidence/ui/06-detail-saved-toast-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 371870,
+      "bytes": 396465,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/07-detail-with-artwork-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 365822,
+      "bytes": 391292,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/08-editor-edit-draft-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 220405,
+      "bytes": 220858,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/09-detail-edited-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 379817,
+      "bytes": 385354,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/10-storage-disconnected-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 185482,
+      "bytes": 191712,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/11-more-menu-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 388396,
+      "bytes": 388247,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/12-unlink-confirm-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 161841,
+      "bytes": 164939,
       "viewport": "1120x720"
     },
     {
@@ -143,28 +163,28 @@
       "file": "docs/evidence/ui/14-detail-900x600.png",
       "width": 900,
       "height": 600,
-      "bytes": 301811,
+      "bytes": 302071,
       "viewport": "900x600"
     },
     {
       "file": "docs/evidence/ui/15-more-menu-900x600.png",
       "width": 900,
       "height": 600,
-      "bytes": 267704,
+      "bytes": 266630,
       "viewport": "900x600"
     },
     {
       "file": "docs/evidence/ui/16-editor-900x600.png",
       "width": 900,
       "height": 600,
-      "bytes": 145384,
+      "bytes": 145397,
       "viewport": "900x600"
     },
     {
       "file": "docs/evidence/ui/17-editor-artwork-900x600.png",
       "width": 900,
       "height": 600,
-      "bytes": 115965,
+      "bytes": 115973,
       "viewport": "900x600"
     },
     {
@@ -178,21 +198,21 @@
       "file": "docs/evidence/ui/19-editor-error-duplicate-program-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 203267,
+      "bytes": 204448,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/20-editor-error-mixed-directory-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 202583,
+      "bytes": 203753,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/21-running-game-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 356643,
+      "bytes": 388463,
       "viewport": "1120x720"
     },
     {
@@ -201,6 +221,97 @@
       "height": 720,
       "bytes": 315882,
       "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/23-local-backup-confirm-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 140922,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/24-local-snapshots-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 173090,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/25-restore-preview-confirm-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 190690,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/26-clear-local-confirm-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 158721,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/27-recovery-available-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 169941,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/28-local-action-error-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 178704,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/29-task-failure-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 408664,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/30-launch-failed-retry-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 396723,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/31-launch-retry-done-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 390587,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/32-recovered-task-cannot-cancel-1120x720.png",
+      "width": 1120,
+      "height": 720,
+      "bytes": 394364,
+      "viewport": "1120x720"
+    },
+    {
+      "file": "docs/evidence/ui/33-local-saves-900x600.png",
+      "width": 900,
+      "height": 600,
+      "bytes": 142528,
+      "viewport": "900x600"
+    },
+    {
+      "file": "docs/evidence/ui/34-local-backup-confirm-900x600.png",
+      "width": 900,
+      "height": 600,
+      "bytes": 124403,
+      "viewport": "900x600"
+    },
+    {
+      "file": "docs/evidence/ui/35-local-saves-load-error-900x600.png",
+      "width": 900,
+      "height": 600,
+      "bytes": 144301,
+      "viewport": "900x600"
     }
   ],
   "failure": null

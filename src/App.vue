@@ -1,19 +1,25 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { UnlistenFn } from '@tauri-apps/api/event'
+import ActionConfirmDialog from './components/ActionConfirmDialog.vue'
 import ActionDialog from './components/ActionDialog.vue'
 import GameDetail from './components/GameDetail.vue'
 import GameEditor from './components/GameEditor.vue'
 import GameList from './components/GameList.vue'
+import LocalSaveDialog from './components/LocalSaveDialog.vue'
 import StorageDialog from './components/StorageDialog.vue'
 import TaskStrip from './components/TaskStrip.vue'
 import * as ipc from './ipc/client'
+import { listenTaskChanged } from './ipc/events'
 import type {
   GameDetail as GameDetailModel,
   GameSummary,
-  TaskChangedEvent,
+  JobAction,
+  PlanActionInput,
+  PlanActionResult,
   TaskView,
 } from './ipc/contracts'
+import { actionErrorInfo, cancelErrorMessage, shouldReplanAfterError } from './state/actions'
 import { createLibraryStore } from './state/library'
 import { createTaskStore } from './state/tasks'
 
@@ -26,6 +32,32 @@ const unlinkTarget = ref<{ gameId: string; name: string } | null>(null)
 const storageOpen = ref(false)
 const unlinking = ref(false)
 
+/** 提起预检时冻结的请求参数：计划过期或目标变化后，用同一份参数重新预检。 */
+interface PlanRequest {
+  gameId: string
+  gameName: string
+  action: JobAction
+  snapshotId?: string | null
+  options?: Record<string, unknown>
+}
+interface PendingConfirmation {
+  request: PlanRequest
+  plan: PlanActionResult
+}
+
+const localSavesGameId = ref<string | null>(null)
+const localActionError = ref<string | null>(null)
+const pendingConfirm = ref<PendingConfirmation | null>(null)
+const confirmBusy = ref(false)
+const confirmError = ref<string | null>(null)
+const confirmErrorCanReplan = ref(false)
+const taskActionBusyId = ref<string | null>(null)
+const taskActionErrors = ref<Record<string, string>>({})
+const retryLaunchBusyId = ref<string | null>(null)
+const retryLaunchDoneIds = ref<string[]>([])
+/** 预检请求序号：关闭 / 取消 / 重新预检后，旧 planAction 的迟到响应必须丢弃。 */
+let planRequestSeq = 0
+
 const selectedGame = computed<GameSummary | null>(() =>
   state.selectedGameId ? (state.gamesById[state.selectedGameId] ?? null) : null,
 )
@@ -36,6 +68,32 @@ const allTasks = computed<TaskView[]>(() => Object.values(taskStore.state.tasksB
 const activeTasks = computed<TaskView[]>(() =>
   allTasks.value.filter((task) => task.state !== 'FINISHED'),
 )
+
+const selectedLocalSaves = computed(() => {
+  const gameId = state.selectedGameId
+  return {
+    snapshots: gameId ? (state.snapshotsByGame[gameId] ?? []) : [],
+    recoveryItems: gameId ? (state.recoveryByGame[gameId] ?? []) : [],
+    localSavesLoading: gameId ? Boolean(state.localSavesLoadingByGame[gameId]) : false,
+    localSavesLoaded: gameId ? Boolean(state.localSavesLoadedByGame[gameId]) : false,
+    localSavesError: gameId ? (state.localSavesErrorByGame[gameId] ?? null) : null,
+  }
+})
+
+const localSavesGame = computed<GameDetailModel | null>(() =>
+  localSavesGameId.value ? (state.detailsById[localSavesGameId.value] ?? null) : null,
+)
+const localSavesView = computed(() => {
+  const gameId = localSavesGameId.value
+  return {
+    snapshots: gameId ? (state.snapshotsByGame[gameId] ?? []) : [],
+    recoveryItems: gameId ? (state.recoveryByGame[gameId] ?? []) : [],
+    loading: gameId ? Boolean(state.localSavesLoadingByGame[gameId]) : false,
+    loaded: gameId ? Boolean(state.localSavesLoadedByGame[gameId]) : false,
+    error: gameId ? (state.localSavesErrorByGame[gameId] ?? null) : null,
+  }
+})
+
 let unlistenTasks: UnlistenFn | null = null
 const storageLabel = computed(() => {
   switch (state.storage.state) {
@@ -50,10 +108,37 @@ const storageLabel = computed(() => {
   }
 })
 
+// 选中游戏变化时按 gameId 读取本地快照与恢复项；迟到响应只会回到原 gameId 的缓存。
+watch(
+  () => state.selectedGameId,
+  (gameId) => {
+    if (gameId) void store.loadLocalSaves(gameId)
+  },
+)
+
+// 任务第一次变为终态（按 taskId 记录上一次状态）后，刷新该任务所属游戏的事实。
+// 切换当前选中游戏不会改变这里的 gameId；迟到事件只更新原任务，不触碰当前详情。
+const lastTaskStates = new Map<string, TaskView['state']>()
+const refreshQueue = new Map<string, Promise<void>>()
+const refreshAgain = new Set<string>()
+
+watch(
+  () => Object.values(taskStore.state.tasksById).map((task) => `${task.taskId}:${task.state}`).join('|'),
+  () => {
+    for (const task of Object.values(taskStore.state.tasksById)) {
+      const previous = lastTaskStates.get(task.taskId)
+      lastTaskStates.set(task.taskId, task.state)
+      if (task.state === 'FINISHED' && previous && previous !== 'FINISHED') {
+        void refreshAfterTask(task)
+      }
+    }
+  },
+)
+
 onMounted(async () => {
   // 先发起事件订阅，再拉取快照；taskStore 按 taskId + seq 合并，缺失序号会重新核对。
-  const subscription = listen<TaskChangedEvent>('taskChanged', (event) => {
-    void taskStore.applyEvent(event.payload)
+  const subscription = listenTaskChanged((event) => {
+    void taskStore.applyEvent(event)
   }).catch(() => null)
   await reloadLibrary()
   unlistenTasks = await subscription
@@ -67,6 +152,30 @@ async function reloadLibrary() {
   const boot = await store.load()
   if (boot) taskStore.applyBootstrap(boot.tasks)
   return boot
+}
+
+async function refreshAfterTask(task: TaskView): Promise<void> {
+  const gameId = task.gameId
+  const running = refreshQueue.get(gameId)
+  if (running) {
+    refreshAgain.add(gameId)
+    return running
+  }
+  const run = (async () => {
+    try {
+      // refreshGame 同时更新 gamesById（左栏摘要）与 detailsById；快照/恢复项按同一 gameId 强制重读。
+      await store.refreshGame(gameId)
+      await store.loadLocalSaves(gameId, true)
+    } finally {
+      refreshQueue.delete(gameId)
+      if (refreshAgain.delete(gameId)) {
+        const latest = taskStore.getTask(task.taskId)
+        void refreshAfterTask(latest ?? task)
+      }
+    }
+  })()
+  refreshQueue.set(gameId, run)
+  return run
 }
 
 async function openAdd(): Promise<void> {
@@ -87,6 +196,7 @@ async function onSaved(gameId: string): Promise<void> {
   editor.value = null
   await reloadLibrary()
   await store.selectGame(gameId)
+  void store.loadLocalSaves(gameId, true)
   store.setNotice('游戏已保存到本地库')
 }
 
@@ -128,6 +238,195 @@ async function confirmUnlink(): Promise<void> {
     unlinkTarget.value = null
   } finally {
     unlinking.value = false
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 本地存档：列表、预检与确认
+// ---------------------------------------------------------------------------
+
+async function openLocalSaves(gameId: string): Promise<void> {
+  localActionError.value = null
+  localSavesGameId.value = gameId
+  await store.loadLocalSaves(gameId, true)
+}
+
+function closeLocalSaves(): void {
+  if (pendingConfirm.value || confirmBusy.value) return
+  planRequestSeq += 1
+  localSavesGameId.value = null
+  localActionError.value = null
+}
+
+function retryLocalSaves(): void {
+  if (localSavesGameId.value) void store.loadLocalSaves(localSavesGameId.value, true)
+}
+
+function planInputFor(request: PlanRequest): PlanActionInput {
+  const input: PlanActionInput = { gameId: request.gameId, action: request.action }
+  if (typeof request.snapshotId === 'string' && request.snapshotId) input.snapshotId = request.snapshotId
+  if (request.options) input.options = request.options
+  return input
+}
+
+async function requestPlan(request: PlanRequest): Promise<void> {
+  localActionError.value = null
+  const seq = ++planRequestSeq
+  try {
+    const plan = await ipc.planAction(planInputFor(request))
+    // 弹窗已关闭、取消了确认，或这份响应不属于当前打开的本地存档弹窗。
+    if (seq !== planRequestSeq || localSavesGameId.value !== request.gameId) return
+    confirmError.value = null
+    confirmErrorCanReplan.value = false
+    pendingConfirm.value = { request, plan }
+  } catch (error) {
+    if (seq !== planRequestSeq || localSavesGameId.value !== request.gameId) return
+    // 预检失败不弹确认框、不调用 startAction；错误以纯文本留在本地存档弹窗内。
+    localActionError.value = actionErrorInfo(error).message
+  }
+}
+
+function beginLocalAction(action: 'BACKUP' | 'CLEAR_LOCAL'): void {
+  const game = localSavesGame.value
+  if (!game) return
+  void requestPlan({ gameId: game.gameId, gameName: game.name, action })
+}
+
+function beginSnapshotAction(action: 'RESTORE' | 'RESTORE_AND_LAUNCH', snapshotId: string): void {
+  const game = localSavesGame.value
+  if (!game) return
+  void requestPlan({ gameId: game.gameId, gameName: game.name, action, snapshotId })
+}
+
+function beginUndoClear(recoveryId: string): void {
+  const game = localSavesGame.value
+  if (!game) return
+  void requestPlan({
+    gameId: game.gameId,
+    gameName: game.name,
+    action: 'UNDO_CLEAR',
+    options: { recoveryId },
+  })
+}
+
+function cancelPlan(): void {
+  if (confirmBusy.value) return
+  planRequestSeq += 1
+  pendingConfirm.value = null
+  confirmError.value = null
+  confirmErrorCanReplan.value = false
+}
+
+async function confirmPlan(confirmations: string[]): Promise<void> {
+  const pending = pendingConfirm.value
+  if (!pending || confirmBusy.value) return
+  confirmBusy.value = true
+  confirmError.value = null
+  confirmErrorCanReplan.value = false
+  try {
+    const result = await ipc.startAction({
+      requestId: ipc.createRequestId(),
+      planId: pending.plan.planId,
+      confirmations,
+    })
+    // 先把受理回执并回任务 store；后续阶段/终态只通过 taskChanged 与 getTask 更新。
+    taskStore.replaceTask(result.task)
+    planRequestSeq += 1
+    pendingConfirm.value = null
+    localSavesGameId.value = null
+    localActionError.value = null
+    if (result.task.state === 'FINISHED') void refreshAfterTask(result.task)
+  } catch (error) {
+    const info = actionErrorInfo(error)
+    confirmError.value = info.message
+    // 过期 / 目标变化 / 预览过期 / 确认项不符：显示“重新预检”，用同一份参数重新取计划。
+    confirmErrorCanReplan.value = shouldReplanAfterError(info)
+  } finally {
+    confirmBusy.value = false
+  }
+}
+
+async function replanPending(): Promise<void> {
+  const pending = pendingConfirm.value
+  if (!pending || confirmBusy.value) return
+  const seq = ++planRequestSeq
+  confirmBusy.value = true
+  confirmError.value = null
+  confirmErrorCanReplan.value = false
+  try {
+    const plan = await ipc.planAction(planInputFor(pending.request))
+    if (seq === planRequestSeq && pendingConfirm.value?.plan.planId === pending.plan.planId) {
+      pendingConfirm.value = { request: pending.request, plan }
+    }
+  } catch (error) {
+    if (seq !== planRequestSeq) return
+    const info = actionErrorInfo(error)
+    confirmError.value = info.message
+    confirmErrorCanReplan.value = shouldReplanAfterError(info)
+  } finally {
+    confirmBusy.value = false
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 任务：显式继续核对 / 取消，以及恢复成功但启动失败时的仅重试启动
+// ---------------------------------------------------------------------------
+
+function setTaskActionError(taskId: string, message: string | null): void {
+  const next = { ...taskActionErrors.value }
+  if (message === null) delete next[taskId]
+  else next[taskId] = message
+  taskActionErrors.value = next
+}
+
+async function onResumeTask(taskId: string): Promise<void> {
+  if (taskActionBusyId.value) return
+  taskActionBusyId.value = taskId
+  setTaskActionError(taskId, null)
+  try {
+    const task = await ipc.resumeTask({ taskId })
+    taskStore.replaceTask(task)
+  } catch (error) {
+    const message = actionErrorInfo(error).message
+    setTaskActionError(taskId, message)
+    store.setNotice(message)
+  } finally {
+    taskActionBusyId.value = null
+  }
+}
+
+async function onCancelTask(taskId: string): Promise<void> {
+  if (taskActionBusyId.value) return
+  taskActionBusyId.value = taskId
+  setTaskActionError(taskId, null)
+  try {
+    const task = await ipc.cancelTask({ taskId })
+    taskStore.replaceTask(task)
+  } catch (error) {
+    // TASK_CANNOT_CANCEL 不是意外：任务仍有在途意图，保留任务并引导先“继续核对”。
+    const message = cancelErrorMessage(error)
+    setTaskActionError(taskId, message)
+    store.setNotice(message)
+  } finally {
+    taskActionBusyId.value = null
+  }
+}
+
+async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
+  if (retryLaunchBusyId.value) return
+  retryLaunchBusyId.value = taskId
+  try {
+    // 只调用 launchGame；不重放 RESTORE_AND_LAUNCH 的恢复步骤，也不新建恢复计划。
+    const result = await ipc.launchGame({ gameId, requestId: ipc.createRequestId() })
+    await store.refreshGame(gameId)
+    if (!retryLaunchDoneIds.value.includes(taskId)) {
+      retryLaunchDoneIds.value = [...retryLaunchDoneIds.value, taskId]
+    }
+    store.setNotice(result.launched ? '游戏已启动（没有再次恢复存档）' : '没有启动游戏，请查看当前状态')
+  } catch (error) {
+    store.setNotice(`仅重试启动失败：${ipc.errorText(error)}`)
+  } finally {
+    retryLaunchBusyId.value = null
   }
 }
 </script>
@@ -214,7 +513,17 @@ async function confirmUnlink(): Promise<void> {
         @change-icon="openEdit"
       />
       <section class="detail-pane" aria-live="polite">
-        <TaskStrip v-if="allTasks.length" :tasks="allTasks" />
+        <TaskStrip
+          v-if="allTasks.length"
+          :tasks="allTasks"
+          :action-busy-task-id="taskActionBusyId"
+          :action-errors="taskActionErrors"
+          :retry-launch-busy-id="retryLaunchBusyId"
+          :launch-retried-ids="retryLaunchDoneIds"
+          @resume="onResumeTask"
+          @cancel="onCancelTask"
+          @retry-launch="onRetryLaunch"
+        />
         <div v-if="state.detailLoadingId === state.selectedGameId && !selectedDetail" class="detail-loading">
           <div class="skeleton skeleton-hero"></div>
           <div class="skeleton skeleton-line wide"></div>
@@ -225,11 +534,13 @@ async function confirmUnlink(): Promise<void> {
           :key="selectedDetail.gameId"
           :game="selectedDetail"
           :storage="state.storage"
+          v-bind="selectedLocalSaves"
           @launch="onLaunch"
           @edit="openEdit"
           @change-poster="openEdit"
           @open-location="onOpenLocation"
           @unlink="askUnlink"
+          @open-local-saves="openLocalSaves"
         />
         <div v-else-if="selectedGame" class="detail-loading" role="status">
           <p class="muted">正在读取“{{ selectedGame.name }}”的详情…</p>
@@ -264,5 +575,32 @@ async function confirmUnlink(): Promise<void> {
       @cancel="unlinkTarget = null"
     />
     <StorageDialog :open="storageOpen" :storage="state.storage" @close="storageOpen = false" />
+
+    <LocalSaveDialog
+      v-if="localSavesGame"
+      v-bind="localSavesView"
+      :game="localSavesGame"
+      :action-error="localActionError"
+      :blocked="Boolean(pendingConfirm)"
+      @close="closeLocalSaves"
+      @retry="retryLocalSaves"
+      @backup="beginLocalAction('BACKUP')"
+      @restore="(snapshotId) => beginSnapshotAction('RESTORE', snapshotId)"
+      @restore-launch="(snapshotId) => beginSnapshotAction('RESTORE_AND_LAUNCH', snapshotId)"
+      @clear-local="beginLocalAction('CLEAR_LOCAL')"
+      @undo-clear="beginUndoClear"
+    />
+
+    <ActionConfirmDialog
+      v-if="pendingConfirm"
+      :plan="pendingConfirm.plan"
+      :game-name="pendingConfirm.request.gameName"
+      :busy="confirmBusy"
+      :error="confirmError"
+      :can-replan="confirmErrorCanReplan"
+      @confirm="confirmPlan"
+      @cancel="cancelPlan"
+      @replan="replanPending"
+    />
   </div>
 </template>
