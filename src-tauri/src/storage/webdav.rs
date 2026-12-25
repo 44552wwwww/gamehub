@@ -1,17 +1,21 @@
-use std::io::Cursor;
+use std::io::{Cursor, Read, Write};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 
 use super::config::{CloudPath, LoopbackEndpoint, QuarkWebDavConfig, ScopedPath, WebDavScope};
+use super::crypto::{Sha256, Sha256Hex};
 use super::dav_xml::parse_multistatus;
 use super::error::{StorageError, StorageErrorKind, StorageResult};
 use super::provider::{
     DownloadedObject, ListChildrenRequest, ListCursor, ListPage, ObjectMeta, PutCondition,
     PutOutcome, RemoteEntry, RemoteKind, StorageCapabilities, StorageIdentity, StorageProvider,
-    MAX_LIST_LIMIT,
+    StreamingStorageProvider, MAX_LIST_LIMIT,
 };
-use super::readback::{verify_reader, ExpectedObject, ReadbackVersion, VerifiedReadback};
+use super::readback::{
+    verify_reader, ExpectedObject, ReadbackSink, ReadbackVersion, VerifiedReadback,
+};
 use super::transport::{
     CredentialSource, HttpMethod, HttpRequest, HttpResponse, RetryClock, SystemClock, Transport,
     TransportFailureKind,
@@ -49,8 +53,10 @@ pub enum CollectionOutcome {
 
 /// 基于可注入 `Transport` 的回环 WebDAV 提供方。
 ///
-/// 不存在默认真实网络传输、缓存或“已连接”状态。所有请求 URL 都从
+/// 本类型不隐式创建网络客户端、缓存或“已连接”状态：调用方必须显式注入
+/// `LoopbackHttpTransport`（真实、仅回环）或测试替身。所有请求 URL 都从
 /// `scope.root()` 下的规范路径生成；凭据只经 `CredentialSource` 回调在发送时取得。
+/// 能力声明默认仍为 `Unknown`，构造真实提供方不会自动宣称 T01/T07 能力。
 pub struct WebDavProvider<T, C, K = SystemClock> {
     config: QuarkWebDavConfig,
     transport: T,
@@ -152,12 +158,7 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
         )
     }
 
-    fn build_put_request(
-        &self,
-        path: &CloudPath,
-        data: &[u8],
-        condition: &PutCondition,
-    ) -> StorageResult<HttpRequest> {
+    fn put_headers(condition: &PutCondition) -> StorageResult<Vec<(String, String)>> {
         let mut headers = vec![(
             "Content-Type".to_owned(),
             "application/octet-stream".to_owned(),
@@ -176,11 +177,36 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
                 headers.push(("If-Match".to_owned(), etag.clone()));
             }
         }
+        Ok(headers)
+    }
+
+    fn build_put_request(
+        &self,
+        path: &CloudPath,
+        data: &[u8],
+        condition: &PutCondition,
+    ) -> StorageResult<HttpRequest> {
         Ok(HttpRequest::new(
             HttpMethod::Put,
             self.url_for(path),
-            headers,
+            Self::put_headers(condition)?,
             data.to_vec(),
+        ))
+    }
+
+    /// 流式 PUT 的请求描述：body 留空，Content-Length 由 Transport 根据
+    /// `ExpectedObject.length` 设置（协议层不把长度塞进 HttpRequest 头，避免与
+    /// 缓冲 `send` 重复设置）。
+    fn build_put_stream_request(
+        &self,
+        path: &CloudPath,
+        condition: &PutCondition,
+    ) -> StorageResult<HttpRequest> {
+        Ok(HttpRequest::new(
+            HttpMethod::Put,
+            self.url_for(path),
+            Self::put_headers(condition)?,
+            Vec::new(),
         ))
     }
 
@@ -516,6 +542,257 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
         }
     }
 
+    /// 流式 PUT：请求体不进入内存；写响应丢失/5xx 时用调用方冻结的 `expected`
+    /// 对原路径做流式只读核对，绝不自动重发 PUT。
+    fn put_streaming_impl(
+        &mut self,
+        path: &ScopedPath,
+        reader: Box<dyn Read + Send>,
+        expected: &ExpectedObject,
+        condition: PutCondition,
+    ) -> StorageResult<PutOutcome> {
+        self.check_scoped(path)?;
+        let parent = path.full_path().parent().ok_or_else(|| {
+            StorageError::non_retryable("INVALID_OPERATION_PATH", "写入对象不能位于云端根")
+        })?;
+        self.ensure_collection_path(&parent)?;
+
+        let request = self.build_put_stream_request(path.full_path(), &condition)?;
+        let (digesting, digest_state) = DigestingReader::new(reader);
+        match self.transport.send_write_streaming(
+            &request,
+            &mut self.credentials,
+            Box::new(digesting),
+            expected.length,
+        ) {
+            Ok(response) => {
+                let status = response.status();
+                match status {
+                    200 | 201 | 204 => {
+                        match finish_upload_digest(&digest_state) {
+                            Some((length, sha256))
+                                if length == expected.length && sha256 == expected.sha256 => {}
+                            _ => {
+                                return Err(StorageError::integrity(
+                                    "UPLOAD_INPUT_MISMATCH",
+                                    "上传时实际读取的字节长度或 SHA-256 与预期不一致，不能把本次写入视为成功",
+                                ));
+                            }
+                        }
+                        Ok(PutOutcome::Acknowledged {
+                            status,
+                            etag: response.header("etag").map(str::to_owned),
+                        })
+                    }
+                    401 => {
+                        self.credentials.invalidate();
+                        Err(
+                            StorageError::auth_required("AUTH_REQUIRED", "网盘要求重新授权")
+                                .with_status(status),
+                        )
+                    }
+                    403 | 412 | 507 => Err(error_for_status(status, None)),
+                    429 => Err(error_for_status(
+                        status,
+                        parse_retry_after(response.header("retry-after"), self.clock.now()),
+                    )),
+                    // 5xx/408 可能已部分生效；对写请求不重发，而是只读核对原路径。
+                    408 | 500 | 502 | 503 | 504 => {
+                        self.reconcile_put_streaming_after_ambiguous_result(path, expected)
+                    }
+                    _ => Err(error_for_status(status, None)),
+                }
+            }
+            Err(failure) => match failure.kind() {
+                TransportFailureKind::CredentialsUnavailable => {
+                    self.credentials.invalidate();
+                    Err(StorageError::auth_required(
+                        "CREDENTIALS_UNAVAILABLE",
+                        "尚未提供可用的授权凭据，请先授权",
+                    ))
+                }
+                TransportFailureKind::StreamingUnsupported => Err(StorageError::non_retryable(
+                    "STREAMING_UNAVAILABLE",
+                    "当前 Transport 只能缓冲整个请求体，不能流式上传该大小的对象",
+                )),
+                // 超时、响应丢失、Protocol 或其他传输失败都不能证明写入未发生。
+                _ => self.reconcile_put_streaming_after_ambiguous_result(path, expected),
+            },
+        }
+    }
+
+    fn reconcile_put_streaming_after_ambiguous_result(
+        &mut self,
+        path: &ScopedPath,
+        expected: &ExpectedObject,
+    ) -> StorageResult<PutOutcome> {
+        match self.readback_streaming_impl(path, expected, None) {
+            Ok(readback) => Ok(PutOutcome::ConfirmedAfterLostResponse { readback }),
+            Err(error) => match error.kind() {
+                StorageErrorKind::IntegrityMismatch => Err(StorageError::integrity(
+                    "WRITE_PATH_CONFLICT",
+                    "写入结果不明且原路径内容与本次写入不一致，不能覆盖或重发",
+                )),
+                _ if error.code() == "OBJECT_NOT_FOUND" => Err(StorageError::unknown_outcome(
+                    "WRITE_OUTCOME_UNKNOWN",
+                    "写入响应丢失且原路径当前不可见，不能判定写入未发生；请只读核对原路径，不要自动重发或换名",
+                )),
+                _ => Err(StorageError::unknown_outcome(
+                    "WRITE_OUTCOME_UNKNOWN",
+                    "写入响应丢失且暂时无法核对原路径；请只读核对原路径，不要自动重发或换名",
+                )),
+            },
+        }
+    }
+
+    /// 流式 GET + 增量 SHA-256（可选同时写入 `destination`）。
+    ///
+    /// 只读重试规则与 `send_read` 相同（最多 2 次、1s/3s、遵守 Retry-After）。
+    /// 一旦本次尝试已经向调用方 `destination` 写入过字节，就不再自动重试，
+    /// 因为任意 `Write` 不能安全回退；调用方可以截断目标后重新发起完整回读。
+    /// 不写目标（只计算摘要）时每次都从新的哈希状态开始，可完整重试。
+    fn readback_streaming_impl(
+        &mut self,
+        path: &ScopedPath,
+        expected: &ExpectedObject,
+        mut destination: Option<&mut dyn Write>,
+    ) -> StorageResult<VerifiedReadback> {
+        self.check_scoped(path)?;
+        let request = self.build_get_request(path.full_path());
+        let mut retry_index: u32 = 0;
+        loop {
+            // Take the destination out for this attempt so the sink only borrows the
+            // local `target`; after a failed attempt it is put back for the retry.
+            let mut target = destination.take();
+            let mut sink = ReadbackSink::new(target.as_deref_mut());
+            let attempt =
+                self.transport
+                    .send_read_streaming(&request, &mut self.credentials, &mut sink);
+            let written_to_destination = sink.destination_bytes();
+            let (error, hint): (StorageError, Option<Duration>) = match attempt {
+                Ok(head) => {
+                    let status = head.status();
+                    if status == 200 {
+                        if let Some(raw_length) = head.header("content-length") {
+                            let declared = raw_length.trim().parse::<u64>().map_err(|_| {
+                                StorageError::integrity(
+                                    "INVALID_CONTENT_LENGTH",
+                                    "回读响应的 Content-Length 无法解析",
+                                )
+                                .with_status(status)
+                            })?;
+                            if declared != sink.total() {
+                                return Err(StorageError::integrity(
+                                    "CONTENT_LENGTH_MISMATCH",
+                                    "回读响应体长度与 Content-Length 不一致",
+                                )
+                                .with_status(status));
+                            }
+                        }
+                        let version = ReadbackVersion {
+                            etag: head.header("etag").map(str::to_owned),
+                            version: head.header("x-gamehub-version").map(str::to_owned),
+                        };
+                        return sink.finish(expected, version);
+                    }
+                    if status == 401 {
+                        self.credentials.invalidate();
+                        return Err(StorageError::auth_required(
+                            "AUTH_REQUIRED",
+                            "网盘要求重新授权",
+                        )
+                        .with_status(status));
+                    }
+                    if status == 404 {
+                        return Err(StorageError::non_retryable(
+                            "OBJECT_NOT_FOUND",
+                            "远端对象不存在",
+                        )
+                        .with_status(status));
+                    }
+                    if status == 206 {
+                        return Err(StorageError::non_retryable(
+                            "PARTIAL_CONTENT_REFUSED",
+                            "回读拒绝部分响应；必须完整 GET 后才能校验",
+                        )
+                        .with_status(status));
+                    }
+                    if is_retryable_read_status(status) {
+                        let hint = parse_retry_after(head.header("retry-after"), self.clock.now());
+                        (error_for_status(status, hint), hint)
+                    } else {
+                        return Err(error_for_status(status, None));
+                    }
+                }
+                Err(failure) => match failure.kind() {
+                    TransportFailureKind::CredentialsUnavailable => {
+                        self.credentials.invalidate();
+                        return Err(StorageError::auth_required(
+                            "CREDENTIALS_UNAVAILABLE",
+                            "尚未提供可用的授权凭据，请先授权",
+                        ));
+                    }
+                    TransportFailureKind::Protocol => {
+                        return Err(StorageError::non_retryable(
+                            "TRANSPORT_PROTOCOL_ERROR",
+                            "传输层无法解析服务端响应",
+                        ));
+                    }
+                    TransportFailureKind::Destination => {
+                        return Err(StorageError::non_retryable(
+                            "READBACK_DESTINATION_FAILED",
+                            "回读目标写入失败，不能判定校验通过",
+                        ));
+                    }
+                    TransportFailureKind::StreamingUnsupported => {
+                        return Err(StorageError::non_retryable(
+                            "STREAMING_UNAVAILABLE",
+                            "当前 Transport 只能缓冲整个响应体，不能流式回读该大小的对象",
+                        ));
+                    }
+                    TransportFailureKind::Connect
+                    | TransportFailureKind::Timeout
+                    | TransportFailureKind::ResponseLost => {
+                        let error = StorageError::retryable(
+                            "TRANSPORT_READ_FAILED",
+                            "只读请求传输失败，可以重新读取",
+                        );
+                        if written_to_destination > 0 {
+                            // 目标只能追加/覆盖已写过的前缀时重试会重复数据；不自动重试。
+                            return Err(error);
+                        }
+                        (error, None)
+                    }
+                },
+            };
+            drop(sink);
+            destination = target;
+            self.schedule_read_retry(&mut retry_index, hint, error)?;
+        }
+    }
+
+    fn schedule_read_retry(
+        &mut self,
+        retry_index: &mut u32,
+        hint: Option<Duration>,
+        error: StorageError,
+    ) -> StorageResult<()> {
+        if *retry_index >= MAX_READ_RETRIES {
+            return Err(error);
+        }
+        let default_delay = READ_RETRY_BACKOFF[*retry_index as usize];
+        let delay = match hint {
+            Some(hint) if hint > default_delay => hint,
+            _ => default_delay,
+        };
+        if delay > MAX_AUTOMATIC_RETRY_DELAY {
+            return Err(error.with_retry_after(Some(delay)));
+        }
+        self.clock.sleep(delay);
+        *retry_index += 1;
+        Ok(())
+    }
+
     fn list_children_impl(
         &mut self,
         directory: &ScopedPath,
@@ -757,6 +1034,18 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
                                 "传输层无法解析服务端响应",
                             ));
                         }
+                        TransportFailureKind::Destination => {
+                            return Err(StorageError::non_retryable(
+                                "DESTINATION_WRITE_FAILED",
+                                "传输目标写入失败，不能判定读取结果",
+                            ));
+                        }
+                        TransportFailureKind::StreamingUnsupported => {
+                            return Err(StorageError::non_retryable(
+                                "STREAMING_UNAVAILABLE",
+                                "当前 Transport 只能缓冲整个响应体，不能流式回读该大小的对象",
+                            ));
+                        }
                         TransportFailureKind::Connect
                         | TransportFailureKind::Timeout
                         | TransportFailureKind::ResponseLost => (
@@ -769,19 +1058,7 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
                     },
                 };
 
-            if retry_index >= MAX_READ_RETRIES {
-                return Err(error);
-            }
-            let default_delay = READ_RETRY_BACKOFF[retry_index as usize];
-            let delay = match hint {
-                Some(hint) if hint > default_delay => hint,
-                _ => default_delay,
-            };
-            if delay > MAX_AUTOMATIC_RETRY_DELAY {
-                return Err(error.with_retry_after(Some(delay)));
-            }
-            self.clock.sleep(delay);
-            retry_index += 1;
+            self.schedule_read_retry(&mut retry_index, hint, error)?;
         }
     }
 }
@@ -837,6 +1114,88 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> StorageProvider for WebDa
             )
         })
     }
+}
+
+impl<T: Transport, C: CredentialSource, K: RetryClock> StreamingStorageProvider
+    for WebDavProvider<T, C, K>
+{
+    fn put_streaming(
+        &mut self,
+        path: &ScopedPath,
+        reader: Box<dyn Read + Send>,
+        expected: &ExpectedObject,
+        condition: PutCondition,
+    ) -> StorageResult<PutOutcome> {
+        self.put_streaming_impl(path, reader, expected, condition)
+    }
+
+    fn readback_streaming(
+        &mut self,
+        path: &ScopedPath,
+        expected: &ExpectedObject,
+        destination: Option<&mut dyn Write>,
+    ) -> StorageResult<VerifiedReadback> {
+        self.readback_streaming_impl(path, expected, destination)
+    }
+}
+
+/// 上传时对实际从 reader 读出的字节做增量摘要，发送完成后与 `ExpectedObject`
+/// 比对，防止文件在校验后、上传中被替换却仍被当作成功。
+struct UploadDigestState {
+    hasher: Sha256,
+    total: u64,
+    overflow: bool,
+}
+
+struct DigestingReader {
+    inner: Box<dyn Read + Send>,
+    state: Arc<Mutex<UploadDigestState>>,
+}
+
+impl DigestingReader {
+    fn new(inner: Box<dyn Read + Send>) -> (Self, Arc<Mutex<UploadDigestState>>) {
+        let state = Arc::new(Mutex::new(UploadDigestState {
+            hasher: Sha256::new(),
+            total: 0,
+            overflow: false,
+        }));
+        (
+            Self {
+                inner,
+                state: state.clone(),
+            },
+            state,
+        )
+    }
+}
+
+impl Read for DigestingReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        if read > 0 {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| std::io::Error::other("upload digest state unavailable"))?;
+            state.hasher.update(&buffer[..read]);
+            match state.total.checked_add(read as u64) {
+                Some(total) => state.total = total,
+                None => state.overflow = true,
+            }
+        }
+        Ok(read)
+    }
+}
+
+fn finish_upload_digest(state: &Arc<Mutex<UploadDigestState>>) -> Option<(u64, Sha256Hex)> {
+    let state = state.lock().ok()?;
+    if state.overflow {
+        return None;
+    }
+    Some((
+        state.total,
+        Sha256Hex::from_digest(&state.hasher.clone().finalize()),
+    ))
 }
 
 fn is_retryable_read_status(status: u16) -> bool {

@@ -1,7 +1,10 @@
 use crate::storage::config::{CloudPath, SafeSegment, ScopedPath};
 use crate::storage::error::{StorageError, StorageResult};
-use crate::storage::provider::{PutCondition, PutOutcome, StorageProvider};
+use crate::storage::provider::{
+    PutCondition, PutOutcome, StorageProvider, StreamingStorageProvider,
+};
 use crate::storage::readback::ExpectedObject;
+use std::io::Read;
 
 pub const CLOUD_LAYOUT_ROOT: &str = "GameHub";
 pub const CLOUD_LAYOUT_VERSION: &str = "v1";
@@ -138,6 +141,9 @@ impl PublishedSnapshot {
 
 /// 先把存档包写到固定路径，成功提交后再写清单。
 ///
+/// 这是缓冲接口（`archive` 已在内存中），只适用于小对象；2 GiB 存档包必须使用
+/// [`publish_snapshot_streaming`]。
+///
 /// - 任一步失败都会立即停止；数据包失败时不会尝试清单。
 /// - `Acknowledged` 只表示服务端确认提交，不代替独立回读校验。
 /// - 如果数据包/清单已存在且 `CreateOnly` 返回前置条件失败，则对原路径做完整
@@ -163,6 +169,62 @@ pub fn publish_snapshot<P: StorageProvider + ?Sized>(
     }
 
     let archive_outcome = put_create_only_or_verify_existing(provider, paths.archive(), archive)?;
+    let manifest_outcome =
+        put_create_only_or_verify_existing(provider, paths.manifest(), manifest)?;
+    Ok(PublishedSnapshot {
+        archive: archive_outcome,
+        manifest: manifest_outcome,
+    })
+}
+
+/// 流式发布快照：数据包从 `archive` 逐块上传，不把整个数据包读入内存；清单按
+/// 规范的上限（单清单 ≤16 MiB）保持有界缓冲上传。
+///
+/// `archive_expected` 必须是调用方事先计算并冻结的数据包长度与 SHA-256。它同时
+/// 用作流式 PUT 的 Content-Length、上传后对实际读取字节的核对、写响应丢失时对
+/// 原路径的流式回读核对，以及 412“已存在”时判断能否幂等续跑。
+///
+/// 顺序与 [`publish_snapshot`] 相同：先数据包，成功提交后才写清单；任一步失败
+/// 立即停止。已经存在且完整回读内容一致才返回 `AlreadyPresentVerified`，否则
+/// 以完整性错误失败，绝不覆盖或换名。
+pub fn publish_snapshot_streaming<P, R>(
+    provider: &mut P,
+    paths: &ScopedSnapshotPaths,
+    archive: R,
+    archive_expected: &ExpectedObject,
+    manifest: &[u8],
+) -> StorageResult<PublishedSnapshot>
+where
+    P: StreamingStorageProvider + ?Sized,
+    R: Read + Send + 'static,
+{
+    if archive_expected.length == 0 {
+        return Err(StorageError::non_retryable(
+            "EMPTY_SNAPSHOT_ARCHIVE",
+            "空存档不会被上传",
+        ));
+    }
+    if manifest.is_empty() {
+        return Err(StorageError::non_retryable(
+            "EMPTY_SNAPSHOT_MANIFEST",
+            "快照清单不能为空",
+        ));
+    }
+
+    let archive_outcome = match provider.put_streaming(
+        paths.archive(),
+        Box::new(archive),
+        archive_expected,
+        PutCondition::CreateOnly,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) if error.code() == "PUT_PRECONDITION_FAILED" => {
+            // 原路径已存在：对原路径做完整流式回读，内容相同才可越过该步；不重发 PUT。
+            let readback = provider.readback_streaming(paths.archive(), archive_expected, None)?;
+            PutOutcome::AlreadyPresentVerified { readback }
+        }
+        Err(error) => return Err(error),
+    };
     let manifest_outcome =
         put_create_only_or_verify_existing(provider, paths.manifest(), manifest)?;
     Ok(PublishedSnapshot {

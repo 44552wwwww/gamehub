@@ -99,6 +99,50 @@ impl fmt::Display for LoopbackEndpoint {
     }
 }
 
+fn invalid_request_url() -> StorageError {
+    StorageError::non_retryable(
+        "INVALID_REQUEST_URL",
+        "请求 URL 只能是 http://127.0.0.1:<port>/<规范路径> 或 http://[::1]:<port>/<规范路径>，不能带 userinfo、query、fragment、反斜杠或百分号编码",
+    )
+}
+
+/// 校验真正要发送的绝对请求 URL。
+///
+/// 先按 [`LoopbackEndpoint::parse`] 的同一套规则验证 origin（只能是字面 IPv4
+/// `127.0.0.1` 或 IPv6 `[::1]`、显式端口、`http`），再要求路径是规范
+/// [`CloudPath`]。userinfo、query、fragment、反斜杠、空白/控制字符、百分号编码、
+/// 空段、`.`/`..` 和结尾斜杠都会在构造请求前被拒绝，因此传输层不需要自行解析
+/// 或清理 URL。返回值是已验证的端点与路径，仅供需要重放同一校验结果的上层使用。
+pub fn parse_loopback_request_url(url: &str) -> StorageResult<(LoopbackEndpoint, CloudPath)> {
+    let invalid = invalid_request_url;
+    let (scheme, rest) = url.split_once("://").ok_or_else(invalid)?;
+    if scheme.is_empty() || !scheme.eq_ignore_ascii_case("http") {
+        return Err(invalid());
+    }
+    if rest.contains('?')
+        || rest.contains('#')
+        || rest.contains('\\')
+        || rest
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(invalid());
+    }
+    // Origin 与路径之间必须恰好是一个 `/`；路径不能为空，也不能以 `/` 开头。
+    let (authority, path) = rest.split_once('/').ok_or_else(invalid)?;
+    if authority.is_empty() || path.is_empty() {
+        return Err(invalid());
+    }
+    let endpoint =
+        LoopbackEndpoint::parse(&format!("http://{authority}")).map_err(|_| invalid())?;
+    let path = CloudPath::parse_with(
+        path,
+        "INVALID_REQUEST_URL",
+        "请求路径必须是规范、相对、正斜杠分隔的回环 WebDAV 路径，不能含空段、..、反斜杠或百分号编码",
+    )?;
+    Ok((endpoint, path))
+}
+
 fn is_safe_segment(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_SAFE_SEGMENT_LEN {
@@ -626,6 +670,61 @@ mod tests {
         for text in [debug, display, first.to_string()] {
             assert!(!text.contains("alice@example.test"));
             assert!(!text.contains("token"));
+        }
+    }
+
+    #[test]
+    fn request_url_must_be_loopback_http_with_a_canonical_path() {
+        let (endpoint, path) =
+            parse_loopback_request_url("http://127.0.0.1:5244/GameHubTests/accounts/abc/save.zip")
+                .unwrap();
+        assert_eq!(endpoint.port(), 5244);
+        assert!(!endpoint.is_ipv6());
+        assert_eq!(path.as_str(), "GameHubTests/accounts/abc/save.zip");
+
+        let (endpoint, path) =
+            parse_loopback_request_url("HTTP://[::1]:8080/GameHub/a~1/b.c-d_e").unwrap();
+        assert_eq!(endpoint.port(), 8080);
+        assert!(endpoint.is_ipv6());
+        assert_eq!(path.as_str(), "GameHub/a~1/b.c-d_e");
+
+        for bad in [
+            "",
+            "http://127.0.0.1:5244",
+            "http://127.0.0.1:5244/",
+            "http://127.0.0.1:5244/a/",
+            "http://127.0.0.1:5244/a//b",
+            "http://127.0.0.1:5244/a?x=1",
+            "http://127.0.0.1:5244/a#frag",
+            "http://127.0.0.1:5244/a%2e%2e/b",
+            "http://127.0.0.1:5244/%2e%2e/b",
+            "http://127.0.0.1:5244/../b",
+            "http://127.0.0.1:5244/./b",
+            "http://127.0.0.1:5244/.hidden",
+            "http://127.0.0.1:5244/a\\b",
+            "http://127.0.0.1:5244/a b",
+            "http://user:pass@127.0.0.1:5244/a",
+            "http://127.0.0.1:5244@evil.test/a",
+            "http://localhost:5244/a",
+            "http://127.0.0.2:5244/a",
+            "http://0.0.0.0:5244/a",
+            "http://127.1:5244/a",
+            "http://127.0.0.1:0/a",
+            "http://127.0.0.1:080/a",
+            "http://127.0.0.1/a",
+            "https://127.0.0.1:5244/a",
+            "ftp://127.0.0.1:5244/a",
+            "http://[::1]/a",
+            "http://[0:0:0:0:0:0:0:1]:5244/a",
+            "http://127.0.0.1:5244/a\nb",
+            "//127.0.0.1:5244/a",
+            "http://127.0.0.1:5244//a",
+        ] {
+            assert_eq!(
+                parse_loopback_request_url(bad).unwrap_err().code(),
+                "INVALID_REQUEST_URL",
+                "must reject {bad:?}"
+            );
         }
     }
 

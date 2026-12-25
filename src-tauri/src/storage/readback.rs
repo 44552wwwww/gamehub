@@ -1,6 +1,6 @@
 use crate::storage::crypto::{Sha256, Sha256Hex};
 use crate::storage::error::{StorageError, StorageResult};
-use std::io::Read;
+use std::io::{Read, Write};
 
 /// 期望的远端对象身份：长度、内容 SHA-256，以及可选的 ETag 版本约束。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +45,104 @@ pub struct VerifiedReadback {
     pub version: Option<String>,
 }
 
-/// 从 `Read` 流式读完整对象：固定 64 KiB 缓冲，不额外保存完整副本。
+/// 增量回读接收器：可选地把每个字节写入调用方目标，同时计算 SHA-256 与总长度。
+///
+/// 只有 [`ReadbackSink::finish`] 成功才代表长度、摘要（和已提供的 ETag）全部
+/// 匹配；任何写入失败由调用方映射为本地错误，不能当作校验通过。
+pub(crate) struct ReadbackSink<'a, 'w> {
+    hasher: Sha256,
+    total: u64,
+    overflow: bool,
+    destination: Option<&'a mut (dyn Write + 'w)>,
+    destination_bytes: u64,
+}
+
+impl<'a, 'w> ReadbackSink<'a, 'w> {
+    pub(crate) fn new(destination: Option<&'a mut (dyn Write + 'w)>) -> Self {
+        Self {
+            hasher: Sha256::new(),
+            total: 0,
+            overflow: false,
+            destination,
+            destination_bytes: 0,
+        }
+    }
+
+    pub(crate) fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// 已经写给可选目标的字节数。流式读取失败后，只有这个值为 0 时才可以对
+    /// 不可回退的 `Write` 目标安全地自动重试（从头重新生成 sink）。
+    pub(crate) fn destination_bytes(&self) -> u64 {
+        self.destination_bytes
+    }
+
+    pub(crate) fn finish(
+        self,
+        expected: &ExpectedObject,
+        observed_version: ReadbackVersion,
+    ) -> StorageResult<VerifiedReadback> {
+        if self.overflow {
+            return Err(StorageError::integrity(
+                "READBACK_LENGTH_OVERFLOW",
+                "回读长度超出可表示范围",
+            ));
+        }
+        let observed_sha256 = Sha256Hex::from_digest(&self.hasher.finalize());
+        if self.total != expected.length || observed_sha256 != expected.sha256 {
+            return Err(StorageError::integrity(
+                "READBACK_MISMATCH",
+                "完整回读的长度或 SHA-256 与预期不一致，不能视为已验证",
+            ));
+        }
+
+        if let Some(expected_etag) = expected.etag.as_deref() {
+            if observed_version.etag.as_deref() != Some(expected_etag) {
+                return Err(StorageError::integrity(
+                    "READBACK_ETAG_MISMATCH",
+                    "完整回读的 ETag 与预期不一致，不能视为已验证",
+                ));
+            }
+        }
+
+        Ok(VerifiedReadback {
+            verified: true,
+            length: self.total,
+            sha256: observed_sha256,
+            etag: observed_version.etag,
+            version: observed_version.version,
+        })
+    }
+}
+
+impl Write for ReadbackSink<'_, '_> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if let Some(destination) = self.destination.as_deref_mut() {
+            destination.write_all(buffer)?;
+            self.destination_bytes += buffer.len() as u64;
+        }
+        self.hasher.update(buffer);
+        match self.total.checked_add(buffer.len() as u64) {
+            Some(total) => self.total = total,
+            None => self.overflow = true,
+        }
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(destination) = self.destination.as_deref_mut() {
+            destination.flush()?;
+        }
+        Ok(())
+    }
+}
+
+/// 从 `Read` 流式读完整对象：固定大小缓冲（`std::io::copy` 的默认 8 KiB），不额外
+/// 保存完整副本。
 ///
 /// - 读取失败：`Retryable`（没有产生验证结论）；
 /// - 长度或摘要不匹配：`IntegrityMismatch`，不可重试；
@@ -55,50 +152,14 @@ pub fn verify_reader<R: Read>(
     expected: &ExpectedObject,
     observed_version: ReadbackVersion,
 ) -> StorageResult<VerifiedReadback> {
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    let mut total: u64 = 0;
-
-    loop {
-        let read = reader.read(&mut buffer).map_err(|_| {
-            StorageError::retryable(
-                "READBACK_SOURCE_FAILED",
-                "回读流未能完整读取，不能据此判定校验通过",
-            )
-        })?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-        total = total.checked_add(read as u64).ok_or_else(|| {
-            StorageError::integrity("READBACK_LENGTH_OVERFLOW", "回读长度超出可表示范围")
-        })?;
-    }
-
-    let observed_sha256 = Sha256Hex::from_digest(&hasher.finalize());
-    if total != expected.length || observed_sha256 != expected.sha256 {
-        return Err(StorageError::integrity(
-            "READBACK_MISMATCH",
-            "完整回读的长度或 SHA-256 与预期不一致，不能视为已验证",
-        ));
-    }
-
-    if let Some(expected_etag) = expected.etag.as_deref() {
-        if observed_version.etag.as_deref() != Some(expected_etag) {
-            return Err(StorageError::integrity(
-                "READBACK_ETAG_MISMATCH",
-                "完整回读的 ETag 与预期不一致，不能视为已验证",
-            ));
-        }
-    }
-
-    Ok(VerifiedReadback {
-        verified: true,
-        length: total,
-        sha256: observed_sha256,
-        etag: observed_version.etag,
-        version: observed_version.version,
-    })
+    let mut sink = ReadbackSink::new(None);
+    std::io::copy(&mut reader, &mut sink).map_err(|_| {
+        StorageError::retryable(
+            "READBACK_SOURCE_FAILED",
+            "回读流未能完整读取，不能据此判定校验通过",
+        )
+    })?;
+    sink.finish(expected, observed_version)
 }
 
 #[cfg(test)]

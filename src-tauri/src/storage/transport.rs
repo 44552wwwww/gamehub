@@ -1,6 +1,20 @@
 use std::fmt;
+use std::io::{self, Read, Write};
 use std::thread;
 use std::time::{Duration, SystemTime};
+
+use super::config::parse_loopback_request_url;
+
+/// 建连超时：10 秒（规范“网络行为策略”）。
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// 连续无数据超时：60 秒。它是每一次读取的空闲时限，不是整请求总时限；
+/// 只要持续有数据，大文件下载/上传可以超过 60 秒。
+pub const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// 只实现了缓冲 `send` 的旧 Transport 在流式方法上的兜底上限。超过这个大小的
+/// 流式请求会被明确拒绝，而不是把整个对象读进内存。
+pub const MAX_BUFFERED_STREAM_FALLBACK: u64 = 8 * 1024 * 1024;
+
+const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HttpMethod {
@@ -142,6 +156,46 @@ impl fmt::Debug for HttpResponse {
     }
 }
 
+/// 流式只读响应只返回状态与响应头；200 的响应体已经逐块写进调用方给出的
+/// `Write`，不会在这里缓冲。其他状态（含 206）不写入 sink，由调用方按普通
+/// 状态码处理。Debug 与 [`HttpResponse`] 一样不显示响应头的值。
+#[derive(Clone, PartialEq, Eq)]
+pub struct HttpResponseHead {
+    status: u16,
+    headers: Vec<(String, String)>,
+}
+
+impl HttpResponseHead {
+    pub fn new(status: u16, headers: Vec<(String, String)>) -> Self {
+        Self { status, headers }
+    }
+
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    pub fn headers(&self) -> &[(String, String)] {
+        &self.headers
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+impl fmt::Debug for HttpResponseHead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let header_names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("HttpResponseHead")
+            .field("status", &self.status)
+            .field("header_names", &header_names)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransportFailureKind {
     /// 连接尚未建立，或确认请求字节尚未发出。
@@ -154,6 +208,10 @@ pub enum TransportFailureKind {
     Protocol,
     /// `CredentialSource` 没有给出授权头（主流程不会把缺失凭据当作瞬时失败）。
     CredentialsUnavailable,
+    /// 流式响应写入调用方给出的目标（文件/写入器）失败；这是本地失败，不是网络失败。
+    Destination,
+    /// Transport 只实现了缓冲 `send`，流式对象超过可回退上限，未发送任何字节。
+    StreamingUnsupported,
 }
 
 /// 传输失败不携带服务端文本，避免原始错误/响应体中的凭证进入日志。
@@ -178,13 +236,86 @@ impl TransportFailure {
 /// - 返回完整响应，或把超时/响应丢失按 `TransportFailureKind` 明确分类；
 /// - 不得在响应体或错误中回显凭证。
 ///
-/// 本模块不提供默认真实网络实现；真实实现留给 T01/T07 在本机回环端点获授权后再接入。
+/// 真实实现是 [`LoopbackHttpTransport`]：它在发送前再次用
+/// `storage::config::parse_loopback_request_url` 验证 URL，只接受回环 `http://`
+/// 端点（`storage::config` 不接受 https、localhost 或其他主机）。
+///
+/// 两个带默认实现的流式方法让旧的、只能缓冲的 fake 保持编译；默认实现只在小
+/// 对象（[`MAX_BUFFERED_STREAM_FALLBACK`] 以内）上回退到 `send`，超出就返回
+/// `StreamingUnsupported`，不会把 2 GiB 整块放进内存。
 pub trait Transport {
     fn send(
         &mut self,
         request: &HttpRequest,
         credential_source: &mut dyn CredentialSource,
     ) -> Result<HttpResponse, TransportFailure>;
+
+    /// 发送只读请求（GET），把 **200** 响应体逐块写入 `sink`，只返回状态与响应头。
+    /// 其他状态（包括 206）不会写入 `sink`，由调用方按状态码决定错误。
+    ///
+    /// 默认实现：调用 `send` 后把缓冲的 200 响应体原样写入 `sink`；响应体超过
+    /// [`MAX_BUFFERED_STREAM_FALLBACK`] 时返回 `StreamingUnsupported`。`sink` 写入
+    /// 失败返回 `Destination`。传输实现不得在这里自动重试；重试属于只读操作层。
+    fn send_read_streaming(
+        &mut self,
+        request: &HttpRequest,
+        credential_source: &mut dyn CredentialSource,
+        sink: &mut dyn Write,
+    ) -> Result<HttpResponseHead, TransportFailure> {
+        let response = self.send(request, credential_source)?;
+        let status = response.status();
+        let headers = response.headers().to_vec();
+        if status == 200 {
+            if response.body().len() as u64 > MAX_BUFFERED_STREAM_FALLBACK {
+                return Err(TransportFailure::new(
+                    TransportFailureKind::StreamingUnsupported,
+                ));
+            }
+            sink.write_all(response.body())
+                .and_then(|()| sink.flush())
+                .map_err(|_| TransportFailure::new(TransportFailureKind::Destination))?;
+        }
+        Ok(HttpResponseHead::new(status, headers))
+    }
+
+    /// 发送写请求（PUT），请求体从 `reader` 读取恰好 `content_length` 字节，
+    /// 不把整个请求体放进内存。响应仍是有界的完整缓冲响应。
+    ///
+    /// 默认实现：在 [`MAX_BUFFERED_STREAM_FALLBACK`] 以内把请求体读进内存后委托
+    /// `send`；超过上限返回 `StreamingUnsupported` 且不发送任何字节。`request`
+    /// 自带的 `body` 必须为空（流式请求体只来自 `reader`）。`reader` 提前结束或
+    /// 本地读取失败返回 `Protocol`，此时尚未调用 `send`。
+    fn send_write_streaming(
+        &mut self,
+        request: &HttpRequest,
+        credential_source: &mut dyn CredentialSource,
+        mut reader: Box<dyn Read + Send>,
+        content_length: u64,
+    ) -> Result<HttpResponse, TransportFailure> {
+        if !request.body().is_empty() {
+            return Err(TransportFailure::new(TransportFailureKind::Protocol));
+        }
+        if content_length > MAX_BUFFERED_STREAM_FALLBACK {
+            return Err(TransportFailure::new(
+                TransportFailureKind::StreamingUnsupported,
+            ));
+        }
+        let mut body = Vec::with_capacity(content_length as usize);
+        (&mut *reader)
+            .take(content_length)
+            .read_to_end(&mut body)
+            .map_err(|_| TransportFailure::new(TransportFailureKind::Protocol))?;
+        if body.len() as u64 != content_length {
+            return Err(TransportFailure::new(TransportFailureKind::Protocol));
+        }
+        let buffered = HttpRequest::new(
+            request.method(),
+            request.url(),
+            request.headers().to_vec(),
+            body,
+        );
+        self.send(&buffered, credential_source)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +404,300 @@ impl RetryClock for SystemClock {
         if !duration.is_zero() {
             thread::sleep(duration);
         }
+    }
+}
+
+const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "te",
+    "trailer",
+    "proxy-connection",
+    "keep-alive",
+];
+
+/// 真实的本机回环 WebDAV HTTP 传输。
+///
+/// - 每次发送前都用 `storage::config::parse_loopback_request_url` 重新验证 URL：只
+///   接受 `http://127.0.0.1:<port>/<规范路径>` 与 `http://[::1]:<port>/<规范路径>`，
+///   不接受 userinfo、query、fragment、编码路径或任何非回环主机；
+/// - 重定向策略为 `none`：3xx 原样交给协议层（映射为 `REDIRECT_REFUSED`），绝不
+///   跟随到非回环或回环的其他位置；
+/// - 禁用代理与 Referer；不使用系统环境变量配置的代理；
+/// - 仅编译 HTTP/1.1（`default-features = false`，没有 TLS 后端），所以既不会
+///   对 https 发请求，也没有“关闭证书校验”的路径；
+/// - 授权头只在真正构造请求时从 `CredentialSource` 取回并立即写入请求，不进入
+///   `HttpRequest`、错误文本或日志；请求方自带的 `Authorization`、`Cookie`、
+///   `Host`、`Content-Length`、`Transfer-Encoding` 等头会被拒绝；
+/// - `connect_timeout` 默认 10 秒，`read_timeout` 默认 60 秒（按每次读取重置），
+///   不设整请求总时限；持续有数据的大文件不会被截断；
+/// - 每次请求使用独立的 current-thread Tokio runtime 驱动并随即丢弃，连接
+///   pool 上限为 0（不跨请求复用），避免把过期连接或任务带到下一个请求；
+/// - 不发送 `Range` / `If-Range`，不实现上传或下载续传；`If-Match` 仅由协议层在
+///   调用方明确要求 `MatchEtag` 时设置。任何 206 响应都会被协议层以
+///   `PARTIAL_CONTENT_REFUSED` 拒绝，能力声明继续默认 `Unknown`。
+pub struct LoopbackHttpTransport {
+    client: reqwest::Client,
+}
+
+impl fmt::Debug for LoopbackHttpTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoopbackHttpTransport")
+            .field("redirects", &"none")
+            .field("proxy", &"disabled")
+            .field("tls", &"disabled")
+            .finish()
+    }
+}
+
+impl LoopbackHttpTransport {
+    /// 生产构造：建连 10 秒，读空闲 60 秒，无整请求总时限。
+    pub fn new() -> Result<Self, TransportFailure> {
+        Self::with_timeouts(CONNECT_TIMEOUT, READ_IDLE_TIMEOUT)
+    }
+
+    /// 自定义超时的构造入口；主要用于本机回环测试（缩短 60 秒等待）。
+    /// 生产调用方应使用 [`Self::new`]。零超时会被拒绝。
+    pub fn with_timeouts(
+        connect_timeout: Duration,
+        read_idle_timeout: Duration,
+    ) -> Result<Self, TransportFailure> {
+        if connect_timeout.is_zero() || read_idle_timeout.is_zero() {
+            return Err(TransportFailure::new(TransportFailureKind::Protocol));
+        }
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .referer(false)
+            .connect_timeout(connect_timeout)
+            .read_timeout(read_idle_timeout)
+            // No total request timeout: large transfers may legitimately run for a
+            // long time as long as data keeps arriving within read_timeout.
+            .http1_only()
+            .pool_max_idle_per_host(0)
+            .build()
+            .map_err(|_| TransportFailure::new(TransportFailureKind::Protocol))?;
+        Ok(Self { client })
+    }
+
+    /// 验证 URL、请求头并取回授权头，构造尚未发送的 reqwest 请求。
+    fn prepare(
+        &self,
+        request: &HttpRequest,
+        credential_source: &mut dyn CredentialSource,
+        streaming_body_length: Option<u64>,
+    ) -> Result<reqwest::RequestBuilder, TransportFailure> {
+        let protocol = || TransportFailure::new(TransportFailureKind::Protocol);
+        parse_loopback_request_url(request.url()).map_err(|_| protocol())?;
+        let method = reqwest::Method::from_bytes(request.method().as_str().as_bytes())
+            .map_err(|_| protocol())?;
+        let mut builder = self.client.request(method, request.url());
+        for (name, value) in request.headers() {
+            let lowered = name.to_ascii_lowercase();
+            if FORBIDDEN_REQUEST_HEADERS.contains(&lowered.as_str()) {
+                return Err(protocol());
+            }
+            let header_name =
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| protocol())?;
+            let header_value =
+                reqwest::header::HeaderValue::from_str(value).map_err(|_| protocol())?;
+            builder = builder.header(header_name, header_value);
+        }
+        if let Some(length) = streaming_body_length {
+            builder = builder.header(reqwest::header::CONTENT_LENGTH, length);
+        }
+        let secret = credential_source
+            .authorization()
+            .ok_or_else(|| TransportFailure::new(TransportFailureKind::CredentialsUnavailable))?;
+        let authorization = reqwest::header::HeaderValue::from_str(secret.expose())
+            .map_err(|_| TransportFailure::new(TransportFailureKind::CredentialsUnavailable))?;
+        builder = builder.header(reqwest::header::AUTHORIZATION, authorization);
+        Ok(builder)
+    }
+}
+
+fn new_loopback_runtime() -> Result<tokio::runtime::Runtime, TransportFailure> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| TransportFailure::new(TransportFailureKind::Protocol))
+}
+
+fn collect_headers(
+    headers: &reqwest::header::HeaderMap,
+) -> Result<Vec<(String, String)>, TransportFailure> {
+    let mut collected = Vec::with_capacity(headers.len());
+    for (name, value) in headers.iter() {
+        let value = value
+            .to_str()
+            .map_err(|_| TransportFailure::new(TransportFailureKind::Protocol))?;
+        collected.push((name.as_str().to_owned(), value.to_owned()));
+    }
+    Ok(collected)
+}
+
+fn classify_send_error(error: &reqwest::Error) -> TransportFailure {
+    use TransportFailureKind::*;
+    if error.is_builder() || error.is_decode() {
+        TransportFailure::new(Protocol)
+    } else if error.is_connect() {
+        TransportFailure::new(Connect)
+    } else if error.is_timeout() {
+        TransportFailure::new(Timeout)
+    } else {
+        // 请求可能已经发出：不能断言未生效，尤其写请求要交给上层只读核对原路径。
+        TransportFailure::new(ResponseLost)
+    }
+}
+
+fn classify_body_error(error: &reqwest::Error) -> TransportFailure {
+    // reqwest reports every response-body failure (including timeouts and an early
+    // connection close) as `Kind::Decode`, so `is_decode` cannot distinguish a
+    // malformed response from a transient read failure. Timeouts stay `Timeout`;
+    // anything else after the headers arrived is an incomplete response.
+    if error.is_timeout() {
+        TransportFailure::new(TransportFailureKind::Timeout)
+    } else {
+        TransportFailure::new(TransportFailureKind::ResponseLost)
+    }
+}
+
+impl Transport for LoopbackHttpTransport {
+    fn send(
+        &mut self,
+        request: &HttpRequest,
+        credential_source: &mut dyn CredentialSource,
+    ) -> Result<HttpResponse, TransportFailure> {
+        let builder = self.prepare(request, credential_source, None)?;
+        let builder = if request.body().is_empty() {
+            builder
+        } else {
+            builder.body(request.body().to_vec())
+        };
+        let runtime = new_loopback_runtime()?;
+        let result = runtime.block_on(async {
+            let response = builder
+                .send()
+                .await
+                .map_err(|error| classify_send_error(&error))?;
+            let status = response.status().as_u16();
+            let headers = collect_headers(response.headers())?;
+            let body = response
+                .bytes()
+                .await
+                .map_err(|error| classify_body_error(&error))?;
+            Ok(HttpResponse::new(status, headers, body.to_vec()))
+        });
+        drop(runtime);
+        result
+    }
+
+    fn send_read_streaming(
+        &mut self,
+        request: &HttpRequest,
+        credential_source: &mut dyn CredentialSource,
+        sink: &mut dyn Write,
+    ) -> Result<HttpResponseHead, TransportFailure> {
+        if !request.body().is_empty() {
+            return Err(TransportFailure::new(TransportFailureKind::Protocol));
+        }
+        let builder = self.prepare(request, credential_source, None)?;
+        let runtime = new_loopback_runtime()?;
+        let result = runtime.block_on(async {
+            let mut response = builder
+                .send()
+                .await
+                .map_err(|error| classify_send_error(&error))?;
+            let status = response.status().as_u16();
+            let headers = collect_headers(response.headers())?;
+            if status == 200 {
+                loop {
+                    match response.chunk().await {
+                        Ok(Some(chunk)) => sink.write_all(&chunk).map_err(|_| {
+                            TransportFailure::new(TransportFailureKind::Destination)
+                        })?,
+                        Ok(None) => break,
+                        Err(error) => return Err(classify_body_error(&error)),
+                    }
+                }
+                sink.flush()
+                    .map_err(|_| TransportFailure::new(TransportFailureKind::Destination))?;
+            }
+            Ok(HttpResponseHead::new(status, headers))
+        });
+        drop(runtime);
+        result
+    }
+
+    fn send_write_streaming(
+        &mut self,
+        request: &HttpRequest,
+        credential_source: &mut dyn CredentialSource,
+        mut reader: Box<dyn Read + Send>,
+        content_length: u64,
+    ) -> Result<HttpResponse, TransportFailure> {
+        if !request.body().is_empty() {
+            return Err(TransportFailure::new(TransportFailureKind::Protocol));
+        }
+        let builder = self.prepare(request, credential_source, Some(content_length))?;
+        let runtime = new_loopback_runtime()?;
+        let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Vec<u8>, io::Error>>(8);
+        let producer = thread::spawn(move || {
+            let mut remaining = content_length;
+            let mut buffer = vec![0u8; STREAM_CHUNK_SIZE];
+            while remaining > 0 {
+                let want = remaining.min(buffer.len() as u64) as usize;
+                match reader.read(&mut buffer[..want]) {
+                    Ok(0) => {
+                        let _ = sender.blocking_send(Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "streaming body ended before the declared content length",
+                        )));
+                        return;
+                    }
+                    Ok(read) => {
+                        remaining -= read as u64;
+                        if sender.blocking_send(Ok(buffer[..read].to_vec())).is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = sender.blocking_send(Err(error));
+                        return;
+                    }
+                }
+            }
+        });
+        let body = reqwest::Body::wrap_stream(futures_util::stream::unfold(
+            receiver,
+            |mut receiver| async move { receiver.recv().await.map(|item| (item, receiver)) },
+        ));
+        let result = runtime.block_on(async {
+            let response = builder
+                .body(body)
+                .send()
+                .await
+                .map_err(|error| classify_send_error(&error))?;
+            let status = response.status().as_u16();
+            let headers = collect_headers(response.headers())?;
+            let response_body = response
+                .bytes()
+                .await
+                .map_err(|error| classify_body_error(&error))?;
+            Ok(HttpResponse::new(status, headers, response_body.to_vec()))
+        });
+        // Drop the runtime first so the request-stream task and channel receiver are
+        // cancelled even when the server answered before consuming the whole body;
+        // the producer then observes the closed channel and exits.
+        drop(runtime);
+        let _ = producer.join();
+        result
     }
 }
 
