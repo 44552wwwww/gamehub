@@ -198,7 +198,13 @@ const rows = computed(() =>
     let estimatedPercent: number | null = null
     let estimatedElapsedText = ''
     let estimatedEtaText = ''
-    if (spinning && task.action === 'CLOUD_BACKUP' && phaseKey === 'UPLOADING' && total > 0) {
+    if (
+      spinning &&
+      task.action === 'CLOUD_BACKUP' &&
+      phaseKey === 'UPLOADING' &&
+      total > 0 &&
+      completed === 0
+    ) {
       const phaseKeyForClock = `${task.taskId}:${phaseKey}`
       let tracked = phaseStartedAt.get(phaseKeyForClock)
       if (!tracked) {
@@ -234,13 +240,13 @@ const rows = computed(() =>
       status: outcome ? OUTCOME_TEXT[outcome] : (STATE_TEXT[task.state] ?? task.state),
       phaseText,
       percent,
-      displayPercent: percent ?? estimatedPercent,
-      isEstimated: percent === null && estimatedPercent !== null,
+      displayPercent: estimatedPercent ?? percent,
+      isEstimated: estimatedPercent !== null,
       estimatedPercent,
       estimatedElapsedText,
       estimatedEtaText,
       // 只有已知总量才展示字节与百分比；未知总量不猜测、不显示 0/0。
-      byteText: percent === null ? (estimatedPercent === null ? '' : `目标 ${formatBytes(total)}`) : `${formatBytes(completed)} / ${formatBytes(total)}`,
+      byteText: estimatedPercent !== null ? `目标 ${formatBytes(total)}` : percent === null ? '' : `${formatBytes(completed)} / ${formatBytes(total)}`,
       icon: spinning ? '' : (outcome ? OUTCOME_ICON[outcome] : (STATE_ICON[task.state] ?? '•')),
       spinning,
       tone,
