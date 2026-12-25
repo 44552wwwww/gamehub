@@ -1,5 +1,8 @@
 # GameHub T01 单网盘可行性验证工具（OpenList / WebDAV 回环）
 
+> **2026-12-25 真实运行更新（优先于下方初始交付状态）**  
+> 已在 OpenList 4.2.10 + “夸克网盘 Open” + 专用回环 WebDAV 上完成真实 **1 MiB Small / Recheck / SmallResume**。首次 PUT 返回 HTTP 500 后没有重发；独立新进程 Recheck 确认对象完整且 SHA-256 匹配。摘要：`identity=unknown`、`readWrite=verified`、`readbackTrusted=verified`、`restartReconnect=verified`（独立新进程、同 Windows 启动会话）、`uploadResume=unknown`、`downloadResume=verified`。脱敏证据在 `docs/evidence/t01-real-openlist/`。**2 GiB Full 尚未执行，仍需单独确认。**
+
 ## 当前状态（先看这里）
 
 - **工具与离线自测已完成；没有对任何真实网盘执行验证。**

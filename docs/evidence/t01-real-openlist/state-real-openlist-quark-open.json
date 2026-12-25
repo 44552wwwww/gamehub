@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "t01.state/1",
+  "toolVersion": "1.0.0",
+  "runId": "t01-20261225-121100-4047e1d9",
+  "createdAtUtc": "2026-12-25T12:11:00.722Z",
+  "baseUrl": "http://127.0.0.1:5244/dav",
+  "testPrefix": "runs",
+  "label": "real-openlist-quark-open-small",
+  "objects": [
+    {
+      "name": "small-1048576.bin",
+      "objectKey": "runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+      "sizeBytes": 1048576,
+      "sha256": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+      "seed": "gamehub-t01-v1",
+      "localBaselinePath": "D:\\GameHub\\scripts\\t01\\.t01\\work\\t01-20261225-121100-4047e1d9\\small-1048576.bin",
+      "localBaselineKept": true,
+      "sparseFileAttribute": false,
+      "nonSparse": true,
+      "generatedAtUtc": "2026-12-25T12:11:06.078Z",
+      "createdAtUtc": "2026-12-25T12:11:06.079Z",
+      "upload": {
+        "status": "failed",
+        "httpStatus": 500,
+        "startedAtUtc": "2026-12-25T12:11:06.115Z",
+        "finishedAtUtc": "2026-12-25T12:11:08.192Z",
+        "durationMs": 2072,
+        "bytesFromLocal": 1048576,
+        "watchdogTimedOut": false,
+        "errorType": "HttpStatus",
+        "errorMessage": "PUT returned HTTP 500",
+        "processId": 13704,
+        "processStartedAtUtc": "2026-12-25T12:10:59.916Z",
+        "bootTimeApproxUtc": "2026-12-25T10:36:58.273Z",
+        "etag": null,
+        "postFailureQuery": {
+          "checkedAtUtc": "2026-12-25T12:11:08.280Z",
+          "httpStatus": 404,
+          "exists": false,
+          "length": null,
+          "etag": null,
+          "isCollection": false
+        },
+        "authWarmupStatus": 207,
+        "confirmedByReadbackAfterPutError": false
+      },
+      "readback": {
+        "status": "not-run",
+        "checkedAtUtc": null,
+        "httpStatus": null,
+        "bytesRead": null,
+        "sha256": null,
+        "shaMatch": false,
+        "etag": null,
+        "durationMs": null,
+        "freshSession": true,
+        "noCache": true,
+        "cacheBustNonce": null
+      },
+      "rechecks": [
+        {
+          "checkedAtUtc": "2026-12-25T12:12:00.889Z",
+          "ok": true,
+          "newProcess": true,
+          "sameBoot": true,
+          "bootChanged": false,
+          "metaOk": true,
+          "metaHttpStatus": 207,
+          "remoteLength": 1048576,
+          "expectedBytes": 1048576,
+          "etagBefore": "\"6b2e5d56-100000\"",
+          "bytesRead": 1048576,
+          "sha256": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+          "shaMatch": true,
+          "getHttpStatus": 200,
+          "getErrorType": null,
+          "getErrorMessage": null,
+          "durationMs": 574,
+          "processId": 2228,
+          "processStartedAtUtc": "2026-12-25T12:11:59.380Z",
+          "bootTimeApproxUtc": "2026-12-25T10:36:58.273Z",
+          "errorType": null,
+          "errorMessage": null
+        }
+      ]
+    }
+  ],
+  "runDirCreated": true,
+  "identityProbe": {
+    "status": "unknown",
+    "detail": "PROPFIND 返回 HTTP 207，但未提供 current-user-principal；HTTP 认证通过不等于服务器账号身份可识别。",
+    "checkedAtUtc": "2026-12-25T12:11:01.143Z",
+    "principalHref": null,
+    "realm": null,
+    "optionsHttpStatus": 200,
+    "propfindHttpStatus": 207
+  },
+  "downloadResumeProbe": {
+    "status": "verified",
+    "detail": "下载续传实测：强 ETag=\"6b2e5d56-100000\" 前后一致；Range 返回 206，Content-Range=bytes 524288-1048575/1048576，末尾 524288 字节 SHA-256 与本地基准一致。",
+    "checkedAtUtc": "2026-12-25T12:12:06.224Z",
+    "objectName": "small-1048576.bin",
+    "offsetBytes": 524288,
+    "bytes": 524288,
+    "expectedSuffixSha256": "ed8b8eecaea9c4a19ef75f4d299c8ac416e106a59f0c00974e7f33b01f4bede5",
+    "actualSuffixSha256": "ed8b8eecaea9c4a19ef75f4d299c8ac416e106a59f0c00974e7f33b01f4bede5",
+    "etag": "\"6b2e5d56-100000\"",
+    "contentRange": "bytes 524288-1048575/1048576",
+    "httpStatus": 206,
+    "versionSame": true
+  },
+  "capabilities": {
+    "identity": {
+      "status": "unknown",
+      "detail": "PROPFIND 返回 HTTP 207，但未提供 current-user-principal；HTTP 认证通过不等于服务器账号身份可识别。"
+    },
+    "readWrite": {
+      "status": "verified",
+      "detail": "1 个对象均写入成功，并由回读/复核确认。"
+    },
+    "readbackTrusted": {
+      "status": "verified",
+      "detail": "全部 1 个对象均经全新 HttpClient、禁缓存完整 GET，长度与 SHA-256 一致。"
+    },
+    "restartReconnect": {
+      "status": "verified",
+      "detail": "独立新进程 Recheck 全部通过；同一启动会话内。"
+    },
+    "uploadResume": {
+      "status": "unknown",
+      "detail": "未执行可续传上传实测；本工具不自动重发被中断的 PUT。"
+    },
+    "downloadResume": {
+      "status": "verified",
+      "detail": "下载续传实测：强 ETag=\"6b2e5d56-100000\" 前后一致；Range 返回 206，Content-Range=bytes 524288-1048575/1048576，末尾 524288 字节 SHA-256 与本地基准一致。"
+    }
+  },
+  "lastUpdatedAtUtc": "2026-12-25T12:12:06.870Z"
+}

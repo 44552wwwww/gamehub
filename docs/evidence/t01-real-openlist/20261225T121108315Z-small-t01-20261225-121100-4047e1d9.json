@@ -1,0 +1,448 @@
+{
+  "schemaVersion": "t01.evidence/1",
+  "toolVersion": "1.0.0",
+  "label": "real-openlist-quark-open-small",
+  "mockServerDetected": false,
+  "invocation": {
+    "mode": "Small",
+    "label": "real-openlist-quark-open-small",
+    "startedAtUtc": "2026-12-25T12:11:00.635Z",
+    "finishedAtUtc": "2026-12-25T12:11:08.313Z",
+    "durationMs": 7679,
+    "processId": 13704,
+    "processStartedAtUtc": "2026-12-25T12:10:59.916Z",
+    "bootTimeApproxUtc": "2026-12-25T10:36:58.273Z",
+    "powershellVersion": "7.7.1",
+    "os": "Microsoft Windows NT 10.0.26300.0",
+    "allowWrite": true,
+    "writeRequested": true,
+    "writePerformed": true,
+    "retriesEnabled": true,
+    "connectTimeoutSeconds": 10,
+    "idleTimeoutSeconds": 60
+  },
+  "parameters": {
+    "mode": "Small",
+    "baseUrl": "http://127.0.0.1:5244/dav",
+    "testPrefix": "runs",
+    "dataRoot": "D:\\GameHub\\scripts\\t01\\.t01",
+    "stateFile": "D:\\GameHub\\scripts\\t01\\.t01\\state\\real-openlist-quark-open.json",
+    "evidenceDir": "D:\\GameHub\\scripts\\t01\\.t01\\evidence",
+    "workDir": "D:\\GameHub\\scripts\\t01\\.t01\\work",
+    "benchmarkDir": "D:\\GameHub\\scripts\\t01\\.t01\\benchmarks",
+    "allowWrite": true,
+    "smallSizeBytes": 1048576,
+    "fullSizeBytes": 2147483648,
+    "rangeProbeLengthBytes": 0,
+    "seed": "gamehub-t01-v1",
+    "connectTimeoutSeconds": 10,
+    "idleTimeoutSeconds": 60,
+    "retriesEnabled": true,
+    "passwordSource": "ProtectedEnv",
+    "objectName": null
+  },
+  "auth": {
+    "anonymous": false,
+    "source": "ProtectedEnv",
+    "usernameFingerprint": "6ff98b69e88ab91b",
+    "usernameRecorded": false,
+    "passwordRecorded": false
+  },
+  "run": {
+    "runId": "t01-20261225-121100-4047e1d9",
+    "stateFile": "D:\\GameHub\\scripts\\t01\\.t01\\state\\real-openlist-quark-open.json",
+    "testPrefix": "runs",
+    "objectCount": 1
+  },
+  "summary": {
+    "identity": {
+      "status": "unknown",
+      "detail": "PROPFIND 返回 HTTP 207，但未提供 current-user-principal；HTTP 认证通过不等于服务器账号身份可识别。"
+    },
+    "readWrite": {
+      "status": "failed",
+      "detail": "至少一个对象写入或回读失败；详见证据步骤。"
+    },
+    "readbackTrusted": {
+      "status": "failed",
+      "detail": "至少一次回读/复核失败（长度、状态或 SHA-256 不一致）。"
+    },
+    "restartReconnect": {
+      "status": "unknown",
+      "detail": "尚未在独立新进程执行 Recheck。"
+    },
+    "uploadResume": {
+      "status": "unknown",
+      "detail": "未执行可续传上传实测；本工具不自动重发被中断的 PUT。"
+    },
+    "downloadResume": {
+      "status": "unknown",
+      "detail": "尚未执行 Range 续传实测。"
+    }
+  },
+  "steps": [
+    {
+      "seq": 1,
+      "phase": "probe",
+      "operation": "PROPFIND",
+      "name": "prefix.propfind",
+      "method": "PROPFIND",
+      "target": "prefix:runs",
+      "outcome": "ok",
+      "httpStatus": 207,
+      "startedAtUtc": "2026-12-25T12:11:00.952Z",
+      "finishedAtUtc": "2026-12-25T12:11:01.121Z",
+      "durationMs": 156,
+      "expectedBytes": null,
+      "bytesActual": 582,
+      "expectedSha256": null,
+      "actualSha256": null,
+      "shaMatch": null,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [
+        {
+          "attempt": 1,
+          "startedAtUtc": "2026-12-25T12:11:00.952Z",
+          "durationMs": 154,
+          "httpStatus": 207,
+          "responseBytes": 582,
+          "headers": {
+            "Content-Type": "text/xml; charset=utf-8",
+            "Content-Length": "582"
+          },
+          "errorType": null,
+          "errorMessage": null,
+          "retryable": false
+        }
+      ],
+      "errorType": null,
+      "errorMessage": null,
+      "details": {
+        "etag": null,
+        "remoteLength": null,
+        "displayName": "runs",
+        "headers": {
+          "Content-Type": "text/xml; charset=utf-8",
+          "Content-Length": "582"
+        },
+        "href": "/dav/runs/",
+        "isCollection": true,
+        "url": "http://127.0.0.1:5244/dav/runs",
+        "principalHref": null,
+        "exists": true,
+        "lastModified": "Fri, 25 Dec 2026 12:10:51 GMT"
+      }
+    },
+    {
+      "seq": 2,
+      "phase": "probe",
+      "operation": "OPTIONS",
+      "name": "probe.options",
+      "method": "OPTIONS",
+      "target": "base",
+      "outcome": "ok",
+      "httpStatus": 200,
+      "startedAtUtc": "2026-12-25T12:11:01.129Z",
+      "finishedAtUtc": "2026-12-25T12:11:01.135Z",
+      "durationMs": 4,
+      "expectedBytes": null,
+      "bytesActual": null,
+      "expectedSha256": null,
+      "actualSha256": null,
+      "shaMatch": null,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [
+        {
+          "attempt": 1,
+          "startedAtUtc": "2026-12-25T12:11:01.129Z",
+          "durationMs": 4,
+          "httpStatus": 200,
+          "headers": {
+            "Content-Length": "0",
+            "Allow": "OPTIONS, LOCK, DELETE, PROPPATCH, COPY, MOVE, UNLOCK, PROPFIND",
+            "DAV": "1, 2"
+          },
+          "errorType": null,
+          "errorMessage": null,
+          "retryable": false
+        }
+      ],
+      "errorType": null,
+      "errorMessage": null,
+      "details": {
+        "headers": {
+          "Content-Length": "0",
+          "Allow": "OPTIONS, LOCK, DELETE, PROPPATCH, COPY, MOVE, UNLOCK, PROPFIND",
+          "DAV": "1, 2"
+        },
+        "url": "http://127.0.0.1:5244/dav"
+      }
+    },
+    {
+      "seq": 3,
+      "phase": "probe",
+      "operation": "PROPFIND",
+      "name": "probe.propfind",
+      "method": "PROPFIND",
+      "target": "base",
+      "outcome": "ok",
+      "httpStatus": 207,
+      "startedAtUtc": "2026-12-25T12:11:01.135Z",
+      "finishedAtUtc": "2026-12-25T12:11:01.140Z",
+      "durationMs": 4,
+      "expectedBytes": null,
+      "bytesActual": 589,
+      "expectedSha256": null,
+      "actualSha256": null,
+      "shaMatch": null,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [
+        {
+          "attempt": 1,
+          "startedAtUtc": "2026-12-25T12:11:01.135Z",
+          "durationMs": 4,
+          "httpStatus": 207,
+          "responseBytes": 589,
+          "headers": {
+            "Content-Type": "text/xml; charset=utf-8",
+            "Content-Length": "589"
+          },
+          "errorType": null,
+          "errorMessage": null,
+          "retryable": false
+        }
+      ],
+      "errorType": null,
+      "errorMessage": null,
+      "details": {
+        "etag": null,
+        "remoteLength": null,
+        "displayName": "GameHub-T01-Test",
+        "headers": {
+          "Content-Type": "text/xml; charset=utf-8",
+          "Content-Length": "589"
+        },
+        "href": "/dav/",
+        "isCollection": true,
+        "url": "http://127.0.0.1:5244/dav",
+        "principalHref": null,
+        "exists": true,
+        "lastModified": "Fri, 25 Dec 2026 12:08:57 GMT"
+      }
+    },
+    {
+      "seq": 4,
+      "phase": "write",
+      "operation": "MKCOL",
+      "name": "write.mkcol",
+      "method": "MKCOL",
+      "target": "run:t01-20261225-121100-4047e1d9",
+      "outcome": "ok",
+      "httpStatus": 201,
+      "startedAtUtc": "2026-12-25T12:11:01.241Z",
+      "finishedAtUtc": "2026-12-25T12:11:01.626Z",
+      "durationMs": 384,
+      "expectedBytes": null,
+      "bytesActual": null,
+      "expectedSha256": null,
+      "actualSha256": null,
+      "shaMatch": null,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [],
+      "errorType": null,
+      "errorMessage": null,
+      "details": {
+        "url": "http://127.0.0.1:5244/dav/runs/t01-20261225-121100-4047e1d9",
+        "authWarmupErrorType": null,
+        "authWarmupErrorMessage": null,
+        "requestSent": true,
+        "headers": {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Length": "7"
+        },
+        "authWarmupStatus": 207
+      }
+    },
+    {
+      "seq": 5,
+      "phase": "local",
+      "operation": "GENERATE",
+      "name": "local.generate",
+      "method": "LOCAL",
+      "target": "D:\\GameHub\\scripts\\t01\\.t01\\work\\t01-20261225-121100-4047e1d9\\small-1048576.bin",
+      "outcome": "ok",
+      "httpStatus": null,
+      "startedAtUtc": "2026-12-25T12:11:01.640Z",
+      "finishedAtUtc": "2026-12-25T12:11:06.079Z",
+      "durationMs": 4435,
+      "expectedBytes": 1048576,
+      "bytesActual": 1048576,
+      "expectedSha256": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+      "actualSha256": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+      "shaMatch": true,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": null,
+      "noCache": null,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [],
+      "errorType": null,
+      "errorMessage": null,
+      "details": {
+        "hashDurationMs": 16,
+        "nonSparse": true,
+        "sparseFileAttribute": false,
+        "chunkBytes": 1048576,
+        "localBaselineKept": true,
+        "seed": "gamehub-t01-v1",
+        "writeDurationMs": 4402,
+        "sha256DuringWrite": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+        "sha256FromDisk": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40"
+      }
+    },
+    {
+      "seq": 6,
+      "phase": "write",
+      "operation": "PUT",
+      "name": "write.put",
+      "method": "PUT",
+      "target": "runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+      "outcome": "failed",
+      "httpStatus": 500,
+      "startedAtUtc": "2026-12-25T12:11:06.115Z",
+      "finishedAtUtc": "2026-12-25T12:11:08.192Z",
+      "durationMs": 2072,
+      "expectedBytes": 1048576,
+      "bytesActual": 1048576,
+      "expectedSha256": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+      "actualSha256": null,
+      "shaMatch": null,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [],
+      "errorType": "HttpStatus",
+      "errorMessage": "PUT returned HTTP 500",
+      "details": {
+        "authWarmupErrorType": null,
+        "watchdogTimedOut": false,
+        "timeToHeadersMs": 2070,
+        "authWarmupStatus": 207,
+        "headers": {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Length": "21"
+        },
+        "url": "http://127.0.0.1:5244/dav/runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+        "requestSent": true,
+        "authWarmupErrorMessage": null,
+        "bytesConsumedFromLocal": 1048576
+      }
+    },
+    {
+      "seq": 7,
+      "phase": "write",
+      "operation": "PROPFIND",
+      "name": "write.put-recheck",
+      "method": "PROPFIND",
+      "target": "runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+      "outcome": "failed",
+      "httpStatus": 404,
+      "startedAtUtc": "2026-12-25T12:11:08.202Z",
+      "finishedAtUtc": "2026-12-25T12:11:08.280Z",
+      "durationMs": 78,
+      "expectedBytes": null,
+      "bytesActual": 9,
+      "expectedSha256": null,
+      "actualSha256": null,
+      "shaMatch": null,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [
+        {
+          "attempt": 1,
+          "startedAtUtc": "2026-12-25T12:11:08.202Z",
+          "durationMs": 77,
+          "httpStatus": 404,
+          "responseBytes": 9,
+          "headers": {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Content-Length": "9"
+          },
+          "errorType": null,
+          "errorMessage": null,
+          "retryable": false
+        }
+      ],
+      "errorType": "HttpStatus",
+      "errorMessage": "PROPFIND returned HTTP 404",
+      "details": {
+        "etag": null,
+        "remoteLength": null,
+        "displayName": null,
+        "headers": {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Length": "9"
+        },
+        "href": null,
+        "isCollection": false,
+        "url": "http://127.0.0.1:5244/dav/runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+        "principalHref": null,
+        "exists": false,
+        "lastModified": null
+      }
+    }
+  ],
+  "objects": [
+    {
+      "name": "small-1048576.bin",
+      "objectKey": "runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+      "sizeBytes": 1048576,
+      "sha256": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+      "localBaselinePath": "D:\\GameHub\\scripts\\t01\\.t01\\work\\t01-20261225-121100-4047e1d9\\small-1048576.bin",
+      "sparseFileAttribute": false,
+      "localBaselineKept": true
+    }
+  ],
+  "errors": [
+    {
+      "atUtc": "2026-12-25T12:11:08.313Z",
+      "errorType": "System.IO.IOException",
+      "errorMessage": "PUT 失败且只读查询未能确认远端对象完整（PUT HTTP 500; query HTTP 404 exists=False length=）。未重发 PUT；可在新进程执行 -Mode Recheck。"
+    }
+  ],
+  "notes": [
+    "所有远端写入仅发生在 -TestPrefix 下本次新建的 runId 目录；工具不删除任何远端或本地测试对象。"
+  ],
+  "artifacts": {
+    "json": "D:\\GameHub\\scripts\\t01\\.t01\\evidence\\20261225T121108315Z-small-t01-20261225-121100-4047e1d9.json",
+    "markdown": "D:\\GameHub\\scripts\\t01\\.t01\\evidence\\20261225T121108315Z-small-t01-20261225-121100-4047e1d9.md"
+  }
+}

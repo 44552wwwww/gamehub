@@ -1,0 +1,254 @@
+{
+  "schemaVersion": "t01.evidence/1",
+  "toolVersion": "1.0.0",
+  "label": "real-openlist-quark-open-probe",
+  "mockServerDetected": false,
+  "invocation": {
+    "mode": "Probe",
+    "label": "real-openlist-quark-open-probe",
+    "startedAtUtc": "2026-12-25T12:10:54.233Z",
+    "finishedAtUtc": "2026-12-25T12:10:55.216Z",
+    "durationMs": 984,
+    "processId": 11960,
+    "processStartedAtUtc": "2026-12-25T12:10:51.500Z",
+    "bootTimeApproxUtc": "2026-12-25T10:36:58.273Z",
+    "powershellVersion": "7.7.1",
+    "os": "Microsoft Windows NT 10.0.26300.0",
+    "allowWrite": false,
+    "writeRequested": false,
+    "writePerformed": false,
+    "retriesEnabled": true,
+    "connectTimeoutSeconds": 10,
+    "idleTimeoutSeconds": 60
+  },
+  "parameters": {
+    "mode": "Probe",
+    "baseUrl": "http://127.0.0.1:5244/dav",
+    "testPrefix": "runs",
+    "dataRoot": "D:\\GameHub\\scripts\\t01\\.t01",
+    "stateFile": null,
+    "evidenceDir": "D:\\GameHub\\scripts\\t01\\.t01\\evidence",
+    "workDir": "D:\\GameHub\\scripts\\t01\\.t01\\work",
+    "benchmarkDir": "D:\\GameHub\\scripts\\t01\\.t01\\benchmarks",
+    "allowWrite": false,
+    "smallSizeBytes": 1048576,
+    "fullSizeBytes": 2147483648,
+    "rangeProbeLengthBytes": 0,
+    "seed": "gamehub-t01-v1",
+    "connectTimeoutSeconds": 10,
+    "idleTimeoutSeconds": 60,
+    "retriesEnabled": true,
+    "passwordSource": "ProtectedEnv",
+    "objectName": null
+  },
+  "auth": {
+    "anonymous": false,
+    "source": "ProtectedEnv",
+    "usernameFingerprint": "6ff98b69e88ab91b",
+    "usernameRecorded": false,
+    "passwordRecorded": false
+  },
+  "run": {},
+  "summary": {
+    "identity": {
+      "status": "unknown",
+      "detail": "PROPFIND 返回 HTTP 207，但未提供 current-user-principal；HTTP 认证通过不等于服务器账号身份可识别。"
+    },
+    "readWrite": {
+      "status": "unknown",
+      "detail": "Probe 为只读模式，未执行 MKCOL/PUT；前缀读取结果：HTTP 207，存在=True，集合=True。"
+    },
+    "readbackTrusted": {
+      "status": "unknown",
+      "detail": "Probe 未执行完整回读，不测量回读可信。"
+    },
+    "restartReconnect": {
+      "status": "unknown",
+      "detail": "Probe 不使用状态文件，不测量重启重连。"
+    },
+    "uploadResume": {
+      "status": "unknown",
+      "detail": "未执行可续传上传实测。"
+    },
+    "downloadResume": {
+      "status": "unknown",
+      "detail": "Probe 未执行 Range 续传实测。"
+    }
+  },
+  "steps": [
+    {
+      "seq": 1,
+      "phase": "probe",
+      "operation": "OPTIONS",
+      "name": "probe.options",
+      "method": "OPTIONS",
+      "target": "base",
+      "outcome": "ok",
+      "httpStatus": 200,
+      "startedAtUtc": "2026-12-25T12:10:54.950Z",
+      "finishedAtUtc": "2026-12-25T12:10:55.085Z",
+      "durationMs": 116,
+      "expectedBytes": null,
+      "bytesActual": null,
+      "expectedSha256": null,
+      "actualSha256": null,
+      "shaMatch": null,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [
+        {
+          "attempt": 1,
+          "startedAtUtc": "2026-12-25T12:10:54.950Z",
+          "durationMs": 111,
+          "httpStatus": 200,
+          "headers": {
+            "Content-Length": "0",
+            "Allow": "OPTIONS, LOCK, DELETE, PROPPATCH, COPY, MOVE, UNLOCK, PROPFIND",
+            "DAV": "1, 2"
+          },
+          "errorType": null,
+          "errorMessage": null,
+          "retryable": false
+        }
+      ],
+      "errorType": null,
+      "errorMessage": null,
+      "details": {
+        "headers": {
+          "Content-Length": "0",
+          "Allow": "OPTIONS, LOCK, DELETE, PROPPATCH, COPY, MOVE, UNLOCK, PROPFIND",
+          "DAV": "1, 2"
+        },
+        "url": "http://127.0.0.1:5244/dav"
+      }
+    },
+    {
+      "seq": 2,
+      "phase": "probe",
+      "operation": "PROPFIND",
+      "name": "probe.propfind",
+      "method": "PROPFIND",
+      "target": "base",
+      "outcome": "ok",
+      "httpStatus": 207,
+      "startedAtUtc": "2026-12-25T12:10:55.092Z",
+      "finishedAtUtc": "2026-12-25T12:10:55.201Z",
+      "durationMs": 108,
+      "expectedBytes": null,
+      "bytesActual": 589,
+      "expectedSha256": null,
+      "actualSha256": null,
+      "shaMatch": null,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [
+        {
+          "attempt": 1,
+          "startedAtUtc": "2026-12-25T12:10:55.092Z",
+          "durationMs": 108,
+          "httpStatus": 207,
+          "responseBytes": 589,
+          "headers": {
+            "Content-Length": "589",
+            "Content-Type": "text/xml; charset=utf-8"
+          },
+          "errorType": null,
+          "errorMessage": null,
+          "retryable": false
+        }
+      ],
+      "errorType": null,
+      "errorMessage": null,
+      "details": {
+        "href": "/dav/",
+        "displayName": "GameHub-T01-Test",
+        "remoteLength": null,
+        "exists": true,
+        "url": "http://127.0.0.1:5244/dav",
+        "etag": null,
+        "headers": {
+          "Content-Length": "589",
+          "Content-Type": "text/xml; charset=utf-8"
+        },
+        "lastModified": "Fri, 25 Dec 2026 12:08:57 GMT",
+        "principalHref": null,
+        "isCollection": true
+      }
+    },
+    {
+      "seq": 3,
+      "phase": "probe",
+      "operation": "PROPFIND",
+      "name": "probe.prefix",
+      "method": "PROPFIND",
+      "target": "prefix:runs",
+      "outcome": "ok",
+      "httpStatus": 207,
+      "startedAtUtc": "2026-12-25T12:10:55.210Z",
+      "finishedAtUtc": "2026-12-25T12:10:55.214Z",
+      "durationMs": 4,
+      "expectedBytes": null,
+      "bytesActual": 582,
+      "expectedSha256": null,
+      "actualSha256": null,
+      "shaMatch": null,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [
+        {
+          "attempt": 1,
+          "startedAtUtc": "2026-12-25T12:10:55.210Z",
+          "durationMs": 3,
+          "httpStatus": 207,
+          "responseBytes": 582,
+          "headers": {
+            "Content-Length": "582",
+            "Content-Type": "text/xml; charset=utf-8"
+          },
+          "errorType": null,
+          "errorMessage": null,
+          "retryable": false
+        }
+      ],
+      "errorType": null,
+      "errorMessage": null,
+      "details": {
+        "href": "/dav/runs/",
+        "displayName": "runs",
+        "remoteLength": null,
+        "exists": true,
+        "url": "http://127.0.0.1:5244/dav/runs",
+        "etag": null,
+        "headers": {
+          "Content-Length": "582",
+          "Content-Type": "text/xml; charset=utf-8"
+        },
+        "lastModified": "Fri, 25 Dec 2026 12:10:51 GMT",
+        "principalHref": null,
+        "isCollection": true
+      }
+    }
+  ],
+  "objects": [],
+  "errors": [],
+  "notes": [
+    "Probe 前缀探测：exists=True collection=True http=207",
+    "所有远端写入仅发生在 -TestPrefix 下本次新建的 runId 目录；工具不删除任何远端或本地测试对象。"
+  ],
+  "artifacts": {
+    "json": "D:\\GameHub\\scripts\\t01\\.t01\\evidence\\20261225T121055218Z-probe-norun.json",
+    "markdown": "D:\\GameHub\\scripts\\t01\\.t01\\evidence\\20261225T121055218Z-probe-norun.md"
+  }
+}

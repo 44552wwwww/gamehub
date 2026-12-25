@@ -1,0 +1,225 @@
+{
+  "schemaVersion": "t01.evidence/1",
+  "toolVersion": "1.0.0",
+  "label": "",
+  "mockServerDetected": false,
+  "invocation": {
+    "mode": "Recheck",
+    "label": "",
+    "startedAtUtc": "2026-12-25T12:12:00.024Z",
+    "finishedAtUtc": "2026-12-25T12:12:00.964Z",
+    "durationMs": 940,
+    "processId": 2228,
+    "processStartedAtUtc": "2026-12-25T12:11:59.380Z",
+    "bootTimeApproxUtc": "2026-12-25T10:36:58.273Z",
+    "powershellVersion": "7.7.1",
+    "os": "Microsoft Windows NT 10.0.26300.0",
+    "allowWrite": false,
+    "writeRequested": false,
+    "writePerformed": false,
+    "retriesEnabled": true,
+    "connectTimeoutSeconds": 10,
+    "idleTimeoutSeconds": 60
+  },
+  "parameters": {
+    "mode": "Recheck",
+    "baseUrl": "http://127.0.0.1:5244/dav",
+    "testPrefix": "runs",
+    "dataRoot": "D:\\GameHub\\scripts\\t01\\.t01",
+    "stateFile": "D:\\GameHub\\scripts\\t01\\.t01\\state\\real-openlist-quark-open.json",
+    "evidenceDir": "D:\\GameHub\\scripts\\t01\\.t01\\evidence",
+    "workDir": "D:\\GameHub\\scripts\\t01\\.t01\\work",
+    "benchmarkDir": "D:\\GameHub\\scripts\\t01\\.t01\\benchmarks",
+    "allowWrite": false,
+    "smallSizeBytes": 1048576,
+    "fullSizeBytes": 2147483648,
+    "rangeProbeLengthBytes": 0,
+    "seed": "gamehub-t01-v1",
+    "connectTimeoutSeconds": 10,
+    "idleTimeoutSeconds": 60,
+    "retriesEnabled": true,
+    "passwordSource": "ProtectedEnv",
+    "objectName": null
+  },
+  "auth": {
+    "anonymous": false,
+    "source": "ProtectedEnv",
+    "usernameFingerprint": "6ff98b69e88ab91b",
+    "usernameRecorded": false,
+    "passwordRecorded": false
+  },
+  "run": {
+    "runId": "t01-20261225-121100-4047e1d9",
+    "stateFile": "D:\\GameHub\\scripts\\t01\\.t01\\state\\real-openlist-quark-open.json",
+    "testPrefix": "runs",
+    "objectCount": 1
+  },
+  "summary": {
+    "identity": {
+      "status": "unknown",
+      "detail": "PROPFIND 返回 HTTP 207，但未提供 current-user-principal；HTTP 认证通过不等于服务器账号身份可识别。"
+    },
+    "readWrite": {
+      "status": "verified",
+      "detail": "1 个对象均写入成功，并由回读/复核确认。"
+    },
+    "readbackTrusted": {
+      "status": "verified",
+      "detail": "全部 1 个对象均经全新 HttpClient、禁缓存完整 GET，长度与 SHA-256 一致。"
+    },
+    "restartReconnect": {
+      "status": "verified",
+      "detail": "独立新进程 Recheck 全部通过；同一启动会话内。"
+    },
+    "uploadResume": {
+      "status": "unknown",
+      "detail": "未执行可续传上传实测；本工具不自动重发被中断的 PUT。"
+    },
+    "downloadResume": {
+      "status": "unknown",
+      "detail": "尚未执行 Range 续传实测。"
+    }
+  },
+  "steps": [
+    {
+      "seq": 1,
+      "phase": "recheck",
+      "operation": "PROPFIND",
+      "name": "recheck.propfind",
+      "method": "PROPFIND",
+      "target": "runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+      "outcome": "ok",
+      "httpStatus": 207,
+      "startedAtUtc": "2026-12-25T12:12:00.317Z",
+      "finishedAtUtc": "2026-12-25T12:12:00.458Z",
+      "durationMs": 128,
+      "expectedBytes": null,
+      "bytesActual": 635,
+      "expectedSha256": null,
+      "actualSha256": null,
+      "shaMatch": null,
+      "etag": null,
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": null,
+      "retryCount": 0,
+      "attempts": [
+        {
+          "attempt": 1,
+          "startedAtUtc": "2026-12-25T12:12:00.317Z",
+          "durationMs": 127,
+          "httpStatus": 207,
+          "responseBytes": 635,
+          "headers": {
+            "Content-Type": "text/xml; charset=utf-8",
+            "Content-Length": "635"
+          },
+          "errorType": null,
+          "errorMessage": null,
+          "retryable": false
+        }
+      ],
+      "errorType": null,
+      "errorMessage": null,
+      "details": {
+        "exists": true,
+        "headers": {
+          "Content-Type": "text/xml; charset=utf-8",
+          "Content-Length": "635"
+        },
+        "isCollection": false,
+        "principalHref": null,
+        "etag": "\"6b2e5d56-100000\"",
+        "href": "/dav/runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+        "remoteLength": 1048576,
+        "lastModified": "Fri, 25 Dec 2026 12:11:02 GMT",
+        "displayName": "small-1048576.bin",
+        "url": "http://127.0.0.1:5244/dav/runs/t01-20261225-121100-4047e1d9/small-1048576.bin"
+      }
+    },
+    {
+      "seq": 2,
+      "phase": "recheck",
+      "operation": "GET",
+      "name": "recheck.get",
+      "method": "GET",
+      "target": "runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+      "outcome": "ok",
+      "httpStatus": 200,
+      "startedAtUtc": "2026-12-25T12:12:00.473Z",
+      "finishedAtUtc": "2026-12-25T12:12:00.874Z",
+      "durationMs": 401,
+      "expectedBytes": 1048576,
+      "bytesActual": 1048576,
+      "expectedSha256": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+      "actualSha256": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+      "shaMatch": true,
+      "etag": "\"6b2e5d56-100000\"",
+      "contentRange": null,
+      "freshSession": true,
+      "noCache": true,
+      "cacheBustNonce": "f08434da85df7835",
+      "retryCount": 0,
+      "attempts": [
+        {
+          "attempt": 1,
+          "cacheBustNonce": "f08434da85df7835",
+          "startedAtUtc": "2026-12-25T12:12:00.473Z",
+          "durationMs": 400,
+          "httpStatus": 200,
+          "ttfbMs": 322,
+          "bytesRead": 1048576,
+          "sha256": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+          "shaMatch": true,
+          "contentLengthHeader": 1048576,
+          "headers": {
+            "ETag": "\"6b2e5d56-100000\"",
+            "Content-Type": "application/octet-stream",
+            "Accept-Ranges": "bytes",
+            "Last-Modified": "Fri, 25 Dec 2026 12:11:02 GMT",
+            "Content-Length": "1048576"
+          },
+          "etag": "\"6b2e5d56-100000\"",
+          "errorType": null,
+          "errorMessage": null,
+          "retryable": false
+        }
+      ],
+      "errorType": null,
+      "errorMessage": null,
+      "details": {
+        "url": "http://127.0.0.1:5244/dav/runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+        "contentLengthHeader": 1048576,
+        "headers": {
+          "ETag": "\"6b2e5d56-100000\"",
+          "Content-Type": "application/octet-stream",
+          "Accept-Ranges": "bytes",
+          "Last-Modified": "Fri, 25 Dec 2026 12:11:02 GMT",
+          "Content-Length": "1048576"
+        },
+        "ttfbMs": 322,
+        "target": "runs/t01-20261225-121100-4047e1d9/small-1048576.bin"
+      }
+    }
+  ],
+  "objects": [
+    {
+      "name": "small-1048576.bin",
+      "objectKey": "runs/t01-20261225-121100-4047e1d9/small-1048576.bin",
+      "sizeBytes": 1048576,
+      "sha256": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40",
+      "localBaselinePath": "D:\\GameHub\\scripts\\t01\\.t01\\work\\t01-20261225-121100-4047e1d9\\small-1048576.bin",
+      "sparseFileAttribute": false,
+      "localBaselineKept": true
+    }
+  ],
+  "errors": [],
+  "notes": [
+    "所有远端写入仅发生在 -TestPrefix 下本次新建的 runId 目录；工具不删除任何远端或本地测试对象。"
+  ],
+  "artifacts": {
+    "json": "D:\\GameHub\\scripts\\t01\\.t01\\evidence\\20261225T121200966Z-recheck-t01-20261225-121100-4047e1d9.json",
+    "markdown": "D:\\GameHub\\scripts\\t01\\.t01\\evidence\\20261225T121200966Z-recheck-t01-20261225-121100-4047e1d9.md"
+  }
+}
