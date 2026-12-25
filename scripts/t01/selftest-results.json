@@ -1,0 +1,364 @@
+{
+  "schemaVersion": "t01.selftest-results/1",
+  "executedAtUtc": "2026-12-25T11:48:07.490Z",
+  "environment": {
+    "powershellVersion": "7.7.1",
+    "edition": "Core",
+    "dotnet": ".NET 11.0.1",
+    "os": "Microsoft Windows NT 10.0.26300.0",
+    "pwshPath": "D:\\GameHub-env\\t01\\.tools\\pwsh-7.7.1\\pwsh.exe",
+    "hostProcessId": 37700,
+    "realNetworkExecuted": false,
+    "full2GiBExecuted": false
+  },
+  "pass": 68,
+  "fail": 0,
+  "total": 68,
+  "tests": [
+    {
+      "name": "所有工具脚本 PowerShell 7 语法解析通过",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "静态检查：无总时长超时/禁代理/禁重定向/禁缓存/禁用 cookie",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Full 常量严格为 2147483648 字节",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "BaseUrl 接受 localhost / 127.x / ::1 的 http(s)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "BaseUrl 拒绝非回环/userinfo/query/fragment/点段/编码斜杠等",
+      "passed": true,
+      "detail": "误接受="
+    },
+    {
+      "name": "BaseUrl 拒绝均以 ArgumentException 抛错",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "TestPrefix 接受相对安全段（含中文）",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "TestPrefix 拒绝绝对/穿越/空段/反斜杠/特殊字符/超长/超段数",
+      "passed": true,
+      "detail": "误接受="
+    },
+    {
+      "name": "Join-T01Uri 拼接位于 BaseUrl 路径之下",
+      "passed": true,
+      "detail": "http://127.0.0.1:5244/dav/GameHub/t01/t01-20261225-111111-abcdef12/small-1048576.bin"
+    },
+    {
+      "name": "Join-T01Uri 对 Unicode 段做百分号编码",
+      "passed": true,
+      "detail": "http://127.0.0.1:5244/dav/%E6%B5%8B%E8%AF%95/%E4%B8%93%E7%94%A8-01/r1/x.bin"
+    },
+    {
+      "name": "Join-T01Uri 拒绝越界/分隔符/编码字符段",
+      "passed": true,
+      "detail": "误接受="
+    },
+    {
+      "name": "产物相对路径解析到默认数据目录内",
+      "passed": true,
+      "detail": "scripts/t01/.t01/evidence/x.txt"
+    },
+    {
+      "name": "默认状态路径在默认数据目录内",
+      "passed": true,
+      "detail": "scripts/t01/.t01/state/t01-state.json"
+    },
+    {
+      "name": "产物路径拒绝数据目录之外的位置（含工具目录内 tracked 文件）",
+      "passed": true,
+      "detail": "rejected=3/3"
+    },
+    {
+      "name": "证据脱敏：Authorization/Cookie/Password/Token 值与 URL userinfo 不残留",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "证据脱敏不修改原对象且保留 SHA-256",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Protect-T01Url 去掉 userinfo/query/fragment",
+      "passed": true,
+      "detail": "http://127.0.0.1:5244/dav"
+    },
+    {
+      "name": "1 MiB 确定性文件长度正确",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "1 MiB 确定性文件 SHA-256 等于固定期望值",
+      "passed": true,
+      "detail": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40"
+    },
+    {
+      "name": "生成时流式 SHA-256 与回读磁盘 SHA-256 一致",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "1 MiB 文件非稀疏（未设置 SparseFile 属性）",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "同种子重复生成哈希一致",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "不同种子生成不同内容",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Get-T01DeterministicBytes 1 MiB 摘要与文件一致",
+      "passed": true,
+      "detail": "8793903f3b6751b97586290e015f24c8459480ae8dbe34f0a5b6062289645e40"
+    },
+    {
+      "name": "生成器偏移可寻址（不同偏移字节不同）",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "生成器拒绝非 16 对齐的偏移",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "状态 JSON 往返后时间戳仍是字符串（DateKind String）",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "pwsh -File ... -? 与 -Help 都显示手写帮助且退出 0",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Probe 退出 0 且证据写入并标记 mock",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Probe：身份可识别（mock 返回 current-user-principal），其余能力保持未知",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Probe 没有任何写步骤/写标记",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Probe 不创建状态文件",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Small 未带 -AllowWrite 被拒绝（退出 2）且未发写请求",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Small -AllowWrite 退出 0",
+      "passed": true,
+      "detail": "exit=0"
+    },
+    {
+      "name": "Small 摘要：身份/读写/回读/下载续传=verified，重启/上传续传=unknown",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Small 证据：MKCOL 201、PUT 201/204、PROPFIND 207、完整 GET 200",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "PUT 实际从本地流读取 1048576 字节且只发一次",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "回读使用全新 HttpClient（freshSession）、禁缓存、cache-bust nonce",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "完整 GET 实际字节 1048576、SHA-256 与本地基准一致且无重试",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "本地生成步骤 1 MiB、非稀疏、哈希一致",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "状态：runId 唯一格式与对象键在专用前缀下",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "状态：对象长度 1048576、SHA-256 固定期望、upload=uploaded、readback=verified",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "本地 1 MiB 基准副本保留且长度/摘要匹配",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "mock 存储确有新 runId 目录下的 1 MiB 对象且摘要一致",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "mock 日志：发生一次 MKCOL 与一次 PUT（无重发）",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Recheck 只凭状态文件也退出 0",
+      "passed": true,
+      "detail": "exit=0"
+    },
+    {
+      "name": "Recheck 后重启重连=verified、回读可信=verified、详情为同一启动会话",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Recheck 记录独立新进程、实际完整 GET 读取 1048576 字节且 SHA 一致、bootChanged=false",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "Recheck 证据：新会话完整 GET 200、SHA 一致、状态文件对象数仍为 1",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "SmallResume 退出 0 且下载续传=verified",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "下载续传：强 ETag、206、Content-Range、后缀 SHA-256、版本前后一致",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "续传 GET 使用 If-Match、全新会话与禁缓存",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "同一 StateFile 的第二个 Small 对象复用 runId，跳过 MKCOL，不再新建目录",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "第二个 Small 对象：未出现新的 MKCOL，有 8 KiB 对象回读 SHA 一致",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "第二个 Small 证据无新的 write.mkcol 步骤，且有 write.rundir-check 207",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "ProtectedEnv（DPAPI）认证成功且 Probe 仍只读",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "错误凭据 Probe 退出 1、身份 failed、鉴权失败不重试",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "同一 StateFile 重复 Small 被拒（防覆盖对象，退出 2，无新写请求）",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "远端内容损坏时 Recheck 退出 1，回读可信/重启重连均失败",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "损坏检测：GET 200 但实际 SHA-256 不等于期望、shaMatch=false、状态记录复核失败",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "服务器忽略 Range 返回 200：核心读写/回读通过，但下载续传=unsupported（不声称支持）",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "远端无强 ETag：核心读写/回读通过，但下载续传=unknown 且不发送 Range GET",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "入口拒绝非回环 BaseUrl：退出 2、无步骤、证据已落盘",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "合成密码 / Basic 令牌 / 用户名 / DPAPI 密文未出现在任何证据、状态、日志、stdout 文本中",
+      "passed": true,
+      "detail": "扫描 75 个文本文件；命中=0 "
+    },
+    {
+      "name": "所有证据/状态 JSON 不含敏感字段名（authorization/password/cookie/token 等）",
+      "passed": true,
+      "detail": "扫描 17 个 JSON；命中=0 "
+    },
+    {
+      "name": "mock 日志没有 Authorization 头值或 Cookie",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "自测未生成/上传 2 GiB 对象（仅 1 MiB 生成文件）",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "最终自测报告/结果文本不含合成凭据",
+      "passed": true,
+      "detail": "仅在写入前检查内存中的报告文本"
+    }
+  ],
+  "artifacts": {
+    "root": "scripts/t01/.selftest/artifacts",
+    "evidenceDir": "scripts/t01/.selftest/artifacts/evidence",
+    "logsDir": "scripts/t01/.selftest/artifacts/logs"
+  }
+}

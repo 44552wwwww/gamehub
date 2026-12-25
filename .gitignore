@@ -8,3 +8,5 @@ src-tauri/gen/
 src-tauri/.cargo/
 .dev-data/
 .screenshots/
+scripts/t01/.t01/
+scripts/t01/.selftest/
