@@ -25,6 +25,9 @@ rfd = "0.15"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
 base64 = "0.22"
 dunce = "1"
+hex = "0.4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+zip = { version = "=2.6.1", default-features = false, features = ["deflate-flate2", "flate2"] }
 
 [dev-dependencies]
 tempfile = "3"
