@@ -283,7 +283,10 @@ pub fn read_protected_password_file(path: &Path) -> Result<SecretString, Credent
 
 /// 原子写入 `ConvertFrom-SecureString` 十六进制密文。`hex_text` 必须是 DPAPI blob
 /// 的十六进制文本；写入前会校验格式。文件仅在当前用户目录内使用。
-pub fn write_protected_password_hex_file(path: &Path, hex_text: &str) -> Result<(), CredentialError> {
+pub fn write_protected_password_hex_file(
+    path: &Path,
+    hex_text: &str,
+) -> Result<(), CredentialError> {
     let trimmed = hex_text.trim();
     if trimmed.is_empty() || trimmed.len() % 2 != 0 || hex::decode(trimmed).is_err() {
         return Err(invalid_hex());
@@ -327,14 +330,18 @@ pub fn write_protected_password_file(path: &Path, password: &str) -> Result<(), 
     write_protected_password_hex_file(path, &hex_text)
 }
 
-fn basic_authorization(username: &str, secret: &SecretString) -> Result<SecretHeader, CredentialError> {
+fn basic_authorization(
+    username: &str,
+    secret: &SecretString,
+) -> Result<SecretHeader, CredentialError> {
     let mut raw = Vec::with_capacity(username.len() + 1 + secret.expose().len());
     raw.extend_from_slice(username.as_bytes());
     raw.push(b':');
     raw.extend_from_slice(secret.expose().as_bytes());
     let encoded = base64::engine::general_purpose::STANDARD.encode(&raw);
     raw.fill(0);
-    SecretHeader::new(format!("Basic {encoded}")).map_err(|_| CredentialError::new("INVALID_AUTHORIZATION_HEADER"))
+    SecretHeader::new(format!("Basic {encoded}"))
+        .map_err(|_| CredentialError::new("INVALID_AUTHORIZATION_HEADER"))
 }
 
 /// 从当前用户 DPAPI 密文文件按需解密的 `CredentialSource`。
@@ -432,9 +439,7 @@ mod tests {
         let huge = dir.path().join("huge.dpapi");
         fs::write(&huge, vec![b'0'; (MAX_DPAPI_FILE_BYTES + 2) as usize]).unwrap();
         assert_eq!(
-            read_protected_password_hex_file(&huge)
-                .unwrap_err()
-                .code(),
+            read_protected_password_hex_file(&huge).unwrap_err().code(),
             "CREDENTIAL_FILE_TOO_LARGE"
         );
     }
@@ -476,7 +481,14 @@ mod tests {
 
         // 篡改密文必须失败且错误中无任何密码/密文。
         let mut tampered = hex_text.clone();
-        tampered.replace_range(40..42, if &tampered[40..42] == "00" { "01" } else { "00" });
+        tampered.replace_range(
+            40..42,
+            if &tampered[40..42] == "00" {
+                "01"
+            } else {
+                "00"
+            },
+        );
         let error = unprotect_password_hex(&tampered).unwrap_err();
         let error_text = format!("{error:?} {error}");
         assert!(!error_text.contains(&password));
@@ -517,10 +529,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn empty_and_overlong_passwords_are_rejected_without_writing() {
-        assert_eq!(
-            protect_password("").unwrap_err().code(),
-            "INVALID_PASSWORD"
-        );
+        assert_eq!(protect_password("").unwrap_err().code(), "INVALID_PASSWORD");
         let too_long = "x".repeat(MAX_PASSWORD_CHARS + 1);
         assert_eq!(
             protect_password(&too_long).unwrap_err().code(),

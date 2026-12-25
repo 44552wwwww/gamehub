@@ -116,7 +116,9 @@ impl StorageBindingsFile {
 
     pub fn active(&self) -> Option<&StorageBindingRecord> {
         let id = self.active_binding_id.as_deref()?;
-        self.bindings.iter().find(|binding| binding.binding_id == id)
+        self.bindings
+            .iter()
+            .find(|binding| binding.binding_id == id)
     }
 
     pub fn find(&self, binding_id: &str) -> Option<&StorageBindingRecord> {
@@ -179,7 +181,8 @@ pub fn validate_binding_record(record: &StorageBindingRecord) -> bool {
     {
         return false;
     }
-    if record.label.chars().count() > MAX_LABEL_CHARS || record.label.chars().any(char::is_control) {
+    if record.label.chars().count() > MAX_LABEL_CHARS || record.label.chars().any(char::is_control)
+    {
         return false;
     }
     QuarkWebDavConfig::with_base_url(&record.base_url, &record.test_prefix, &record.username)
@@ -281,7 +284,10 @@ pub fn save_bindings(data_dir: &Path, file: &StorageBindingsFile) -> AppResult<(
     }
 
     let serialized = serde_json::to_vec_pretty(file).map_err(|_| bindings_io())?;
-    let temp_path = storage.join(format!(".bindings.json.tmp-{}", uuid::Uuid::new_v4().simple()));
+    let temp_path = storage.join(format!(
+        ".bindings.json.tmp-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
     let write_result = (|| -> std::io::Result<()> {
         let mut handle = OpenOptions::new()
             .write(true)
@@ -348,8 +354,9 @@ fn corrupt_storage_status() -> StorageStatus {
     StorageStatus {
         state: StorageState::Disconnected,
         provider: None,
-        message: "网盘绑定配置损坏或无法读取，未自动删除或覆盖；请修复配置或重新连接网盘（启动时未联网）"
-            .to_owned(),
+        message:
+            "网盘绑定配置损坏或无法读取，未自动删除或覆盖；请修复配置或重新连接网盘（启动时未联网）"
+                .to_owned(),
         connected_at: None,
     }
 }
@@ -386,8 +393,9 @@ pub fn storage_status_from_disk(data_dir: &Path) -> StorageStatus {
         Some(verified_at) => StorageStatus {
             state: StorageState::Connected,
             provider: Some(STORAGE_PROVIDER_DISPLAY.to_owned()),
-            message: "已配置并验证，启动时未联网；实时状态以 checkStorage 只读检查为准（身份未识别）"
-                .to_owned(),
+            message:
+                "已配置并验证，启动时未联网；实时状态以 checkStorage 只读检查为准（身份未识别）"
+                    .to_owned(),
             connected_at: Some(verified_at.clone()),
         },
         None => StorageStatus {
@@ -656,8 +664,8 @@ pub fn cached_cloud_state(data_dir: &Path, game_id: &str) -> CloudState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::StorageState;
     use crate::cloud::types::CloudSnapshotSource;
+    use crate::models::StorageState;
 
     fn record(id: &str) -> StorageBindingRecord {
         StorageBindingRecord {
@@ -683,7 +691,12 @@ mod tests {
         }
     }
 
-    fn snapshot(binding: &str, game: &str, snapshot_id: &str, created_at: &str) -> CloudSnapshotInfo {
+    fn snapshot(
+        binding: &str,
+        game: &str,
+        snapshot_id: &str,
+        created_at: &str,
+    ) -> CloudSnapshotInfo {
         CloudSnapshotInfo {
             snapshot_id: snapshot_id.to_owned(),
             game_id: game.to_owned(),
@@ -718,12 +731,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let first = file_with(record("binding-first"));
         save_bindings(dir.path(), &first).unwrap();
-        let value: Value = serde_json::from_slice(&fs::read(bindings_path(dir.path())).unwrap()).unwrap();
+        let value: Value =
+            serde_json::from_slice(&fs::read(bindings_path(dir.path())).unwrap()).unwrap();
         assert_eq!(value["schemaVersion"], "1.0");
         assert_eq!(value["activeBindingId"], "binding-first");
         assert_eq!(value["bindings"][0]["provider"], "webdav-loopback");
         assert_eq!(value["bindings"][0]["baseUrl"], "http://127.0.0.1:5244/dav");
-        assert_eq!(value["bindings"][0]["credentialFile"], "binding-first.dpapi");
+        assert_eq!(
+            value["bindings"][0]["credentialFile"],
+            "binding-first.dpapi"
+        );
         assert!(value["bindings"][0].get("password").is_none());
 
         let mut second_record = record("binding-first");
@@ -791,7 +808,10 @@ mod tests {
                 .code,
             "CLOUD_BINDINGS_NEWER_VERSION"
         );
-        assert_eq!(fs::read(bindings_path(dir.path())).unwrap(), original.to_vec());
+        assert_eq!(
+            fs::read(bindings_path(dir.path())).unwrap(),
+            original.to_vec()
+        );
         let status = storage_status_from_disk(dir.path());
         assert_eq!(status.state, StorageState::Disconnected);
         assert!(status.message.contains("更新版本"));
@@ -829,7 +849,11 @@ mod tests {
                 bindings: vec![bad],
             };
             fs::create_dir_all(storage_dir(dir.path())).unwrap();
-            fs::write(bindings_path(dir.path()), serde_json::to_vec(&file).unwrap()).unwrap();
+            fs::write(
+                bindings_path(dir.path()),
+                serde_json::to_vec(&file).unwrap(),
+            )
+            .unwrap();
             assert_eq!(
                 load_bindings(dir.path()).unwrap_err().code,
                 "CLOUD_BINDINGS_CORRUPT"
@@ -896,7 +920,12 @@ mod tests {
             "binding-a",
             "game-a",
             Some("测试游戏"),
-            vec![snapshot("binding-a", "game-a", "snap-1", "2026-12-25T20:00:00+08:00")],
+            vec![snapshot(
+                "binding-a",
+                "game-a",
+                "snap-1",
+                "2026-12-25T20:00:00+08:00",
+            )],
         )
         .unwrap();
         assert_eq!(
@@ -909,8 +938,14 @@ mod tests {
         );
         assert_eq!(cached_cloud_snapshots(dir.path(), "game-a", None).len(), 1);
 
-        record_cloud_snapshots(dir.path(), "binding-a", "game-empty", Some("空"), Vec::new())
-            .unwrap();
+        record_cloud_snapshots(
+            dir.path(),
+            "binding-a",
+            "game-empty",
+            Some("空"),
+            Vec::new(),
+        )
+        .unwrap();
         assert_eq!(
             cached_cloud_state(dir.path(), "game-empty"),
             CloudState::NoBackup
@@ -922,7 +957,12 @@ mod tests {
             "binding-other",
             "game-a",
             Some("测试游戏"),
-            vec![snapshot("binding-other", "game-a", "snap-9", "2026-12-25T20:00:00+08:00")],
+            vec![snapshot(
+                "binding-other",
+                "game-a",
+                "snap-9",
+                "2026-12-25T20:00:00+08:00",
+            )],
         )
         .unwrap();
         assert_eq!(
@@ -958,7 +998,12 @@ mod tests {
             "binding-a",
             "game-a",
             None,
-            vec![snapshot("binding-a", "game-a", "snap-1", "2026-12-25T20:00:00+08:00")],
+            vec![snapshot(
+                "binding-a",
+                "game-a",
+                "snap-1",
+                "2026-12-25T20:00:00+08:00",
+            )],
         )
         .unwrap();
         let text = fs::read_to_string(cloud_index_path(dir.path())).unwrap();

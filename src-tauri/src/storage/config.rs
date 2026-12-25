@@ -763,12 +763,9 @@ mod tests {
             );
         }
 
-        let mounted = QuarkWebDavConfig::with_base_url(
-            "http://127.0.0.1:5244/dav/",
-            "runs",
-            "gamehub-t01",
-        )
-        .unwrap();
+        let mounted =
+            QuarkWebDavConfig::with_base_url("http://127.0.0.1:5244/dav/", "runs", "gamehub-t01")
+                .unwrap();
         assert_eq!(mounted.base_url(), "http://127.0.0.1:5244/dav");
         assert_eq!(mounted.endpoint().as_origin(), "http://127.0.0.1:5244");
         assert_eq!(mounted.mount_path().unwrap().as_str(), "dav");
@@ -780,7 +777,9 @@ mod tests {
         // 挂载路径不改变账号隔离模型。
         assert_eq!(old.account_root(), mounted.account_root());
         // 旧构造器仍然拒绝任何路径。
-        assert!(QuarkWebDavConfig::new("http://127.0.0.1:5244/dav", "runs", "gamehub-t01").is_err());
+        assert!(
+            QuarkWebDavConfig::new("http://127.0.0.1:5244/dav", "runs", "gamehub-t01").is_err()
+        );
         assert!(mounted
             .display()
             .contains("http://127.0.0.1:5244/dav | testPrefix=runs"));

@@ -4,6 +4,7 @@ use crate::actions::{
 };
 use crate::cloud::{
     CheckStorageInput, ConnectStorageInput, DisconnectStorageInput, DisconnectStorageResult,
+    ListCloudGamesInput, ListCloudGamesResult, ListCloudSnapshotsInput, ListCloudSnapshotsResult,
     StorageBindingView,
 };
 use crate::error::{ApiError, ApiResponse, AppResult};
@@ -264,6 +265,22 @@ pub fn disconnect_storage(
     input: DisconnectStorageInput,
 ) -> ApiResponse<DisconnectStorageResult> {
     with_service(state, |service| service.disconnect_storage(input))
+}
+
+#[tauri::command]
+pub fn list_cloud_snapshots(
+    state: State<'_, AppState>,
+    input: ListCloudSnapshotsInput,
+) -> ApiResponse<ListCloudSnapshotsResult> {
+    with_service(state, |service| service.list_cloud_snapshots(input))
+}
+
+#[tauri::command]
+pub fn list_cloud_games(
+    state: State<'_, AppState>,
+    input: ListCloudGamesInput,
+) -> ApiResponse<ListCloudGamesResult> {
+    with_service(state, |service| service.list_cloud_games(input))
 }
 
 fn backend_unavailable() -> ApiError {

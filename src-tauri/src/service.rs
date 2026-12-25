@@ -631,6 +631,22 @@ impl AppService {
         crate::cloud::disconnect_storage(&self.data_dir, input)
     }
 
+    pub fn list_cloud_snapshots(
+        &mut self,
+        input: crate::cloud::ListCloudSnapshotsInput,
+    ) -> AppResult<crate::cloud::ListCloudSnapshotsResult> {
+        self.check_ready()?;
+        crate::cloud::list_cloud_snapshots(&self.data_dir, input)
+    }
+
+    pub fn list_cloud_games(
+        &mut self,
+        input: crate::cloud::ListCloudGamesInput,
+    ) -> AppResult<crate::cloud::ListCloudGamesResult> {
+        self.check_ready()?;
+        crate::cloud::list_cloud_games(&self.data_dir, input)
+    }
+
     pub fn list_games(&mut self) -> AppResult<ListGamesResult> {
         let bootstrap = self.get_bootstrap()?;
         Ok(ListGamesResult {

@@ -120,11 +120,7 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
                 mount.as_str(),
                 path.as_str()
             ),
-            None => format!(
-                "{}/{}",
-                self.config.endpoint().as_origin(),
-                path.as_str()
-            ),
+            None => format!("{}/{}", self.config.endpoint().as_origin(), path.as_str()),
         }
     }
 
@@ -265,13 +261,11 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
                 "TEST_PREFIX_NOT_A_COLLECTION",
                 "已配置的测试前缀不是目录；只读检查不会修改远端",
             )),
-            None => Err(
-                StorageError::non_retryable(
-                    "TEST_PREFIX_NOT_FOUND",
-                    "已配置的测试前缀在远端不存在；只读检查不会创建目录",
-                )
-                .with_status(404),
-            ),
+            None => Err(StorageError::non_retryable(
+                "TEST_PREFIX_NOT_FOUND",
+                "已配置的测试前缀在远端不存在；只读检查不会创建目录",
+            )
+            .with_status(404)),
         }
     }
 
@@ -489,9 +483,9 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
         let mut retry_index: u32 = 0;
         loop {
             let mut sink = BoundedBuffer::new(max_len);
-            let attempt = self
-                .transport
-                .send_read_streaming(&request, &mut self.credentials, &mut sink);
+            let attempt =
+                self.transport
+                    .send_read_streaming(&request, &mut self.credentials, &mut sink);
             let overflowed = sink.overflowed;
             let (error, hint): (StorageError, Option<Duration>) = match attempt {
                 Ok(head) => {
@@ -530,10 +524,11 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
                         .with_status(status));
                     }
                     if status == 404 {
-                        return Err(
-                            StorageError::non_retryable("OBJECT_NOT_FOUND", "远端对象不存在")
-                                .with_status(status),
-                        );
+                        return Err(StorageError::non_retryable(
+                            "OBJECT_NOT_FOUND",
+                            "远端对象不存在",
+                        )
+                        .with_status(status));
                     }
                     if status == 206 {
                         return Err(StorageError::non_retryable(
@@ -1174,8 +1169,7 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
         };
         let matches_request = |candidate: &CloudPath| {
             candidate == request_full
-                || (request_is_collection
-                    && candidate.parent().as_ref() == Some(request_full))
+                || (request_is_collection && candidate.parent().as_ref() == Some(request_full))
         };
         if let Some(matched) = parsed.iter().find(|candidate| matches_request(candidate)) {
             return Ok(matched.clone());

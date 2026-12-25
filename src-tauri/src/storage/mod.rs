@@ -30,8 +30,8 @@ pub use config::{
 pub use credentials::{
     protect_password, read_protected_password_file, read_protected_password_hex_file,
     unprotect_password_hex, validate_password, write_protected_password_file,
-    write_protected_password_hex_file, DpapiCredentialSource, SecretString,
-    MAX_DPAPI_FILE_BYTES, MAX_PASSWORD_CHARS, MAX_USERNAME_CHARS,
+    write_protected_password_hex_file, DpapiCredentialSource, SecretString, MAX_DPAPI_FILE_BYTES,
+    MAX_PASSWORD_CHARS, MAX_USERNAME_CHARS,
 };
 pub use crypto::Sha256Hex;
 pub use error::{StorageError, StorageErrorKind, StorageResult};
