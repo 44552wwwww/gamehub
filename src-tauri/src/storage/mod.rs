@@ -7,6 +7,7 @@
 //! T01/T07 验收仍须由主代理在获得回环端点、专用测试前缀和用户授权凭据后完成。
 
 mod config;
+mod credentials;
 mod crypto;
 mod dav_xml;
 mod error;
@@ -22,9 +23,15 @@ mod http_tests;
 mod webdav_tests;
 
 pub use config::{
-    parse_loopback_request_url, CloudPath, LoopbackEndpoint, QuarkWebDavConfig, SafeSegment,
-    ScopedPath, WebDavScope, ACCOUNTS_NAMESPACE, MAX_ACCOUNT_ID_LEN, MAX_CLOUD_PATH_LEN,
-    MAX_SAFE_SEGMENT_LEN, PROVIDER_ID,
+    parse_loopback_base_url, parse_loopback_request_url, CloudPath, LoopbackEndpoint,
+    QuarkWebDavConfig, SafeSegment, ScopedPath, WebDavScope, ACCOUNTS_NAMESPACE,
+    MAX_ACCOUNT_ID_LEN, MAX_CLOUD_PATH_LEN, MAX_SAFE_SEGMENT_LEN, PROVIDER_ID,
+};
+pub use credentials::{
+    protect_password, read_protected_password_file, read_protected_password_hex_file,
+    unprotect_password_hex, validate_password, write_protected_password_file,
+    write_protected_password_hex_file, DpapiCredentialSource, SecretString,
+    MAX_DPAPI_FILE_BYTES, MAX_PASSWORD_CHARS, MAX_USERNAME_CHARS,
 };
 pub use crypto::Sha256Hex;
 pub use error::{StorageError, StorageErrorKind, StorageResult};

@@ -157,6 +157,7 @@ struct FakeDavState {
     requests: Vec<RecordedRequest>,
     intercepts: VecDeque<Intercept>,
     drop_next_put_response: bool,
+    mount_prefix: Option<String>,
 }
 
 #[derive(Clone)]
@@ -259,6 +260,10 @@ impl FakeDav {
         self.state.borrow_mut().drop_next_put_response = value;
     }
 
+    fn set_mount_prefix(&self, prefix: &str) {
+        self.state.borrow_mut().mount_prefix = Some(prefix.to_owned());
+    }
+
     fn requests(&self) -> Vec<RecordedRequest> {
         self.state.borrow().requests.clone()
     }
@@ -271,8 +276,16 @@ impl Transport for FakeDav {
         credentials: &mut dyn CredentialSource,
     ) -> Result<HttpResponse, TransportFailure> {
         let authenticated = credentials.authorization().is_some();
-        let path = path_from_url(request.url());
+        let raw_path = path_from_url(request.url());
         let mut state = self.state.borrow_mut();
+        let path = match state
+            .mount_prefix
+            .as_deref()
+            .and_then(|mount| raw_path.strip_prefix(&format!("{mount}/")))
+        {
+            Some(stripped) => stripped.to_owned(),
+            None => raw_path,
+        };
         state.requests.push(RecordedRequest {
             method: request.method(),
             url: request.url().to_owned(),
@@ -323,7 +336,7 @@ impl Transport for FakeDav {
                         }
                     }
                 }
-                let xml = multistatus_xml(&items);
+                let xml = multistatus_xml(&items, state.mount_prefix.as_deref());
                 Ok(HttpResponse::new(
                     207,
                     vec![(
@@ -455,11 +468,15 @@ fn xml_escape(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn multistatus_xml(items: &[(String, FakeNode)]) -> String {
+fn multistatus_xml(items: &[(String, FakeNode)], mount_prefix: Option<&str>) -> String {
     let mut xml =
         String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">");
     for (key, node) in items {
         xml.push_str("<D:response><D:href>/");
+        if let Some(mount) = mount_prefix {
+            xml.push_str(mount);
+            xml.push('/');
+        }
         xml.push_str(&xml_escape(key));
         if matches!(node, FakeNode::Collection) {
             xml.push('/');
@@ -516,6 +533,33 @@ impl Fixture {
 
     fn default_fixture() -> Self {
         Self::new("GameHubTests/t01", "account-1")
+    }
+
+    fn mounted_fixture(mount: &str) -> Self {
+        let config = QuarkWebDavConfig::with_base_url(
+            &format!("http://127.0.0.1:5244/{mount}"),
+            "GameHubTests/t01",
+            "account-1",
+        )
+        .unwrap();
+        let dav = FakeDav::new();
+        dav.set_mount_prefix(mount);
+        dav.add_parents(config.test_prefix().as_str());
+        let credentials = FakeCredentials::new("initial-token-secret", true);
+        let clock = FakeClock::new(1_700_000_000);
+        let provider = WebDavProvider::with_clock(
+            config.clone(),
+            dav.clone(),
+            credentials.clone(),
+            clock.clone(),
+        );
+        Self {
+            provider,
+            dav,
+            credentials,
+            clock,
+            config,
+        }
     }
 
     fn scoped(&self, relative: &str) -> ScopedPath {

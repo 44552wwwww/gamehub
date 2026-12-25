@@ -13,7 +13,7 @@ pub const MAX_ACCOUNT_ID_LEN: usize = 1024;
 fn invalid_base_url() -> StorageError {
     StorageError::non_retryable(
         "INVALID_BASE_URL",
-        "base URL 只能是 http://127.0.0.1:<port> 或 http://[::1]:<port>，不能带 userinfo、路径、query 或 fragment",
+        "base URL 只能是 http://127.0.0.1:<port>[/<规范挂载路径>] 或 http://[::1]:<port>[/<规范挂载路径>]，不能带 userinfo、query、fragment、.. 或百分号编码",
     )
 }
 
@@ -88,6 +88,57 @@ impl LoopbackEndpoint {
     pub fn as_origin(&self) -> String {
         self.to_string()
     }
+}
+
+/// 解析“origin + 可选规范挂载路径”的 base URL。
+///
+/// 这是 [`LoopbackEndpoint::parse`] 的增量版本：origin 仍只允许字面回环地址和
+/// 显式端口；origin 之后允许一个不带前导/结尾斜杠的规范 [`CloudPath`]（例如
+/// OpenList 的 `dav`）。路径为空（只有 origin 或 origin 后一个 `/`）时返回
+/// `None`，与旧版 `QuarkWebDavConfig::new` 的默认空挂载完全一致。
+///
+/// 反斜杠、query、fragment、userinfo、空白/控制字符、百分号编码、空段、`.`/`..`
+/// 和重复斜杠都会在构造配置时被拒绝。
+pub fn parse_loopback_base_url(
+    input: &str,
+) -> StorageResult<(LoopbackEndpoint, Option<CloudPath>)> {
+    let invalid = invalid_base_url;
+    let (scheme, rest) = input.split_once("://").ok_or_else(invalid)?;
+    if scheme.is_empty() || !scheme.eq_ignore_ascii_case("http") {
+        return Err(invalid());
+    }
+    if rest.contains('?')
+        || rest.contains('#')
+        || rest.contains('\\')
+        || rest
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(invalid());
+    }
+    let (authority, remainder) = match rest.split_once('/') {
+        Some((authority, remainder)) => (authority, Some(remainder)),
+        None => (rest, None),
+    };
+    let endpoint = LoopbackEndpoint::parse(&format!("http://{authority}"))?;
+    let mount = match remainder {
+        None | Some("") => None,
+        Some(remainder) => {
+            let trimmed = remainder.strip_suffix('/').unwrap_or(remainder);
+            if trimmed.is_empty() {
+                return Err(invalid());
+            }
+            Some(
+                CloudPath::parse_with(
+                    trimmed,
+                    "INVALID_BASE_URL",
+                    "base URL 的挂载路径必须是规范的相对路径：不能以 / 开头或结尾、不能有空段、..、反斜杠或百分号编码",
+                )
+                .map_err(|_| invalid())?,
+            )
+        }
+    };
+    Ok((endpoint, mount))
 }
 
 impl fmt::Display for LoopbackEndpoint {
@@ -410,6 +461,7 @@ impl WebDavScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuarkWebDavConfig {
     endpoint: LoopbackEndpoint,
+    mount_path: Option<CloudPath>,
     test_prefix: CloudPath,
     account_root: CloudPath,
     identity: StorageIdentity,
@@ -417,8 +469,32 @@ pub struct QuarkWebDavConfig {
 }
 
 impl QuarkWebDavConfig {
+    /// 旧构造器：base URL 只能是 origin（空挂载）。保留所有既有行为与校验。
     pub fn new(base_url: &str, test_prefix: &str, account_id: &str) -> StorageResult<Self> {
         let endpoint = LoopbackEndpoint::parse(base_url)?;
+        Self::build(endpoint, None, test_prefix, account_id)
+    }
+
+    /// 支持可选挂载路径的构造器，例如 `http://127.0.0.1:5244/dav`。
+    ///
+    /// 请求 URL 会是 `{origin}/{mountPath}/{scope_root}/...`；未提供挂载路径时与
+    /// [`Self::new`] 完全相同（`{origin}/{scope_root}/...`）。挂载路径只影响
+    /// 绝对请求 URL 与 WebDAV href 的规范化，不改变账号目录隔离模型。
+    pub fn with_base_url(
+        base_url: &str,
+        test_prefix: &str,
+        account_id: &str,
+    ) -> StorageResult<Self> {
+        let (endpoint, mount_path) = parse_loopback_base_url(base_url)?;
+        Self::build(endpoint, mount_path, test_prefix, account_id)
+    }
+
+    fn build(
+        endpoint: LoopbackEndpoint,
+        mount_path: Option<CloudPath>,
+        test_prefix: &str,
+        account_id: &str,
+    ) -> StorageResult<Self> {
         let test_prefix = CloudPath::parse_with(
             test_prefix,
             "INVALID_TEST_PREFIX",
@@ -449,6 +525,7 @@ impl QuarkWebDavConfig {
         let scope = WebDavScope::new(test_prefix.clone(), account_root.clone());
         Ok(Self {
             endpoint,
+            mount_path,
             test_prefix,
             account_root,
             identity,
@@ -474,7 +551,15 @@ impl QuarkWebDavConfig {
     }
 
     pub fn base_url(&self) -> String {
-        self.endpoint.as_origin()
+        match &self.mount_path {
+            Some(mount) => format!("{}/{}", self.endpoint.as_origin(), mount.as_str()),
+            None => self.endpoint.as_origin(),
+        }
+    }
+
+    /// 可选挂载路径（如 OpenList 的 `dav`）；旧构造器始终为空。
+    pub fn mount_path(&self) -> Option<&CloudPath> {
+        self.mount_path.as_ref()
     }
 
     pub fn test_prefix(&self) -> &CloudPath {
@@ -497,7 +582,7 @@ impl QuarkWebDavConfig {
     pub fn display(&self) -> String {
         format!(
             "{} | testPrefix={} | account={}",
-            self.endpoint,
+            self.base_url(),
             self.test_prefix,
             self.identity.label()
         )
@@ -629,6 +714,77 @@ mod tests {
                 .code(),
             "INVALID_ACCOUNT_ID"
         );
+    }
+
+    #[test]
+    fn base_url_may_carry_a_canonical_mount_path_while_old_constructor_does_not() {
+        let (endpoint, mount) = parse_loopback_base_url("http://127.0.0.1:5244/dav").unwrap();
+        assert_eq!(endpoint.as_origin(), "http://127.0.0.1:5244");
+        assert_eq!(mount.unwrap().as_str(), "dav");
+
+        for (input, expected) in [
+            ("http://127.0.0.1:5244", None),
+            ("http://127.0.0.1:5244/", None),
+            ("http://127.0.0.1:5244/dav/", Some("dav")),
+            ("http://[::1]:8080/openlist/dav", Some("openlist/dav")),
+            ("HTTP://127.0.0.1:80/a~1/b.c-d_e", Some("a~1/b.c-d_e")),
+        ] {
+            let (_, actual) = parse_loopback_base_url(input).unwrap();
+            assert_eq!(actual.as_ref().map(CloudPath::as_str), expected, "{input}");
+        }
+
+        for bad in [
+            "http://127.0.0.1:5244//",
+            "http://127.0.0.1:5244/dav//",
+            "http://127.0.0.1:5244/dav/../x",
+            "http://127.0.0.1:5244/dav/./x",
+            "http://127.0.0.1:5244/dav/..",
+            "http://127.0.0.1:5244/dav/x/../../y",
+            "http://127.0.0.1:5244/%2e%2e/dav",
+            "http://127.0.0.1:5244/dav%2fx",
+            "http://127.0.0.1:5244/dav?x=1",
+            "http://127.0.0.1:5244/dav#frag",
+            "http://127.0.0.1:5244/dav\\\\evil",
+            "http://127.0.0.1:5244/dav x",
+            "http://127.0.0.1:5244/dav\nx",
+            "http://127.0.0.1:5244/.hidden",
+            "http://127.0.0.1:5244/dav.",
+            "https://127.0.0.1:5244/dav",
+            "http://localhost:5244/dav",
+            "http://user:pass@127.0.0.1:5244/dav",
+            "http://127.0.0.1:5244@evil.test/dav",
+            "http://127.0.0.1:5244:99/dav",
+            "http://127.0.0.1/dav",
+        ] {
+            assert_eq!(
+                parse_loopback_base_url(bad).unwrap_err().code(),
+                "INVALID_BASE_URL",
+                "must reject mounted base URL {bad:?}"
+            );
+        }
+
+        let mounted = QuarkWebDavConfig::with_base_url(
+            "http://127.0.0.1:5244/dav/",
+            "runs",
+            "gamehub-t01",
+        )
+        .unwrap();
+        assert_eq!(mounted.base_url(), "http://127.0.0.1:5244/dav");
+        assert_eq!(mounted.endpoint().as_origin(), "http://127.0.0.1:5244");
+        assert_eq!(mounted.mount_path().unwrap().as_str(), "dav");
+        assert_eq!(mounted.test_prefix().as_str(), "runs");
+
+        let old = QuarkWebDavConfig::new("http://127.0.0.1:5244", "runs", "gamehub-t01").unwrap();
+        assert_eq!(old.base_url(), "http://127.0.0.1:5244");
+        assert_eq!(old.mount_path(), None);
+        // 挂载路径不改变账号隔离模型。
+        assert_eq!(old.account_root(), mounted.account_root());
+        // 旧构造器仍然拒绝任何路径。
+        assert!(QuarkWebDavConfig::new("http://127.0.0.1:5244/dav", "runs", "gamehub-t01").is_err());
+        assert!(mounted
+            .display()
+            .contains("http://127.0.0.1:5244/dav | testPrefix=runs"));
+        assert!(!format!("{mounted:?}").contains("gamehub-t01"));
     }
 
     #[test]

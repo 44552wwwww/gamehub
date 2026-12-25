@@ -2,6 +2,10 @@ use crate::actions::{
     self, ListRecoveryItemsInput, ListRecoveryItemsResult, ListSnapshotsInput, ListSnapshotsResult,
     PlanActionInput, PlanActionView, StartActionInput, StartActionResult, TaskIdInput,
 };
+use crate::cloud::{
+    CheckStorageInput, ConnectStorageInput, DisconnectStorageInput, DisconnectStorageResult,
+    StorageBindingView,
+};
 use crate::error::{ApiError, ApiResponse, AppResult};
 use crate::models::*;
 use crate::{AppService, AppState};
@@ -236,6 +240,30 @@ pub fn list_snapshots(
     input: ListSnapshotsInput,
 ) -> ApiResponse<ListSnapshotsResult> {
     with_service(state, |service| service.list_snapshots(input))
+}
+
+#[tauri::command]
+pub fn connect_storage(
+    state: State<'_, AppState>,
+    input: ConnectStorageInput,
+) -> ApiResponse<StorageBindingView> {
+    with_service(state, |service| service.connect_storage(input))
+}
+
+#[tauri::command]
+pub fn check_storage(
+    state: State<'_, AppState>,
+    input: CheckStorageInput,
+) -> ApiResponse<StorageBindingView> {
+    with_service(state, |service| service.check_storage(input))
+}
+
+#[tauri::command]
+pub fn disconnect_storage(
+    state: State<'_, AppState>,
+    input: DisconnectStorageInput,
+) -> ApiResponse<DisconnectStorageResult> {
+    with_service(state, |service| service.disconnect_storage(input))
 }
 
 fn backend_unavailable() -> ApiError {

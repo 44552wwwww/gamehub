@@ -95,9 +95,113 @@ export interface GameDetail extends GameSummary {
 
 export interface StorageStatus {
   state: 'DISCONNECTED' | 'NEEDS_AUTH' | 'CONNECTED' | 'ERROR'
-  provider: 'QUARK_LOCAL_WEBDAV' | null
+  /** 可读的 provider 名称（例如 `本机 OpenList / WebDAV`），未配置时为 null。 */
+  provider: string | null
   message: string
   connectedAt: string | null
+}
+
+/** 脱敏的存储绑定视图：不含 username、password 或密文。 */
+export interface StorageBindingView {
+  bindingId: string
+  label: string
+  baseUrl: string
+  testPrefix: string
+  /** 可读名称，例如 `本机 OpenList / WebDAV`。 */
+  provider: string
+  /** 稳定标识 `webdav-loopback`。 */
+  providerId: string
+  /** 仅当实时只读检查（或该绑定最近一次检查）成功时为 true。 */
+  connected: boolean
+  verifiedAt: string | null
+  message: string
+}
+
+export interface ConnectStorageInput {
+  /** 回环 base URL，可含规范挂载路径，例如 `http://127.0.0.1:5244/dav`。 */
+  baseUrl: string
+  testPrefix: string
+  username: string
+  /** 仅本次命令使用；绝不回显、不进入日志或持久化结构。 */
+  password: string
+  label?: string | null
+}
+export interface CheckStorageInput {
+  bindingId?: string | null
+}
+export interface DisconnectStorageInput {
+  bindingId?: string | null
+}
+export interface DisconnectStorageResult {
+  bindingId: string | null
+  disconnected: boolean
+  message: string
+}
+
+export type CloudSnapshotSource = 'CLOUD'
+/** 结构完整的云端快照摘要；列表不会下载整个 save.zip。 */
+export interface CloudSnapshotInfo {
+  snapshotId: string
+  gameId: string
+  gameName: string
+  parentId: string | null
+  createdAt: string
+  fileCount: number
+  totalBytes: number
+  archiveSize: number
+  manifestSha256: string
+  archiveSha256: string
+  bindingId: string
+  source: CloudSnapshotSource
+}
+export interface CloudWarning {
+  code: string
+  message: string
+  gameId: string | null
+  snapshotId: string | null
+}
+export interface ListCloudSnapshotsInput {
+  gameId: string
+  bindingId?: string | null
+}
+export interface ListCloudSnapshotsResult {
+  bindingId: string
+  /** 该游戏的 snapshots 目录是否存在；缺失与空目录都不是错误但含义不同。 */
+  directoryPresent: boolean
+  snapshots: CloudSnapshotInfo[]
+  warnings: CloudWarning[]
+  listedAt: string
+}
+export interface ListCloudGamesInput {
+  bindingId?: string | null
+}
+/** 来自最新完整快照 manifest.roots 的展示标签，不是本机可执行/可写路径。 */
+export interface CloudRootInfo {
+  rootId: string
+  path: string
+  kind: 'directory' | 'file'
+}
+export interface CloudGameInfo {
+  gameId: string
+  gameName: string
+  bindingId: string
+  snapshotCount: number
+  latestSnapshotId: string
+  latestCreatedAt: string
+  latestTotalBytes: number
+  latestArchiveSize: number
+  /** 所有完整快照的 save.zip 字节数之和。 */
+  totalBytes: number
+  roots: CloudRootInfo[]
+  snapshots: CloudSnapshotInfo[]
+}
+export interface ListCloudGamesResult {
+  bindingId: string
+  /** `GameHub/v1/games` 是否存在；缺失时为空列表 + warning，权限错误是业务错误。 */
+  rootPresent: boolean
+  games: CloudGameInfo[]
+  warnings: CloudWarning[]
+  listedAt: string
 }
 
 export type TaskState =
@@ -448,6 +552,11 @@ export const COMMAND_NAMES = {
   cancelTask: 'cancel_task',
   listRecoveryItems: 'list_recovery_items',
   listSnapshots: 'list_snapshots',
+  connectStorage: 'connect_storage',
+  checkStorage: 'check_storage',
+  disconnectStorage: 'disconnect_storage',
+  listCloudSnapshots: 'list_cloud_snapshots',
+  listCloudGames: 'list_cloud_games',
 } as const
 
 export type LogicalCommand = keyof typeof COMMAND_NAMES
@@ -473,6 +582,11 @@ export interface CommandInputMap {
   cancelTask: TaskIdInput
   listRecoveryItems: ListRecoveryItemsInput
   listSnapshots: ListSnapshotsInput
+  connectStorage: ConnectStorageInput
+  checkStorage: CheckStorageInput
+  disconnectStorage: DisconnectStorageInput
+  listCloudSnapshots: ListCloudSnapshotsInput
+  listCloudGames: ListCloudGamesInput
 }
 
 /** 命令返回值（已解包 data）。 */
@@ -496,4 +610,9 @@ export interface CommandResultMap {
   cancelTask: TaskView
   listRecoveryItems: ListRecoveryItemsResult
   listSnapshots: ListSnapshotsResult
+  connectStorage: StorageBindingView
+  checkStorage: StorageBindingView
+  disconnectStorage: DisconnectStorageResult
+  listCloudSnapshots: ListCloudSnapshotsResult
+  listCloudGames: ListCloudGamesResult
 }

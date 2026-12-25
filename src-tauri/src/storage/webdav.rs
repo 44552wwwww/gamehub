@@ -1,4 +1,4 @@
-use std::io::{Cursor, Read, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -113,7 +113,19 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
     }
 
     fn url_for(&self, path: &CloudPath) -> String {
-        format!("{}/{}", self.config.endpoint().as_origin(), path.as_str())
+        match self.config.mount_path() {
+            Some(mount) => format!(
+                "{}/{}/{}",
+                self.config.endpoint().as_origin(),
+                mount.as_str(),
+                path.as_str()
+            ),
+            None => format!(
+                "{}/{}",
+                self.config.endpoint().as_origin(),
+                path.as_str()
+            ),
+        }
     }
 
     fn build_propfind_request(&self, path: &CloudPath, depth: u8) -> HttpRequest {
@@ -237,6 +249,29 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
             Ok(None)
         } else {
             Err(error_for_status(status, None))
+        }
+    }
+
+    /// 只读连接探针：对绑定的 `testPrefix` 根执行一次 `PROPFIND Depth: 0`。
+    ///
+    /// 不创建目录、不 PUT、不 MKCOL，也不以任何本地缓存冒充远端可用。成功只说明
+    /// 凭据可以访问目录；协议层没有核验账号身份，[`StorageIdentity`] 仍是调用方
+    /// 声明的 `CallerDeclared`。
+    pub fn probe_test_prefix(&mut self) -> StorageResult<()> {
+        let prefix = self.config.test_prefix().clone();
+        match self.propfind_resource(&prefix)? {
+            Some(meta) if meta.kind == RemoteKind::Collection => Ok(()),
+            Some(_) => Err(StorageError::non_retryable(
+                "TEST_PREFIX_NOT_A_COLLECTION",
+                "已配置的测试前缀不是目录；只读检查不会修改远端",
+            )),
+            None => Err(
+                StorageError::non_retryable(
+                    "TEST_PREFIX_NOT_FOUND",
+                    "已配置的测试前缀在远端不存在；只读检查不会创建目录",
+                )
+                .with_status(404),
+            ),
         }
     }
 
@@ -444,6 +479,121 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
         let etag = response.header("etag").map(str::to_owned);
         let version = response.header("x-gamehub-version").map(str::to_owned);
         Ok(DownloadedObject::new(response.into_body(), etag, version))
+    }
+
+    /// 有界缓冲 GET：只读取 `max_len` 字节以内的对象，超限立即失败，不把整个
+    /// 大对象读进内存。用于 manifest 这类有硬上限的小对象；成功返回原始字节。
+    pub fn get_bounded(&mut self, path: &ScopedPath, max_len: u64) -> StorageResult<Vec<u8>> {
+        self.check_scoped(path)?;
+        let request = self.build_get_request(path.full_path());
+        let mut retry_index: u32 = 0;
+        loop {
+            let mut sink = BoundedBuffer::new(max_len);
+            let attempt = self
+                .transport
+                .send_read_streaming(&request, &mut self.credentials, &mut sink);
+            let overflowed = sink.overflowed;
+            let (error, hint): (StorageError, Option<Duration>) = match attempt {
+                Ok(head) => {
+                    let status = head.status();
+                    if status == 200 {
+                        if overflowed {
+                            return Err(StorageError::integrity(
+                                "OBJECT_TOO_LARGE",
+                                "远端对象超过允许读取的大小上限，已拒绝",
+                            ));
+                        }
+                        if let Some(raw_length) = head.header("content-length") {
+                            let declared = raw_length.trim().parse::<u64>().map_err(|_| {
+                                StorageError::integrity(
+                                    "INVALID_CONTENT_LENGTH",
+                                    "读取响应的 Content-Length 无法解析",
+                                )
+                                .with_status(status)
+                            })?;
+                            if declared != sink.bytes.len() as u64 {
+                                return Err(StorageError::integrity(
+                                    "CONTENT_LENGTH_MISMATCH",
+                                    "读取响应体长度与 Content-Length 不一致",
+                                )
+                                .with_status(status));
+                            }
+                        }
+                        return Ok(sink.bytes);
+                    }
+                    if status == 401 {
+                        self.credentials.invalidate();
+                        return Err(StorageError::auth_required(
+                            "AUTH_REQUIRED",
+                            "网盘要求重新授权",
+                        )
+                        .with_status(status));
+                    }
+                    if status == 404 {
+                        return Err(
+                            StorageError::non_retryable("OBJECT_NOT_FOUND", "远端对象不存在")
+                                .with_status(status),
+                        );
+                    }
+                    if status == 206 {
+                        return Err(StorageError::non_retryable(
+                            "PARTIAL_CONTENT_REFUSED",
+                            "读取拒绝部分响应；必须完整 GET 后才能校验",
+                        )
+                        .with_status(status));
+                    }
+                    if is_retryable_read_status(status) {
+                        let hint = parse_retry_after(head.header("retry-after"), self.clock.now());
+                        (error_for_status(status, hint), hint)
+                    } else {
+                        return Err(error_for_status(status, None));
+                    }
+                }
+                Err(failure) => match failure.kind() {
+                    TransportFailureKind::CredentialsUnavailable => {
+                        self.credentials.invalidate();
+                        return Err(StorageError::auth_required(
+                            "CREDENTIALS_UNAVAILABLE",
+                            "尚未提供可用的授权凭据，请先授权",
+                        ));
+                    }
+                    TransportFailureKind::Protocol => {
+                        return Err(StorageError::non_retryable(
+                            "TRANSPORT_PROTOCOL_ERROR",
+                            "传输层无法解析服务端响应",
+                        ));
+                    }
+                    TransportFailureKind::Destination => {
+                        if overflowed {
+                            return Err(StorageError::integrity(
+                                "OBJECT_TOO_LARGE",
+                                "远端对象超过允许读取的大小上限，已拒绝",
+                            ));
+                        }
+                        return Err(StorageError::non_retryable(
+                            "DESTINATION_WRITE_FAILED",
+                            "读取目标写入失败，不能判定读取结果",
+                        ));
+                    }
+                    TransportFailureKind::StreamingUnsupported => {
+                        return Err(StorageError::non_retryable(
+                            "STREAMING_UNAVAILABLE",
+                            "当前 Transport 只能缓冲整个响应体，不能流式读取该大小的对象",
+                        ));
+                    }
+                    TransportFailureKind::Connect
+                    | TransportFailureKind::Timeout
+                    | TransportFailureKind::ResponseLost => (
+                        StorageError::retryable(
+                            "TRANSPORT_READ_FAILED",
+                            "只读请求传输失败，可以重新读取",
+                        ),
+                        None,
+                    ),
+                },
+            };
+            self.schedule_read_retry(&mut retry_index, hint, error)?;
+        }
     }
 
     fn readback_impl(
@@ -980,15 +1130,57 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
             });
         };
 
-        let trimmed = parsed_path.trim_end_matches('/');
+        self.canonical_absolute_href(&parsed_path, request_full, request_is_collection)
+    }
+
+    /// 把已经百分号解码的绝对 href 路径规范化为“账号根相对”的 `CloudPath`。
+    ///
+    /// 配置了挂载路径时，OpenList 一类服务端会返回 `/dav/<scope...>` 形式；
+    /// 这里优先尝试去掉挂载前缀，也接受未带挂载前缀的根相对 href。无论采用哪种
+    /// 写法，调用方随后仍会把它与请求路径/账号根精确比较，越界路径一律拒绝。
+    fn canonical_absolute_href(
+        &self,
+        decoded: &str,
+        request_full: &CloudPath,
+        request_is_collection: bool,
+    ) -> StorageResult<CloudPath> {
+        let trimmed = decoded.trim_end_matches('/');
         if trimmed.is_empty() {
             return Err(href_rejected());
         }
-        CloudPath::parse_with(
-            trimmed,
-            "DAV_HREF_REJECTED",
-            "网盘返回的 href 不是绑定目录下的规范路径",
-        )
+        let message = "网盘返回的 href 不是绑定目录下的规范路径";
+        let mut candidates: Vec<String> = Vec::new();
+        if let Some(mount) = self.config.mount_path() {
+            let mount_text = mount.as_str();
+            if trimmed == mount_text {
+                return Err(href_rejected());
+            }
+            if let Some(rest) = trimmed.strip_prefix(&format!("{mount_text}/")) {
+                if !rest.is_empty() {
+                    candidates.push(rest.to_owned());
+                }
+            }
+        }
+        candidates.push(trimmed.to_owned());
+        let parsed: Vec<CloudPath> = candidates
+            .iter()
+            .filter_map(|candidate| {
+                CloudPath::parse_with(candidate, "DAV_HREF_REJECTED", message).ok()
+            })
+            .collect();
+        let Some(first) = parsed.first() else {
+            // 没有任何可解析的候选：调用统一的解析器返回错误。
+            return CloudPath::parse_with(trimmed, "DAV_HREF_REJECTED", message);
+        };
+        let matches_request = |candidate: &CloudPath| {
+            candidate == request_full
+                || (request_is_collection
+                    && candidate.parent().as_ref() == Some(request_full))
+        };
+        if let Some(matched) = parsed.iter().find(|candidate| matches_request(candidate)) {
+            return Ok(matched.clone());
+        }
+        Ok(first.clone())
     }
 
     /// 只读请求：对瞬时失败最多自动重试 2 次；401/403/校验失败绝不重试。
@@ -1060,6 +1252,44 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
 
             self.schedule_read_retry(&mut retry_index, hint, error)?;
         }
+    }
+}
+
+struct BoundedBuffer {
+    bytes: Vec<u8>,
+    max_len: u64,
+    overflowed: bool,
+}
+
+impl BoundedBuffer {
+    fn new(max_len: u64) -> Self {
+        Self {
+            bytes: Vec::new(),
+            max_len,
+            overflowed: false,
+        }
+    }
+}
+
+impl Write for BoundedBuffer {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let remaining = self.max_len.saturating_sub(self.bytes.len() as u64);
+        if buffer.len() as u64 > remaining {
+            self.overflowed = true;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "bounded buffer limit exceeded",
+            ));
+        }
+        self.bytes.extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

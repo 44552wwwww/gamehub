@@ -1,5 +1,6 @@
 pub mod actions;
 mod artwork;
+pub mod cloud;
 mod commands;
 mod error;
 pub mod jobs;
@@ -67,6 +68,9 @@ pub fn run() {
             commands::cancel_task,
             commands::list_recovery_items,
             commands::list_snapshots,
+            commands::connect_storage,
+            commands::check_storage,
+            commands::disconnect_storage,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run GameHub");

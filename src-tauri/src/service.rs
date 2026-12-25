@@ -525,8 +525,9 @@ impl AppService {
             InstallState::Missing
         };
         let process_state = self.process_state_for(&stored.game_id);
-        let storage_connected = false;
-        let cloud_state = CloudState::Disconnected;
+        // 启动/摘要只读本地持久化的“上次验证/最近索引”，不联网、不虚报实时连接。
+        let storage_connected = crate::cloud::active_binding_is_verified(&self.data_dir);
+        let cloud_state = crate::cloud::cached_cloud_state(&self.data_dir, &stored.game_id);
         let has_local_snapshot =
             crate::actions::has_local_snapshots(&self.data_dir, &stored.game_id);
         let has_recovery = crate::actions::has_available_recovery(&self.data_dir, &stored.game_id);
@@ -597,9 +598,37 @@ impl AppService {
         Ok(Bootstrap {
             schema_version: SCHEMA_VERSION.to_owned(),
             games,
-            storage: StorageStatus::disconnected(),
+            storage: crate::cloud::storage_status_from_disk(&self.data_dir),
             tasks,
         })
+    }
+
+    /// 连接网盘（校验输入 → DPAPI 保存 → 只读 PROPFIND 探针）。只有探针成功才设为
+    /// active/connected；失败返回业务错误且不留下未验证绑定。
+    pub fn connect_storage(
+        &mut self,
+        input: crate::cloud::ConnectStorageInput,
+    ) -> AppResult<crate::cloud::StorageBindingView> {
+        self.check_ready()?;
+        crate::cloud::connect_storage(&self.data_dir, input)
+    }
+
+    /// 实时只读检查（不写远端）。只有本次检查成功才返回 connected=true。
+    pub fn check_storage(
+        &mut self,
+        input: crate::cloud::CheckStorageInput,
+    ) -> AppResult<crate::cloud::StorageBindingView> {
+        self.check_ready()?;
+        crate::cloud::check_storage(&self.data_dir, input)
+    }
+
+    /// 移除 active 绑定与密文；不删除云端快照或本地存档。
+    pub fn disconnect_storage(
+        &mut self,
+        input: crate::cloud::DisconnectStorageInput,
+    ) -> AppResult<crate::cloud::DisconnectStorageResult> {
+        self.check_ready()?;
+        crate::cloud::disconnect_storage(&self.data_dir, input)
     }
 
     pub fn list_games(&mut self) -> AppResult<ListGamesResult> {

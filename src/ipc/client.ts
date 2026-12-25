@@ -8,13 +8,21 @@ import {
   type Bootstrap,
   type CancelEditInput,
   type CancelEditResult,
+  type CheckStorageInput,
   type CommandInputMap,
   type CommandResultMap,
+  type ConnectStorageInput,
+  type DisconnectStorageInput,
+  type DisconnectStorageResult,
   type GetGameInput,
   type GetGameResult,
   type GetRequestInput,
   type GetTaskInput,
   type LaunchGameResult,
+  type ListCloudGamesInput,
+  type ListCloudGamesResult,
+  type ListCloudSnapshotsInput,
+  type ListCloudSnapshotsResult,
   type ListRecoveryItemsInput,
   type ListRecoveryItemsResult,
   type ListGamesResult,
@@ -34,6 +42,7 @@ import {
   type SaveGameResult,
   type StartActionInput,
   type StartActionResult,
+  type StorageBindingView,
   type TaskView,
   type TaskIdInput,
   type UnlinkGameInput,
@@ -196,6 +205,38 @@ export async function listRecoveryItems(input: ListRecoveryItemsInput): Promise<
 
 export async function listSnapshots(input: ListSnapshotsInput): Promise<ListSnapshotsResult> {
   return invokeLogical('listSnapshots', input)
+}
+
+/**
+ * 连接本机 WebDAV（OpenList）：输入密码只用于本次命令，后端会 DPAPI 加密保存并做
+ * 只读 PROPFIND 探针；返回脱敏视图，失败抛 IpcBusinessError。
+ */
+export async function connectStorage(input: ConnectStorageInput): Promise<StorageBindingView> {
+  return invokeLogical('connectStorage', input)
+}
+
+/** 实时只读检查（无 MKCOL/PUT）；只有本次检查成功才返回 connected=true。 */
+export async function checkStorage(input: CheckStorageInput = {}): Promise<StorageBindingView> {
+  return invokeLogical('checkStorage', input)
+}
+
+/** 移除绑定与密文；不删除云端快照或本地存档。 */
+export async function disconnectStorage(
+  input: DisconnectStorageInput = {},
+): Promise<DisconnectStorageResult> {
+  return invokeLogical('disconnectStorage', input)
+}
+
+/** 列出某游戏在云端结构完整的快照（只读 manifest 摘要，不下载整包）。 */
+export async function listCloudSnapshots(
+  input: ListCloudSnapshotsInput,
+): Promise<ListCloudSnapshotsResult> {
+  return invokeLogical('listCloudSnapshots', input)
+}
+
+/** 列出云端至少有一个结构完整快照的游戏；半包/无 manifest 的目录不会出现。 */
+export async function listCloudGames(input: ListCloudGamesInput = {}): Promise<ListCloudGamesResult> {
+  return invokeLogical('listCloudGames', input)
 }
 
 export function createRequestId(): string {
