@@ -1,19 +1,19 @@
 {
-    "schemaVersion":  "1.4",
-    "generatedAt":  "2026-12-25T23:08:48.5358627+08:00",
+    "schemaVersion":  "1.5",
+    "generatedAt":  "2026-12-25T23:24:55.7844287+08:00",
     "delivery":  "final",
-    "version":  "0.3.3",
-    "repository":  "https://github.com/44552wwwww/gamehub",
+    "version":  "0.3.4",
+    "repository":  "https://github.com/44552wwww/gamehub",
     "branch":  "master",
-    "codeCheckpointCommit":  "49b096c81d85a4f29f0f9386449c28927ad084a9",
-    "buildLog":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3.3-build.log",
+    "codeCheckpointCommit":  "d338ef8500683787e2248b93c22aa3ffa8ac54ec",
+    "buildLog":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3.4-build.log",
     "commands":  [
                      "pnpm tauri build",
                      "pnpm typecheck",
                      "pnpm test:unit",
                      "pnpm test:ui",
                      "cargo fmt --check",
-                     "cargo test --lib --locked"
+                     "cargo test --lib"
                  ],
     "bundledThirdParty":  {
                               "license":  "AGPL-3.0",
@@ -24,7 +24,7 @@
                           },
     "testResults":  {
                         "rustLib":  {
-                                        "passed":  242,
+                                        "passed":  244,
                                         "failed":  0
                                     },
                         "uiSubstitute":  {
@@ -33,19 +33,26 @@
                                              "checks":  386
                                          },
                         "vitest":  {
-                                       "tests":  84,
+                                       "tests":  85,
                                        "files":  14
                                    }
                     },
     "features":  [
-                     "0.3.1 removed overlay poster change button, bottom button kept",
-                     "0.3.2 manifest create-only retry after rate-limit/500 with backoff, never resends archive",
-                     "0.3.2 interrupted CLOUD_BACKUP recovery verifies archive then repairs only missing manifest",
-                     "0.3.2 no fixed wait on normal successful upload path",
-                     "0.3.3 finished task rows have dismiss X; hidden ids persisted in localStorage gamehub.dismissedTasks; running/waiting tasks cannot be dismissed"
+                     "0.3.1 removed overlay poster change button",
+                     "0.3.2 manifest create-only retry and interrupted-upload manifest repair, never resends archive",
+                     "0.3.3 finished task rows dismissible with persisted X",
+                     "0.3.4 task strip filtered to selected game; active pulses still global",
+                     "0.3.4 upload optimization: create-first snapshot MKCOL, skip redundant parent PROPFIND before archive/manifest PUT, direct known-location verify (2 GETs, no rediscovery), no immediate cloud list refresh after CLOUD_BACKUP",
+                     "0.3.4 outer read-only verify retry waits 2/5/10/20/30s only after transient failure"
                  ],
+    "rateLimitHypothesis":  {
+                                "observed":  "shared quota across GET/PUT/PROPFIND/PUT; first 500 after about 10-20 WebDAV requests in a burst; each PUT/PROPFIND fans out multiple Quark API calls; clears in tens of seconds",
+                                "optimizedExistingGameRequests":  "MKCOL -\u003e visibility PROPFIND -\u003e PUT save.zip -\u003e PUT manifest -\u003e GET manifest -\u003e GET archive = 6 WebDAV requests vs prior 10 before verify plus discovery",
+                                "confidence":  "black-box inference, not official threshold",
+                                "test":  "repeated_upload_uses_create_first_directory_and_direct_verification_without_rediscovery"
+                            },
     "speedNote":  {
-                      "appNormalPathNoFixedExtraWait":  true,
+                      "normalPathExtraWait":  false,
                       "has2GiBRecord":  false,
                       "has500MBRecord":  false,
                       "note":  "500MB upload time not measured; 10s requires ~400 Mbps sustained upload plus readback verification; no guarantee"
@@ -54,41 +61,41 @@
                       {
                           "name":  "gamehub.exe",
                           "path":  "D:\\GameHub-env\\release\\final\\gamehub.exe",
-                          "bytes":  14935040,
-                          "sha256":  "dfa1067c0301fb3b37a6e8705b7376dde30fa3c95eaaa9679e55ab4f8ccddab6",
+                          "bytes":  14801408,
+                          "sha256":  "5b000ed9050a1bf3f772ed9eb9fbbeae64b033e8ddab091396f455bc5433751e",
                           "authenticode":  "NotSigned"
                       },
                       {
-                          "name":  "GameHub_0.3.3_x64_en-US.msi",
-                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.3_x64_en-US.msi",
-                          "bytes":  65306624,
-                          "sha256":  "1cc03c38141d0ffacef0eec31447f9cd037b8880f174630126bf3577952e05cb",
+                          "name":  "GameHub_0.3.4_x64_en-US.msi",
+                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.4_x64_en-US.msi",
+                          "bytes":  65236992,
+                          "sha256":  "7e2582b87c3975e03ce83e866a492f1f2f235ba7055092cbf5ee5bbb38c70642",
                           "authenticode":  "NotSigned"
                       },
                       {
-                          "name":  "GameHub_0.3.3_x64-setup.exe",
-                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.3_x64-setup.exe",
-                          "bytes":  45264813,
-                          "sha256":  "5ecda7de01c3aa712be53d43d59175d71c47b02fe0b28a535d4c1a315e2e38cd",
+                          "name":  "GameHub_0.3.4_x64-setup.exe",
+                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.4_x64-setup.exe",
+                          "bytes":  45209423,
+                          "sha256":  "73b6ee2934811ac6ce04e655be52c3ff4e39b9f28db0210776cbc4ed3e36cd6e",
                           "authenticode":  "NotSigned"
                       }
                   ],
     "smokeTest":  {
                       "aliveAfterSeconds":  5,
                       "mainWindowTitle":  "GameHub",
-                      "pid":  5264,
+                      "pid":  20396,
                       "remainingGameHubProcesses":  0,
                       "dataEntries":  0
                   },
     "limitations":  [
-                        "No 500MB or 2GiB real upload measurement; 10s target not guaranteed",
-                        "Rate-limit retry tested via loopback TestDavServer fault injection, not another real OpenList upload after incident",
-                        "Old failed task task-cf54444c... remains in jobs history but can be dismissed from UI; user must click X on new 0.3.3 task strip",
-                        "Other 0.3.0 boundaries unchanged: OFFICIAL delete-game real GUI uninstaller untested; NotSigned"
+                        "No new real OpenList upload after optimization; request reductions and retries verified with loopback fault injection",
+                        "Latest real task task-5f... had completed successfully before upgrade (verification succeeded after user continued)",
+                        "No 500MB/2GiB real measurement",
+                        "Existing other 0.3.0 boundaries remain"
                     ],
     "logs":  {
-                 "rust":  "D:\\\\GameHub-env\\\\logs\\\\master-0.3.3-rust.log",
-                 "build":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3.3-build.log",
-                 "unit":  "D:\\\\GameHub-env\\\\logs\\\\ui-0.3.3-final.log"
+                 "rust":  "D:\\\\GameHub-env\\\\logs\\\\master-0.3.4-rust-tests.log",
+                 "build":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3.4-build.log",
+                 "cloud":  "D:\\\\GameHub-env\\\\logs\\\\cloud-request-optimization-tests.log"
              }
 }
