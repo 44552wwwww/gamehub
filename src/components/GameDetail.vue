@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type {
+  CloudSnapshotInfo,
   GameAction,
   GameDetail,
   PrimaryAction,
   RecoveryItem,
   SnapshotInfo,
   StorageStatus,
+  TaskView,
 } from '../ipc/contracts'
 import { formatBytes, formatDateTime } from '../utils/format'
 
@@ -18,6 +20,8 @@ const props = defineProps<{
   localSavesLoading?: boolean
   localSavesLoaded?: boolean
   localSavesError?: string | null
+  cloudSnapshots?: CloudSnapshotInfo[]
+  activeTask?: TaskView | null
 }>()
 
 const emit = defineEmits<{
@@ -124,6 +128,47 @@ const cloudText = computed(() => {
     default:
       return '未检查'
   }
+})
+
+const latestCloudBackupAt = computed(() => {
+  const fromSummary = props.game.cloudLatestBackupAt?.trim()
+  if (fromSummary) return fromSummary
+  const snapshots = props.cloudSnapshots ?? []
+  if (!snapshots.length) return ''
+  return snapshots
+    .reduce((latest, snapshot) =>
+      new Date(snapshot.createdAt).getTime() > new Date(latest.createdAt).getTime() ? snapshot : latest,
+    )
+    .createdAt
+})
+const backupTimeText = computed(() =>
+  latestCloudBackupAt.value ? formatDateTime(latestCloudBackupAt.value) : '尚无备份',
+)
+const backupTimeHint = computed(() =>
+  latestCloudBackupAt.value ? '最近一次成功校验的云端备份' : '首次云端备份后显示',
+)
+
+const TRANSFER_TEXT: Record<string, string> = {
+  BACKUP: '备份中',
+  CLOUD_BACKUP: '上传中',
+  RESTORE: '恢复中',
+  RESTORE_AND_LAUNCH: '恢复中',
+  CLEAR_LOCAL: '清空中',
+  UNDO_CLEAR: '撤销中',
+  DELETE_GAME: '删除中',
+}
+const transferText = computed(() => {
+  const task = props.activeTask
+  if (!task) return '空闲'
+  if (task.state === 'WAITING_USER') return '等待核对'
+  return TRANSFER_TEXT[task.action] ?? '处理中'
+})
+const transferHint = computed(() => {
+  const task = props.activeTask
+  if (!task) return '没有进行中的任务'
+  if (task.state === 'WAITING_USER') return '稍后继续只读核对'
+  if (task.action === 'CLOUD_BACKUP') return '正在上传并校验存档，请稍候…'
+  return '正在执行，请稍候…'
 })
 
 const latestSnapshot = computed(() => {
@@ -351,8 +396,8 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
             </span>
             备份时间
           </div>
-          <strong>尚无备份</strong>
-          <span class="muted">首次云端备份后显示</span>
+          <strong data-testid="backup-time">{{ backupTimeText }}</strong>
+          <span class="muted">{{ backupTimeHint }}</span>
         </div>
         <div class="status-card">
           <div class="status-label">
@@ -361,8 +406,8 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
             </span>
             传输状态
           </div>
-          <strong>空闲</strong>
-          <span class="muted">没有进行中的任务</span>
+          <strong data-testid="transfer-status">{{ transferText }}</strong>
+          <span class="muted">{{ transferHint }}</span>
         </div>
       </div>
 

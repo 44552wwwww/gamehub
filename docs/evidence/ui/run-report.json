@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T15:22:14.139Z",
+  "generatedAt": "2026-12-25T15:30:49.863Z",
   "node": "v24.16.0",
   "browser": "Microsoft Edge headless via playwright-core",
   "edgeExecutable": "msedge.exe",
@@ -275,28 +275,28 @@
       "file": "docs/evidence/ui/29-task-failure-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 409221,
+      "bytes": 409222,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/30-launch-failed-retry-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 402132,
+      "bytes": 402133,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/31-launch-retry-done-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 391688,
+      "bytes": 391799,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/32-recovered-task-cannot-cancel-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 395027,
+      "bytes": 402019,
       "viewport": "1120x720"
     },
     {

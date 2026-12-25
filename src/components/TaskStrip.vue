@@ -157,10 +157,26 @@ const rows = computed(() =>
     const completed = progress?.completedBytes ?? 0
     const percent = progressPercent(completed, total)
     const phaseRaw = progress?.phase?.trim() ?? ''
-    const phaseText = phaseRaw ? (PHASE_TEXT[phaseRaw.toUpperCase()] ?? phaseRaw) : ''
+    const phaseKey = phaseRaw.toUpperCase()
     const outcome = resolveOutcome(task)
     const spinning = outcome === null && SPINNING_STATES.has(task.state)
     const tone = outcome ?? (spinning ? 'active' : task.state === 'WAITING_USER' ? 'waiting' : 'active')
+    const phaseText = outcome
+      ? ''
+      : phaseRaw
+        ? (PHASE_TEXT[phaseKey] ?? phaseRaw)
+        : spinning && task.action === 'CLOUD_BACKUP'
+          ? '准备上传'
+          : ''
+    const activityHint = !spinning
+      ? ''
+      : task.action === 'CLOUD_BACKUP'
+        ? phaseKey === 'VERIFYING'
+          ? '正在回读并校验云端快照，请稍候…'
+          : phaseKey === 'PACKING'
+            ? '正在打包本地存档，请稍候…'
+            : '正在上传存档到云端，请稍候…'
+        : '正在处理，请稍候…'
 
     const details: string[] = []
     const result = task.result
@@ -190,6 +206,7 @@ const rows = computed(() =>
       spinning,
       tone,
       outcome,
+      activityHint,
       details,
       errorText,
       recoverableText: recoverable ? `可恢复错误码：${recoverable}` : '',
@@ -239,6 +256,23 @@ const rows = computed(() =>
           <span v-for="(detail, index) in row.details" :key="index" class="task-detail">{{ detail }}</span>
         </div>
         <div v-if="row.actionError" class="task-action-error" role="alert">{{ row.actionError }}</div>
+        <div v-if="row.spinning" class="task-activity">
+          <div
+            class="task-progress-track"
+            :class="{ 'is-indeterminate': row.percent === null }"
+            role="progressbar"
+            :aria-label="`${row.title} ${row.activityHint}`"
+            aria-valuemin="0"
+            :aria-valuemax="row.percent === null ? undefined : 100"
+            :aria-valuenow="row.percent === null ? undefined : row.percent"
+          >
+            <span
+              class="task-progress-fill"
+              :style="row.percent === null ? undefined : { width: `${row.percent}%` }"
+            ></span>
+          </div>
+          <span v-if="row.activityHint" class="task-activity-hint">{{ row.activityHint }}</span>
+        </div>
       </div>
       <div v-if="row.canResume || row.needsRetryLaunch" class="task-strip-actions">
         <template v-if="row.canResume">
@@ -451,9 +485,60 @@ const rows = computed(() =>
   overflow-wrap: anywhere;
 }
 
+.task-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.task-progress-track {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(102, 168, 255, 0.16);
+}
+
+.task-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #3b82f6, #67d7ff 55%, #8cf0c7);
+  transition: width 240ms ease;
+}
+
+.task-progress-track.is-indeterminate .task-progress-fill {
+  width: 36%;
+  background: linear-gradient(90deg, #3b82f6, #70dbff 50%, #8cf0c7);
+  animation: task-progress-slide 1.25s ease-in-out infinite;
+}
+
+.task-activity-hint {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+@keyframes task-progress-slide {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .task-spinner {
     animation: none;
+  }
+  .task-progress-track.is-indeterminate .task-progress-fill {
+    width: 100%;
+    opacity: 0.55;
+    animation: none;
+    transform: none;
   }
 }
 </style>

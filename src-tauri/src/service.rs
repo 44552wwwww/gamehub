@@ -563,6 +563,16 @@ impl AppService {
         // 启动/摘要只读本地持久化的“上次验证/最近索引”，不联网、不虚报实时连接。
         let storage_connected = crate::cloud::active_binding_is_verified(&self.data_dir);
         let cloud_state = crate::cloud::cached_cloud_state(&self.data_dir, &stored.game_id);
+        let cloud_latest_backup_at =
+            crate::cloud::cached_cloud_snapshots(&self.data_dir, &stored.game_id, None)
+                .into_iter()
+                .filter_map(|snapshot| {
+                    chrono::DateTime::parse_from_rfc3339(&snapshot.created_at)
+                        .ok()
+                        .map(|at| (at, snapshot.created_at))
+                })
+                .max_by_key(|(at, _)| *at)
+                .map(|(_, created_at)| created_at);
         let has_local_snapshot =
             crate::actions::has_local_snapshots(&self.data_dir, &stored.game_id);
         let has_recovery = crate::actions::has_available_recovery(&self.data_dir, &stored.game_id);
@@ -587,6 +597,7 @@ impl AppService {
             process_state,
             save_state: stored.save_state,
             cloud_state,
+            cloud_latest_backup_at,
             allowed_actions,
             primary_action,
             rules_version: stored.rules_version,
@@ -605,6 +616,7 @@ impl AppService {
             process_state: summary.process_state,
             save_state: summary.save_state,
             cloud_state: summary.cloud_state,
+            cloud_latest_backup_at: summary.cloud_latest_backup_at,
             allowed_actions: summary.allowed_actions,
             primary_action: summary.primary_action,
             rules_version: summary.rules_version,

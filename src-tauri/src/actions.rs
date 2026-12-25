@@ -2294,6 +2294,7 @@ fn execute_cloud_backup(
             intent,
             emit,
         )?;
+        emit(store.update_progress(task_id, "PACKING", 0, 0, Utc::now())?);
         let meta = SnapshotMeta {
             game_id: game_id.clone(),
             game_name: stored.name.clone(),
@@ -2371,6 +2372,7 @@ fn execute_cloud_backup(
             intent,
             emit,
         )?;
+        emit(store.update_progress(task_id, "UPLOADING", 0, 0, Utc::now())?);
         match crate::cloud::upload_snapshot_package(
             &data_dir,
             Some(&binding_id),
@@ -2425,6 +2427,7 @@ fn execute_cloud_backup(
             intent,
             emit,
         )?;
+        emit(store.update_progress(task_id, "VERIFYING", 0, 0, Utc::now())?);
         match crate::cloud::verify_newly_uploaded_cloud_snapshot(
             &data_dir,
             Some(&binding_id),
@@ -2493,6 +2496,13 @@ fn execute_cloud_backup(
         .with_task_id(Some(task_id.to_owned()));
         return mark_waiting_user(store, task_id, waiting, emit);
     }
+    emit(store.update_progress(
+        task_id,
+        "VERIFYING",
+        package.archive_size,
+        package.archive_size,
+        Utc::now(),
+    )?);
     finish_succeeded(store, task_id, emit)
 }
 

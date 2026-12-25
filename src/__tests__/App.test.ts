@@ -264,3 +264,28 @@ describe('任务提示归属当前游戏', () => {
     wrapper.unmount()
   })
 })
+
+describe('详情状态卡与上传反馈', () => {
+  it('显示最近一次云备份时间，并用当前上传任务显示传输状态与不确定进度动画', async () => {
+    const game = { ...summary('有云备份的游戏'), cloudState: 'AVAILABLE' as const, cloudLatestBackupAt: '2026-12-25T23:11:17+08:00' }
+    const boot = bootstrap([game])
+    const running: TaskView = {
+      taskId: 'task-cloud-running', requestId: 'req-cloud-running', gameId: GAME_ID, bindingId: null, snapshotId: null,
+      action: 'CLOUD_BACKUP', state: 'RUNNING', seq: 3, progress: { phase: 'UPLOADING', completedBytes: 0, totalBytes: 0 }, error: null, result: null,
+    }
+    boot.tasks = [running]
+    vi.mocked(ipc.getBootstrap).mockResolvedValue(boot)
+    vi.mocked(ipc.getGame).mockResolvedValue({
+      game: { ...detail('有云备份的游戏'), cloudState: 'AVAILABLE', cloudLatestBackupAt: '2026-12-25T23:11:17+08:00' },
+    })
+    const wrapper = mount(App, { attachTo: document.body })
+    await settle()
+    expect(wrapper.find('[data-testid="backup-time"]').text()).toBe('2026-12-25 23:11')
+    expect(wrapper.find('[data-testid="backup-time"]').element.parentElement?.textContent).toContain('最近一次成功校验的云端备份')
+    expect(wrapper.find('[data-testid="transfer-status"]').text()).toBe('上传中')
+    expect(wrapper.find('.task-activity-hint').text()).toContain('正在上传存档到云端')
+    expect(wrapper.find('.task-progress-track').classes()).toContain('is-indeterminate')
+    expect(wrapper.find('.task-progress-track').attributes('role')).toBe('progressbar')
+    wrapper.unmount()
+  })
+})

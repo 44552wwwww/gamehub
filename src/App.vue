@@ -97,6 +97,9 @@ const selectedGameTasks = computed<TaskView[]>(() =>
     ? allTasks.value.filter((task) => task.gameId === state.selectedGameId)
     : [],
 )
+const selectedActiveTask = computed<TaskView | null>(
+  () => selectedGameTasks.value.find((task) => task.state !== 'FINISHED') ?? null,
+)
 const activeTasks = computed<TaskView[]>(() =>
   allTasks.value.filter((task) => task.state !== 'FINISHED'),
 )
@@ -696,6 +699,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           :game="selectedDetail"
           :storage="state.storage"
           v-bind="selectedLocalSaves"
+          :active-task="selectedActiveTask"
           @launch="onLaunch"
           @edit="openEdit"
           @change-poster="openEdit"
