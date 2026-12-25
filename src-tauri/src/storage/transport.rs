@@ -444,6 +444,10 @@ const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
 ///   `PARTIAL_CONTENT_REFUSED` 拒绝，能力声明继续默认 `Unknown`。
 pub struct LoopbackHttpTransport {
     client: reqwest::Client,
+    /// Large streaming PUTs wait for OpenList to finish its Quark uploads before any
+    /// response bytes arrive; the normal 60s response read timeout would cancel the
+    /// upload (observed at part 76 of a 340 MB archive). Only bodies over 16 MiB use it.
+    upload_client: reqwest::Client,
 }
 
 impl fmt::Debug for LoopbackHttpTransport {
@@ -471,24 +475,32 @@ impl LoopbackHttpTransport {
         if connect_timeout.is_zero() || read_idle_timeout.is_zero() {
             return Err(TransportFailure::new(TransportFailureKind::Protocol));
         }
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .referer(false)
-            .connect_timeout(connect_timeout)
-            .read_timeout(read_idle_timeout)
-            // No total request timeout: large transfers may legitimately run for a
-            // long time as long as data keeps arriving within read_timeout.
-            .http1_only()
-            .pool_max_idle_per_host(0)
-            .build()
-            .map_err(|_| TransportFailure::new(TransportFailureKind::Protocol))?;
-        Ok(Self { client })
+        let build = |read_timeout: Duration| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .referer(false)
+                .connect_timeout(connect_timeout)
+                .read_timeout(read_timeout)
+                // No total request timeout: large transfers may legitimately run for a
+                // long time as long as data keeps arriving within read_timeout.
+                .http1_only()
+                .pool_max_idle_per_host(0)
+                .build()
+                .map_err(|_| TransportFailure::new(TransportFailureKind::Protocol))
+        };
+        let client = build(read_idle_timeout)?;
+        let upload_client = build(Duration::from_secs(30 * 60))?;
+        Ok(Self {
+            client,
+            upload_client,
+        })
     }
 
     /// 验证 URL、请求头并取回授权头，构造尚未发送的 reqwest 请求。
     fn prepare(
         &self,
+        client: &reqwest::Client,
         request: &HttpRequest,
         credential_source: &mut dyn CredentialSource,
         streaming_body_length: Option<u64>,
@@ -497,7 +509,7 @@ impl LoopbackHttpTransport {
         parse_loopback_request_url(request.url()).map_err(|_| protocol())?;
         let method = reqwest::Method::from_bytes(request.method().as_str().as_bytes())
             .map_err(|_| protocol())?;
-        let mut builder = self.client.request(method, request.url());
+        let mut builder = client.request(method, request.url());
         for (name, value) in request.headers() {
             let lowered = name.to_ascii_lowercase();
             if FORBIDDEN_REQUEST_HEADERS.contains(&lowered.as_str()) {
@@ -574,7 +586,7 @@ impl Transport for LoopbackHttpTransport {
         request: &HttpRequest,
         credential_source: &mut dyn CredentialSource,
     ) -> Result<HttpResponse, TransportFailure> {
-        let builder = self.prepare(request, credential_source, None)?;
+        let builder = self.prepare(&self.client, request, credential_source, None)?;
         let builder = if request.body().is_empty() {
             builder
         } else {
@@ -607,7 +619,7 @@ impl Transport for LoopbackHttpTransport {
         if !request.body().is_empty() {
             return Err(TransportFailure::new(TransportFailureKind::Protocol));
         }
-        let builder = self.prepare(request, credential_source, None)?;
+        let builder = self.prepare(&self.client, request, credential_source, None)?;
         let runtime = new_loopback_runtime()?;
         let result = runtime.block_on(async {
             let mut response = builder
@@ -645,7 +657,12 @@ impl Transport for LoopbackHttpTransport {
         if !request.body().is_empty() {
             return Err(TransportFailure::new(TransportFailureKind::Protocol));
         }
-        let builder = self.prepare(request, credential_source, Some(content_length))?;
+        let client = if content_length > 16 * 1024 * 1024 {
+            &self.upload_client
+        } else {
+            &self.client
+        };
+        let builder = self.prepare(client, request, credential_source, Some(content_length))?;
         let runtime = new_loopback_runtime()?;
         let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Vec<u8>, io::Error>>(8);
         let producer = thread::spawn(move || {

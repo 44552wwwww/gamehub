@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { TaskView } from '../ipc/contracts'
 import { canAttemptCancelTask, canResumeTask, needsLaunchRetry } from '../state/actions'
 import { formatBytes, progressPercent } from '../utils/format'
@@ -126,6 +126,22 @@ const PHASE_TEXT: Record<string, string> = {
 }
 
 const SPINNING_STATES: ReadonlySet<string> = new Set(['RUNNING', 'CHECKING', 'ROLLING_BACK'])
+const clock = ref(Date.now())
+const phaseStartedAt = new Map<string, { at: number }>()
+let clockTimer: ReturnType<typeof setInterval> | null = null
+onMounted(() => {
+  clockTimer = setInterval(() => {
+    clock.value = Date.now()
+  }, 500)
+})
+onBeforeUnmount(() => {
+  if (clockTimer) clearInterval(clockTimer)
+})
+function formatElapsed(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds))
+  const minutes = Math.floor(safe / 60)
+  return `${String(minutes).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`
+}
 
 /**
  * 终态不能只看 FINISHED：先看 error，再看 result 的失败项与已完成步骤。
@@ -168,7 +184,7 @@ const rows = computed(() =>
         : spinning && task.action === 'CLOUD_BACKUP'
           ? '准备上传'
           : ''
-    const activityHint = !spinning
+    let activityHint = !spinning
       ? ''
       : task.action === 'CLOUD_BACKUP'
         ? phaseKey === 'VERIFYING'
@@ -177,6 +193,24 @@ const rows = computed(() =>
             ? '正在打包本地存档，请稍候…'
             : '正在上传存档到云端，请稍候…'
         : '正在处理，请稍候…'
+    // OpenList/WebDAV 不暴露夸克真实上传字节。大文件上传用「已知目标大小 + 已用时间」
+    // 给一个明确的估算（最多到 95%，等独立验证完成后才显示 100%），并在文案标注“约”。
+    let estimatedPercent: number | null = null
+    let estimatedElapsedText = ''
+    let estimatedEtaText = ''
+    if (spinning && task.action === 'CLOUD_BACKUP' && phaseKey === 'UPLOADING' && total > 0) {
+      const phaseKeyForClock = `${task.taskId}:${phaseKey}`
+      let tracked = phaseStartedAt.get(phaseKeyForClock)
+      if (!tracked) {
+        tracked = { at: clock.value }
+        phaseStartedAt.set(phaseKeyForClock, tracked)
+      }
+      const elapsedSeconds = Math.max(0, Math.floor((clock.value - tracked.at) / 1000))
+      const assumedSeconds = Math.max(10, Math.ceil(total / (3.5 * 1024 * 1024)))
+      estimatedPercent = Math.min(95, Math.floor((elapsedSeconds / assumedSeconds) * 100))
+      estimatedElapsedText = formatElapsed(elapsedSeconds)
+      estimatedEtaText = formatElapsed(Math.max(0, assumedSeconds - elapsedSeconds))
+    }
 
     const details: string[] = []
     const result = task.result
@@ -200,8 +234,13 @@ const rows = computed(() =>
       status: outcome ? OUTCOME_TEXT[outcome] : (STATE_TEXT[task.state] ?? task.state),
       phaseText,
       percent,
+      displayPercent: percent ?? estimatedPercent,
+      isEstimated: percent === null && estimatedPercent !== null,
+      estimatedPercent,
+      estimatedElapsedText,
+      estimatedEtaText,
       // 只有已知总量才展示字节与百分比；未知总量不猜测、不显示 0/0。
-      byteText: percent === null ? '' : `${formatBytes(completed)} / ${formatBytes(total)}`,
+      byteText: percent === null ? (estimatedPercent === null ? '' : `目标 ${formatBytes(total)}`) : `${formatBytes(completed)} / ${formatBytes(total)}`,
       icon: spinning ? '' : (outcome ? OUTCOME_ICON[outcome] : (STATE_ICON[task.state] ?? '•')),
       spinning,
       tone,
@@ -242,13 +281,14 @@ const rows = computed(() =>
           <strong class="task-title">{{ row.title }}</strong>
           <span v-if="row.phaseText" class="task-phase">{{ row.phaseText }}</span>
           <span class="task-status">{{ row.status }}</span>
-          <span v-if="row.percent !== null" class="task-percent" :class="`is-${row.tone}`">{{ row.percent }}%</span>
+          <span v-if="row.displayPercent !== null" class="task-percent" :class="`is-${row.tone}`">{{ row.isEstimated ? '≈' : '' }}{{ row.displayPercent }}%</span>
         </div>
         <div
-          v-if="row.percent !== null || row.errorText || row.recoverableText"
+          v-if="row.displayPercent !== null || row.errorText || row.recoverableText"
           class="task-strip-line secondary"
         >
-          <span v-if="row.percent !== null" class="task-bytes">{{ row.byteText }}</span>
+          <span v-if="row.displayPercent !== null" class="task-bytes">{{ row.byteText }}</span>
+          <span v-if="row.estimatedPercent !== null" class="task-bytes">≈ 已用 {{ row.estimatedElapsedText }} · 预计还需 {{ row.estimatedEtaText }}</span>
           <span v-if="row.errorText" class="task-error">{{ row.errorText }}</span>
           <span v-if="row.recoverableText" class="task-recoverable">{{ row.recoverableText }}</span>
         </div>
@@ -259,16 +299,16 @@ const rows = computed(() =>
         <div v-if="row.spinning" class="task-activity">
           <div
             class="task-progress-track"
-            :class="{ 'is-indeterminate': row.percent === null }"
+            :class="{ 'is-indeterminate': row.displayPercent === null }"
             role="progressbar"
             :aria-label="`${row.title} ${row.activityHint}`"
             aria-valuemin="0"
-            :aria-valuemax="row.percent === null ? undefined : 100"
-            :aria-valuenow="row.percent === null ? undefined : row.percent"
+            :aria-valuemax="row.displayPercent === null ? undefined : 100"
+            :aria-valuenow="row.displayPercent === null ? undefined : row.displayPercent"
           >
             <span
               class="task-progress-fill"
-              :style="row.percent === null ? undefined : { width: `${row.percent}%` }"
+              :style="row.displayPercent === null ? undefined : { width: `${row.displayPercent}%` }"
             ></span>
           </div>
           <span v-if="row.activityHint" class="task-activity-hint">{{ row.activityHint }}</span>

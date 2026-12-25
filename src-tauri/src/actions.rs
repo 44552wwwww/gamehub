@@ -2372,7 +2372,10 @@ fn execute_cloud_backup(
             intent,
             emit,
         )?;
-        emit(store.update_progress(task_id, "UPLOADING", 0, 0, Utc::now())?);
+        // Approximate upload progress is time-estimated in TaskStrip from the known
+        // archive size; completed_bytes stays 0 because OpenList/WebDAV exposes no
+        // real Quark upload byte counter.
+        emit(store.update_progress(task_id, "UPLOADING", 0, package.archive_size, Utc::now())?);
         match crate::cloud::upload_snapshot_package(
             &data_dir,
             Some(&binding_id),
