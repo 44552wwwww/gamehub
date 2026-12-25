@@ -6,3 +6,5 @@ coverage/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/.cargo/
+.dev-data/
+.screenshots/

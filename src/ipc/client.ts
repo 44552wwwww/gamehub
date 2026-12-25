@@ -159,5 +159,6 @@ export function errorText(error: unknown): string {
   if (error instanceof IpcBusinessError) return error.message
   if (error instanceof IpcTransportError) return error.message
   if (error instanceof Error) return error.message
+  if (typeof error === 'string' && error.trim()) return error
   return '发生未知错误'
 }

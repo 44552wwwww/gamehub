@@ -8,6 +8,10 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 1420,
     strictPort: true,
+    watch: {
+      // Rust 构建会锁住 target 内 DLL；不能把编译产物交给 Vite 文件监听器。
+      ignored: ['**/src-tauri/**', '**/.dev-data/**', '**/coverage/**'],
+    },
   },
   envPrefix: ['VITE_', 'TAURI_'],
   build: {

@@ -3,11 +3,21 @@ import { invoke } from '@tauri-apps/api/core'
 import {
   IpcBusinessError,
   IpcTransportError,
+  beginEdit,
+  cancelEdit,
   createRequestId,
+  errorText,
   getBootstrap,
   getGame,
   invokeLogical,
   isApiResponse,
+  launchGame,
+  listGames,
+  openLocation,
+  pickLocal,
+  previewArtwork,
+  saveGame,
+  unlinkGame,
   unwrapResponse,
 } from './client'
 import { COMMAND_NAMES, type Bootstrap, type CommandInputMap, type LogicalCommand } from './contracts'
@@ -101,6 +111,44 @@ describe('IPC 命令映射与入参', () => {
     expect(Object.keys((mockedInvoke.mock.calls[0]?.[1] ?? {}) as object)).toEqual(['input'])
     expect(mockedInvoke.mock.calls[0]?.[1]).toEqual({ input: { gameId: 'g1' } })
   })
+
+  it('所有业务封装函数都使用唯一出口并解包 data', async () => {
+    mockedInvoke.mockResolvedValue({ ok: true, data: { accepted: true } })
+    await listGames()
+    await beginEdit({ gameId: null })
+    await cancelEdit({ editId: 'draft-1' })
+    await pickLocal({ editId: 'draft-1', purpose: 'PROGRAM' })
+    await previewArtwork({ editId: 'draft-1', selectionId: 'selection-1' })
+    await saveGame({
+      editId: 'draft-1',
+      gameId: null,
+      expectedRevision: 0,
+      name: '游戏',
+      programSelectionId: 'selection-program',
+      roots: [],
+      appearance: {
+        expectedRevision: 0,
+        poster: { mode: 'KEEP', previewId: null },
+        icon: { mode: 'KEEP', previewId: null },
+        posterFocus: { x: 0.5, y: 0.5 },
+      },
+    })
+    await unlinkGame({ gameId: 'g1', requestId: 'request-1' })
+    await launchGame({ gameId: 'g1', requestId: 'request-2' })
+    await openLocation({ gameId: 'g1' })
+    expect(mockedInvoke.mock.calls.map(([command]) => command)).toEqual([
+      'list_games',
+      'begin_edit',
+      'cancel_edit',
+      'pick_local',
+      'preview_artwork',
+      'save_game',
+      'unlink_game',
+      'launch_game',
+      'open_location',
+    ])
+    expect(mockedInvoke.mock.calls.every(([, args]) => Object.keys(args ?? {}).join() === 'input')).toBe(true)
+  })
 })
 
 describe('统一响应两分支', () => {
@@ -157,5 +205,15 @@ describe('统一响应两分支', () => {
     const ids = new Set(Array.from({ length: 100 }, () => createRequestId()))
     expect(ids.size).toBe(100)
     for (const id of ids) expect(id.startsWith('request-')).toBe(true)
+  })
+
+  it('errorText 只提取错误信息，不把普通对象当成功', () => {
+    expect(errorText(new Error('普通错误'))).toBe('普通错误')
+    expect(errorText('文本错误')).toBe('文本错误')
+    expect(errorText(null)).toBe('发生未知错误')
+    expect(
+      errorText(new IpcBusinessError({ code: 'X', message: '业务错误', next: 'EDIT', taskId: null })),
+    ).toBe('业务错误')
+    expect(errorText(new IpcTransportError('断线'))).toContain('断线')
   })
 })
