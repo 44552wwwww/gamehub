@@ -1,6 +1,7 @@
 mod artwork;
 mod commands;
 mod error;
+pub mod jobs;
 mod models;
 mod path_policy;
 mod persistence;
