@@ -14,17 +14,18 @@ Windows 本地游戏库与存档管理桌面端。技术栈为 Tauri 2 + Vue 3 +
 
 - 第一份已完成：可运行的 Tauri 单窗口、本地登记/编辑/解除登记、配图、启动与策略。
 - 第二份的核心模块已实现并通过临时夹具测试：存档快照与安全解包、恢复回滚、清空/撤销/受控释放、幂等任务日志、卸载只读计划与模拟驱动。
-- 动作编排后端已接入 Tauri：`planAction` / `startAction` / `resumeTask` / `cancelTask` / `listSnapshots` / `listRecoveryItems`（蛇形注册）已与 `jobs`、`saves` 和 `service` 的游戏状态打通。**本地安全动作**（`BACKUP`、`RESTORE`、`RESTORE_AND_LAUNCH`、`CLEAR_LOCAL`、`UNDO_CLEAR`）可真实执行；`OFFLOAD` 因未连接真实网盘、`UNINSTALL` 因真实卸载未获授权，均返回明确的业务错误且不产生任何副作用。
-- 本地存档界面（`feat/actions-ui`）已接入：详情新增“本地存档”入口与弹窗，展示**本地受管快照（仅本机，不是网盘）**、创建时间 / 大小 / 文件数与可撤销清空恢复项；备份、恢复（含恢复并启动）、清空、撤销清空都走 `planAction → 确认 → startAction`，`taskChanged` 驱动 TaskStrip，终态刷新详情 / 快照 / 恢复项 / 列表摘要；重启后停在 `CHECKING` / `WAITING_USER` 的任务提供“继续核对 / 取消（若允许）”。`RESTORE_AND_LAUNCH` 启动失败只提供“仅重试启动”，不重放恢复。`OFFLOAD` / `UNINSTALL` 仍无可用入口，界面只注明尚未启用。
-- 第三份已交付回环 WebDAV 契约、路径/凭据脱敏、先数据包后清单、独立回读校验、只走回环的 HTTP 传输与流式大对象接口；storage 的 HTTP 测试使用 `127.0.0.1` 测试服务器，不等于真实夸克验收。
-- 通过本机 OpenList/WebDAV 专用前缀完成了真实 1 MiB 小文件验证（身份仍未知；写入/回读/下载续传已验证，上传续传未知），并记录了王国之泪真实存档 **ZIP 副本**的子集：32 文件、17,891,183 字节源数据 → 1,379,178 字节 ZIP，云端完整回读 SHA-256 匹配、隔离解包文件树与只读源一致。它们是**独立验证工具的实测**，不是应用已连接网盘。T07 真实适配器、应用内 `OFFLOAD`、云端发现/换机恢复尚未实现，界面保持“网盘：未连接”；2 GiB Full 长测经用户明确决定不执行，所以规格规定的 2 GiB 上线门槛仍未满足。
+- **应用内云端闭环已接通（2026-12-25 最终）**：`planAction` / `startAction` / `resumeTask` / `cancelTask` / `listSnapshots` / `listRecoveryItems` / `connectStorage` / `checkStorage` / `disconnectStorage` / `listCloudSnapshots` / `listCloudGames` / `adoptCloudGame` 已注册并与 `jobs`、`saves`、`service` 打通。`OFFLOAD` 执行冻结打包 → 流式上传 → 新连接完整回读/逐文件解包校验 → 仅在证据匹配后删除本地登记文件；`RESTORE` / `RESTORE_AND_LAUNCH` 可指定云端 `bindingId + snapshotId`；没有登记的新设备可扫描云端游戏、逐个映射 `rootId` 到本机程序/存档目录后恢复。`UNINSTALL` 仍未实现真实卸载，保持拒绝且零副作用。
+- 界面已接入真实网盘连接表单、重新检查、断开绑定、云端游戏扫描与本机路径映射、按游戏的本地/云端快照分区、上传并释放、从云端恢复/恢复并启动。云列表只在 `CONNECTED` 时读取；读取失败显示错误和重试，不伪造快照。默认仍需用户提供本机回环 WebDAV 与专用前缀；不读取浏览器凭证、不显示密码。
+- **应用自身的真实后端端到端已通过**（不是独立 T01 工具）：使用本机 OpenList/WebDAV 与专用合成存档夹具，应用后端真实完成了 OFFLOAD 四步（移除本地 2 文件 9,266 字节）、云端列表可见、云端 RESTORE（恢复 2 文件逐字节一致）、模拟新设备的云端发现与映射 RESTORE。见 [云端闭环验收报告](docs/云端闭环验收报告.md) 与 `docs/evidence/in-app-cloud-e2e/`。
+- 边界：真实验收只操作 `D:\GameHub-TestData\cloud-e2e` 合成夹具，未对用户的真实两款游戏执行 OFFLOAD/删除；2 GiB Full 长测经用户明确决定不执行，因此不写成 2 GiB 通过；OpenList 身份仍未知、上传续传仍未知；真实 UNINSTALL 未实现。OpenList 的 `/quark-open` 目录缓存必须调低/关闭才能即时看到新目录，本机已设为 `cache_expiration=0`；夸克短时间密集请求会限流，应用已放慢重试且绝不重发结果未知的 PUT。
 - T01 回环 WebDAV 验证工具、使用边界与离线自测见 [scripts/t01/README.md](scripts/t01/README.md) 和 [scripts/t01/SELFTEST-REPORT.md](scripts/t01/SELFTEST-REPORT.md)；真实脱敏证据见 [docs/evidence/t01-real-openlist/README.md](docs/evidence/t01-real-openlist/README.md) 与 [docs/evidence/totk-real-save-upload/README.md](docs/evidence/totk-real-save-upload/README.md)。离线 mock 自测不是真实网盘验收。
 
 最终状态、A01–E04 追踪、最终构建与哈希：
 
 - [独立验收与最终状态](docs/独立验收与最终状态.md) — 已完成功能、三层证据、真实限制与需要用户决策的剩余项
 - [验收追踪矩阵](docs/验收追踪矩阵.md) — A01–E04 逐号推断口径、测试证据与未执行项
-- [最终构建报告](docs/最终构建报告.md) 与 [SHA256SUMS](docs/release/SHA256SUMS.txt) — `a7b6ae8` 上实际构建的 MSI / NSIS / exe（均为 NotSigned）
+- [云端闭环验收报告](docs/云端闭环验收报告.md) — 应用内真实闭环证据、界面接入、测试与剩余边界
+- [最终构建报告](docs/最终构建报告.md) 与 [SHA256SUMS](docs/release/SHA256SUMS.txt) — 当前构建产物与哈希（NotSigned）
 - [交付与验收报告](docs/交付与验收报告.md) — 各阶段实现与测试的追加式记录
 
 ## 开发命令
@@ -60,7 +61,7 @@ actions/previews/{previewId}.json  # 不可变的恢复差异预览（带摘要�
 rollback/{taskId}/...            # RESTORE 的 WAL 与旧内容保护副本
 ```
 
-`snapshots/` 下只是应用数据目录里的**本地受管快照**，`listSnapshots` 返回的 `source` 固定为 `LOCAL`；它们不冒充云端快照，也不与网盘绑定混淆。`OFFLOAD` 在接入真实网盘回读证据前一直拒绝。
+`snapshots/` 下只是应用数据目录里的**本地受管快照**，`listSnapshots` 返回的 `source` 固定为 `LOCAL`。云端绑定与 DPAPI 密文位于 `storage/bindings.json`、`storage/credentials/`；云端快照列表来自 `listCloudSnapshots`，下载校验后的缓存位于 `storage/cache/<bindingId>/<gameId>/<snapshotId>/`，不与本地快照混淆。`OFFLOAD` 只有已验证绑定、且上传后完整回读与冻结包全量比对通过才会删除本地登记文件。
 
 解除登记不会删除游戏目录、存档或配图。清空或释放存档也不会删除配图。
 
@@ -71,6 +72,6 @@ rollback/{taskId}/...            # RESTORE 的 WAL 与旧内容保护副本
 3. 任务先持久化再在后台线程执行；进度/终态通过 `taskChanged` 事件或 `getTask` 查询。`requestId` 重放返回原任务；同键改参得到 `REQUEST_CONFLICT`；不同键复用同一计划得到原任务（`created: false`）。
 4. `resumeTask({ taskId })` 只用于重启后的 `CHECKING` / `WAITING_USER` 任务：核对在途步骤、完成尚未写回的状态或重试仅“启动”这类安全剩余步骤，绝不重放清空/恢复/上传；`cancelTask({ taskId })` 只对没有在途意图的保守任务返回 `TASK_CANCELLED`，否则返回 `TASK_CANNOT_CANCEL`。
 5. `RESTORE_AND_LAUNCH` 中恢复成功但启动失败时，任务以 `FINISHED` + `error.code = "LAUNCH_FAILED"`、`error.next = "RETRY_LAUNCH_ONLY"`、`result.launchState = "NOT_LAUNCHED"` 结束；存档已恢复且 `saveState = LOCAL`，仅可调用 `launchGame` 重试启动（不会再次恢复）。
-6. `OFFLOAD` → `CLOUD_NOT_CONNECTED`（`next: CONNECT_STORAGE`）；`UNINSTALL` → `UNINSTALL_NOT_AUTHORIZED`（`next: OPEN_UNINSTALLER`）。两者都不创建计划/任务、不删除文件、不调用卸载器。
+6. `OFFLOAD` 需要已连接网盘并在确认框中勾选 `REMOVE_LOCAL_AFTER_VERIFY`；上传结果未知时只读复查原路径、不重发 PUT；校验失败/源变化保留本地。没有连接或绑定无效时安全拒绝。`UNINSTALL` → `UNINSTALL_NOT_AUTHORIZED`（`next: OPEN_UNINSTALLER`），不创建计划/任务、不删除文件、不调用卸载器。
 
 `pnpm test:ui` 使用本机 Edge 无头实例和仅存在于测试脚本的 IPC 替身，不会显示成真实网盘。
