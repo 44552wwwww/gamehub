@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T14:35:20.286Z",
+  "generatedAt": "2026-12-25T14:50:03.195Z",
   "node": "v24.16.0",
   "browser": "Microsoft Edge headless via playwright-core",
   "edgeExecutable": "msedge.exe",
@@ -72,14 +72,14 @@
       "file": "docs/evidence/ui/01-detail-fallback-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 423116,
+      "bytes": 422980,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/02-list-context-menu-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 424079,
+      "bytes": 423967,
       "viewport": "1120x720"
     },
     {
@@ -114,14 +114,14 @@
       "file": "docs/evidence/ui/06-detail-saved-toast-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 397363,
+      "bytes": 396948,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/07-detail-with-artwork-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 392184,
+      "bytes": 391771,
       "viewport": "1120x720"
     },
     {
@@ -170,7 +170,7 @@
       "file": "docs/evidence/ui/14-detail-900x600.png",
       "width": 900,
       "height": 600,
-      "bytes": 303251,
+      "bytes": 303119,
       "viewport": "900x600"
     },
     {
@@ -205,14 +205,14 @@
       "file": "docs/evidence/ui/19-editor-error-duplicate-program-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 203756,
+      "bytes": 202763,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/20-editor-error-mixed-directory-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 203056,
+      "bytes": 202087,
       "viewport": "1120x720"
     },
     {
@@ -233,7 +233,7 @@
       "file": "docs/evidence/ui/23-local-backup-confirm-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 144530,
+      "bytes": 143982,
       "viewport": "1120x720"
     },
     {
@@ -247,14 +247,14 @@
       "file": "docs/evidence/ui/25-restore-preview-confirm-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 191358,
+      "bytes": 191361,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/26-clear-local-confirm-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 163492,
+      "bytes": 163494,
       "viewport": "1120x720"
     },
     {
@@ -275,14 +275,14 @@
       "file": "docs/evidence/ui/29-task-failure-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 409614,
+      "bytes": 408542,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/30-launch-failed-retry-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 398380,
+      "bytes": 397409,
       "viewport": "1120x720"
     },
     {
@@ -296,7 +296,7 @@
       "file": "docs/evidence/ui/32-recovered-task-cannot-cancel-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 395249,
+      "bytes": 395027,
       "viewport": "1120x720"
     },
     {

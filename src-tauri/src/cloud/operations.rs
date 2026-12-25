@@ -1436,24 +1436,134 @@ fn reconcile_lost_manifest_write(
     manifest_bytes: &[u8],
 ) -> AppResult<PutOutcome> {
     let expected = ExpectedObject::from_bytes(manifest_bytes);
-    let started = Instant::now();
-    loop {
+    // The immutable manifest is small and written with create-only semantics. If
+    // OpenList returns its rate-limit error as HTTP 500, the original PUT may be
+    // rejected (not merely delayed). Never resend the potentially large save.zip from
+    // here; after confirming the manifest is still absent, retry only the same tiny
+    // create-only manifest with slow backoff. A concurrent/late original write makes
+    // the retry fail with 412, which is then satisfied by readback of identical bytes.
+    const RETRY_WAITS_SECS: [u64; 5] = [3, 6, 12, 20, 30];
+    for wait_secs in RETRY_WAITS_SECS {
+        std::thread::sleep(Duration::from_secs(wait_secs));
         match provider.readback(paths.manifest(), &expected) {
-            Ok(readback) => {
-                return Ok(PutOutcome::ConfirmedAfterLostResponse { readback });
+            Ok(readback) => return Ok(PutOutcome::ConfirmedAfterLostResponse { readback }),
+            Err(error) if error.kind() == StorageErrorKind::IntegrityMismatch => {
+                return Err(cloud_storage_error(error));
             }
-            Err(_) if started.elapsed() < Duration::from_secs(120) => {
-                std::thread::sleep(Duration::from_secs(7));
+            Err(error)
+                if error.code() == "OBJECT_NOT_FOUND"
+                    || matches!(
+                        error.kind(),
+                        StorageErrorKind::Retryable
+                            | StorageErrorKind::RateLimited
+                            | StorageErrorKind::UnknownOutcome
+                    ) => {}
+            Err(error) => return Err(cloud_storage_error(error)),
+        }
+        match provider.put(paths.manifest(), manifest_bytes, PutCondition::CreateOnly) {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) if error.code() == "PUT_PRECONDITION_FAILED" => {
+                let readback = provider
+                    .readback(paths.manifest(), &expected)
+                    .map_err(cloud_storage_error)?;
+                return Ok(PutOutcome::AlreadyPresentVerified { readback });
             }
-            Err(_) => {
-                return Err(api_error(
-                    "CLOUD_OUTCOME_UNKNOWN",
-                    "快照清单写入响应丢失，且 120 秒内只读复查原路径仍未确认完整内容；没有重发写入，也没有删除本地文件",
-                    "RECHECK_ORIGINAL_PATH",
-                ))
-            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    StorageErrorKind::Retryable
+                        | StorageErrorKind::RateLimited
+                        | StorageErrorKind::UnknownOutcome
+                ) => {}
+            Err(error) => return Err(cloud_storage_error(error)),
         }
     }
+    Err(api_error(
+        "CLOUD_OUTCOME_UNKNOWN",
+        "快照清单写入被限流或响应异常，已退避核对并仅重试清单 5 次仍未确认；没有重发 save.zip，本地存档未改动",
+        "RECHECK_ORIGINAL_PATH",
+    ))
+}
+
+fn put_manifest_create_only(
+    provider: &mut AppWebDavProvider,
+    paths: &crate::storage::ScopedSnapshotPaths,
+    manifest_bytes: &[u8],
+) -> AppResult<PutOutcome> {
+    let expected = ExpectedObject::from_bytes(manifest_bytes);
+    match provider.put(paths.manifest(), manifest_bytes, PutCondition::CreateOnly) {
+        Ok(outcome) => Ok(outcome),
+        Err(error) if error.code() == "PUT_PRECONDITION_FAILED" => {
+            let readback = provider
+                .readback(paths.manifest(), &expected)
+                .map_err(cloud_storage_error)?;
+            Ok(PutOutcome::AlreadyPresentVerified { readback })
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                StorageErrorKind::UnknownOutcome
+                    | StorageErrorKind::Retryable
+                    | StorageErrorKind::RateLimited
+            ) =>
+        {
+            reconcile_lost_manifest_write(provider, paths, manifest_bytes)
+        }
+        Err(error) => Err(cloud_storage_error(error)),
+    }
+}
+
+/// Crash/restart recovery for an interrupted CLOUD_BACKUP_UPLOAD: do a full readback
+/// of the already-uploaded archive first, and if it is identical to the frozen manifest,
+/// ensure only the small create-only manifest exists. This never re-sends save.zip.
+pub fn ensure_interrupted_cloud_manifest(
+    data_dir: &Path,
+    binding_id: Option<&str>,
+    manifest_bytes: &[u8],
+) -> AppResult<()> {
+    let record = require_operational_binding(data_dir, binding_id)?;
+    let config = config_for_record(&record)?;
+    let manifest = parse_manifest(manifest_bytes, &SaveLimits::default())?;
+    safe_id(&manifest.game_id, "gameId")?;
+    safe_id(&manifest.snapshot_id, "snapshotId")?;
+    if manifest.archive.path != "save.zip" {
+        return Err(api_error(
+            "CLOUD_MANIFEST_INVALID",
+            "待恢复上传的清单 archive.path 不是 save.zip，拒绝补写清单",
+            "REPLAN",
+        ));
+    }
+    let layout = SnapshotLayout::readable(
+        &manifest.game_id,
+        &manifest.snapshot_id,
+        &manifest.game_name,
+        &manifest.created_at,
+    )
+    .map_err(cloud_storage_error)?;
+    let paths = config
+        .scope()
+        .snapshot_paths(&layout)
+        .map_err(cloud_storage_error)?;
+    let mut provider = provider_for_record(data_dir, &record)?;
+    let expected_sha = Sha256Hex::parse(&manifest.archive.sha256).map_err(cloud_storage_error)?;
+    let expected = ExpectedObject {
+        length: manifest.archive.size,
+        sha256: expected_sha,
+        etag: None,
+    };
+    match provider.readback_streaming(paths.archive(), &expected, None) {
+        Ok(_) => {}
+        Err(error) if error.code() == "OBJECT_NOT_FOUND" => {
+            return Err(api_error(
+                "CLOUD_ARCHIVE_NOT_CONFIRMED",
+                "中断的云备份任务在云端尚未确认 save.zip 已完整上传；不会重发大文件上传，请重新预检上传",
+                "REPLAN",
+            ))
+        }
+        Err(error) => return Err(cloud_storage_error(error)),
+    }
+    let _ = put_manifest_create_only(&mut provider, &paths, manifest_bytes)?;
+    Ok(())
 }
 
 /// Stream a locally frozen snapshot package to the bound cloud account. This performs the
@@ -1547,21 +1657,10 @@ pub fn upload_snapshot_package(
         }
         Err(error) => return Err(cloud_storage_error(error)),
     };
-    let manifest_expected = ExpectedObject::from_bytes(manifest_bytes);
-    let manifest_outcome =
-        match provider.put(paths.manifest(), manifest_bytes, PutCondition::CreateOnly) {
-            Ok(outcome) => outcome,
-            Err(error) if error.code() == "PUT_PRECONDITION_FAILED" => {
-                let readback = provider
-                    .readback(paths.manifest(), &manifest_expected)
-                    .map_err(cloud_storage_error)?;
-                PutOutcome::AlreadyPresentVerified { readback }
-            }
-            Err(error) if error.kind() == StorageErrorKind::UnknownOutcome => {
-                reconcile_lost_manifest_write(&mut provider, &paths, manifest_bytes)?
-            }
-            Err(error) => return Err(cloud_storage_error(error)),
-        };
+    // Do not add a fixed delay on the normal success path: the manifest is tiny and
+    // protected by create-only retry/reconciliation below, so a fast connection is not
+    // artificially slowed down just to avoid Quark's rate limiter.
+    let manifest_outcome = put_manifest_create_only(&mut provider, &paths, manifest_bytes)?;
     let outcomes = PublishedSnapshot::from_outcomes(archive_outcome, manifest_outcome);
     let manifest_sha256 = sha256_bytes(manifest_bytes);
     let total_bytes = manifest.total_bytes().unwrap_or(0);

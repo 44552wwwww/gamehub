@@ -279,18 +279,6 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
         <span class="hero-letter">{{ glyph }}</span>
       </div>
       <div class="hero-shade"></div>
-      <button
-        v-if="allows('CHANGE_POSTER')"
-        class="poster-edit"
-        type="button"
-        title="更换海报"
-        @click="emit('changePoster', game.gameId)"
-      >
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
-          <path d="M4 17.5V6.2A2.2 2.2 0 0 1 6.2 4h8.4a2.2 2.2 0 0 1 2.2 2.2v6.3M4 17.5l4.7-4.6a1.5 1.5 0 0 1 2.1 0l2.8 2.8M4 17.5V19a1 1 0 0 0 1 1h6.2M15 15l6 6M21 15l-6 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-        更换海报
-      </button>
       <div class="hero-content">
         <div class="hero-tags">
           <span class="tag" :class="game.installState === 'INSTALLED' ? 'tag-ready' : 'tag-warn'">

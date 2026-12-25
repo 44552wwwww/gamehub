@@ -20,8 +20,9 @@ pub use bindings::{
 };
 pub use operations::{
     check_storage, connect_storage, disconnect_storage, download_cloud_snapshot_to_cache,
-    list_cloud_games, list_cloud_snapshots, read_cloud_manifest, require_operational_binding,
-    seed_storage_binding_from_dpapi_file, storage_provider_display, upload_snapshot_package,
+    ensure_interrupted_cloud_manifest, list_cloud_games, list_cloud_snapshots, read_cloud_manifest,
+    require_operational_binding, seed_storage_binding_from_dpapi_file, storage_provider_display,
+    upload_snapshot_package,
 };
 pub use types::{
     AdoptCloudGameInput, CheckStorageInput, CloudGameInfo, CloudPublishedSnapshot, CloudRootInfo,

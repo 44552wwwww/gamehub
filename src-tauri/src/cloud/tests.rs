@@ -607,3 +607,171 @@ fn corrupt_mismatched_or_illegal_directories_are_skipped_with_warnings() {
         fs::read(&valid.archive_path).unwrap()
     );
 }
+
+#[test]
+fn manifest_rate_limit_is_retried_create_only_without_resending_archive() {
+    let fixture = CloudFixture::new();
+    let package = fixture.build(
+        "game-rate",
+        "限流重试夹具",
+        "snap-rate",
+        "2026-12-25T22:41:08+08:00",
+    );
+    let expected = SnapshotLayout::readable(
+        "game-rate",
+        "snap-rate",
+        "限流重试夹具",
+        "2026-12-25T22:41:08+08:00",
+    )
+    .unwrap();
+    let archive_remote = fixture.snapshot_remote(
+        expected.game_directory(),
+        expected.snapshot_directory(),
+        SNAPSHOT_ARCHIVE_FILE,
+    );
+    let manifest_remote = fixture.snapshot_remote(
+        expected.game_directory(),
+        expected.snapshot_directory(),
+        SNAPSHOT_MANIFEST_FILE,
+    );
+    // Simulate OpenList/Quark returning HTTP 500 "限流" for the first manifest PUT.
+    fixture
+        .server
+        .inject_status_fault("PUT", &manifest_remote, 500);
+
+    let published = fixture.upload(&package);
+    assert_eq!(published.snapshot.snapshot_id, "snap-rate");
+    assert_eq!(
+        fixture.server.stored_body(&manifest_remote),
+        Some(package.manifest_bytes.clone())
+    );
+    assert_eq!(
+        fixture.server.stored_body(&archive_remote),
+        Some(fs::read(&package.archive_path).unwrap())
+    );
+    let put_paths: Vec<String> = fixture
+        .server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "PUT")
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(
+        put_paths.iter().filter(|p| *p == &archive_remote).count(),
+        1
+    );
+    assert_eq!(
+        put_paths.iter().filter(|p| *p == &manifest_remote).count(),
+        2
+    );
+    assert_eq!(put_paths.len(), 3);
+}
+
+#[test]
+fn interrupted_upload_repairs_only_missing_manifest_after_archive_verification() {
+    let fixture = CloudFixture::new();
+    let package = fixture.build(
+        "game-repair",
+        "王国之泪",
+        "snap-repair",
+        "2026-12-25T22:41:08+08:00",
+    );
+    let expected = SnapshotLayout::readable(
+        "game-repair",
+        "snap-repair",
+        "王国之泪",
+        "2026-12-25T22:41:08+08:00",
+    )
+    .unwrap();
+    let archive_remote = fixture.snapshot_remote(
+        expected.game_directory(),
+        expected.snapshot_directory(),
+        SNAPSHOT_ARCHIVE_FILE,
+    );
+    let manifest_remote = fixture.snapshot_remote(
+        expected.game_directory(),
+        expected.snapshot_directory(),
+        SNAPSHOT_MANIFEST_FILE,
+    );
+    // Reproduce the interrupted state: archive fully uploaded, manifest absent.
+    fixture
+        .server
+        .add_file(&archive_remote, &fs::read(&package.archive_path).unwrap());
+    ensure_interrupted_cloud_manifest(fixture.data.path(), None, &package.manifest_bytes).unwrap();
+    assert_eq!(
+        fixture.server.stored_body(&manifest_remote),
+        Some(package.manifest_bytes.clone())
+    );
+    let put_paths: Vec<String> = fixture
+        .server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "PUT")
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(put_paths, vec![manifest_remote]);
+    assert!(!put_paths.contains(&archive_remote));
+    let verified =
+        download_cloud_snapshot_to_cache(fixture.data.path(), None, "game-repair", "snap-repair")
+            .unwrap();
+    assert_eq!(verified.manifest, package.manifest);
+}
+
+#[test]
+fn interrupted_upload_repair_never_resends_archive_when_missing_or_mismatched() {
+    let fixture = CloudFixture::new();
+    let package = fixture.build(
+        "game-repair-missing",
+        "中断夹具",
+        "snap-missing",
+        "2026-12-25T22:41:08+08:00",
+    );
+    let error =
+        ensure_interrupted_cloud_manifest(fixture.data.path(), None, &package.manifest_bytes)
+            .unwrap_err();
+    assert_eq!(error.code, "CLOUD_ARCHIVE_NOT_CONFIRMED");
+    assert!(fixture
+        .server
+        .requests()
+        .iter()
+        .all(|request| request.method != "PUT"));
+
+    let corrupted = fixture.build(
+        "game-repair-corrupt",
+        "中断损坏夹具",
+        "snap-corrupt",
+        "2026-12-25T22:41:08+08:00",
+    );
+    let expected = SnapshotLayout::readable(
+        "game-repair-corrupt",
+        "snap-corrupt",
+        "中断损坏夹具",
+        "2026-12-25T22:41:08+08:00",
+    )
+    .unwrap();
+    let archive_remote = fixture.snapshot_remote(
+        expected.game_directory(),
+        expected.snapshot_directory(),
+        SNAPSHOT_ARCHIVE_FILE,
+    );
+    fixture
+        .server
+        .add_file(&archive_remote, b"different archive bytes");
+    let request_count_before = fixture.server.requests().len();
+    assert!(ensure_interrupted_cloud_manifest(
+        fixture.data.path(),
+        None,
+        &corrupted.manifest_bytes
+    )
+    .is_err());
+    assert_eq!(
+        fixture.server.stored_body(&archive_remote),
+        Some(b"different archive bytes".to_vec())
+    );
+    assert!(fixture
+        .server
+        .requests()
+        .iter()
+        .skip(request_count_before)
+        .all(|request| request.method != "PUT"));
+}

@@ -206,6 +206,19 @@ impl TestDavServer {
         );
     }
 
+    /// Test-only fault injection: return a specific HTTP status for the next matching request.
+    pub(crate) fn inject_status_fault(&self, method: &str, path: &str, status: u16) {
+        self.push_fault(
+            Some(method),
+            Some(path),
+            FaultAction::Status {
+                status,
+                headers: Vec::new(),
+                body: Vec::new(),
+            },
+        );
+    }
+
     fn set_required_authorization(&self, authorization: Option<&str>) {
         self.state.lock().unwrap().required_authorization = authorization.map(str::to_owned);
     }

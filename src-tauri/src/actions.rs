@@ -3553,13 +3553,69 @@ fn verify_open_step(
                         )
                     }
                 };
-            // Read-only reconcile: never resend the upload that may have an unknown outcome.
-            match crate::cloud::download_cloud_snapshot_to_cache(
+            // Read-only reconcile first. Never resend save.zip. If the archive is fully
+            // readable and identical but manifest.json is absent (e.g. the manifest PUT
+            // was rate-limited just before the app restarted), repair only the tiny
+            // create-only manifest after that full archive verification.
+            let mut verified_result = crate::cloud::download_cloud_snapshot_to_cache(
                 &data_dir,
                 Some(&binding_id),
                 &game_id,
                 &snapshot_id,
-            ) {
+            );
+            let mut repaired_manifest = false;
+            if let Err(error) = &verified_result {
+                if error.code == "CLOUD_SNAPSHOT_INCOMPLETE" {
+                    repaired_manifest = true;
+                    match crate::cloud::ensure_interrupted_cloud_manifest(
+                        &data_dir,
+                        Some(&binding_id),
+                        &package.manifest_bytes,
+                    ) {
+                        Ok(()) => {
+                            verified_result = crate::cloud::download_cloud_snapshot_to_cache(
+                                &data_dir,
+                                Some(&binding_id),
+                                &game_id,
+                                &snapshot_id,
+                            );
+                        }
+                        Err(repair_error) => {
+                            if matches!(
+                                repair_error.code.as_str(),
+                                "CLOUD_UNREACHABLE"
+                                    | "CLOUD_RATE_LIMITED"
+                                    | "CLOUD_AUTH_REQUIRED"
+                                    | "CLOUD_CREDENTIAL_UNREADABLE"
+                                    | "CLOUD_CREDENTIAL_MISSING"
+                                    | "CLOUD_OUTCOME_UNKNOWN"
+                            ) {
+                                let waiting = api_error(
+                                    &repair_error.code,
+                                    format!(
+                                        "重启后确认 save.zip 已完整上传，但补写 manifest.json 暂时未成功：{}。没有重发 save.zip，也没有改动本地存档；稍后可再次 resumeTask",
+                                        repair_error.message
+                                    ),
+                                    "RETRY_TASK",
+                                )
+                                .with_task_id(Some(task_id.clone()));
+                                return mark_waiting_user(store, &task_id, waiting, emit);
+                            }
+                            return fail_open_step_unknown(
+                                store,
+                                log,
+                                step,
+                                format!(
+                                    "重启后核对 save.zip 已存在，但补写 manifest.json 未通过：{}；未重发大文件上传，本地存档未改动",
+                                    repair_error.message
+                                ),
+                                emit,
+                            );
+                        }
+                    }
+                }
+            }
+            match verified_result {
                 Ok(verified) if readback_matches_package(&verified, &package) => {
                     let outcome = StepOutcome {
                         retained_items: vec![snapshot_id.clone()],
@@ -3599,7 +3655,7 @@ fn verify_open_step(
                             | "CLOUD_AUTH_REQUIRED"
                             | "CLOUD_CREDENTIAL_UNREADABLE"
                             | "CLOUD_CREDENTIAL_MISSING"
-                    ) =>
+                    ) || (repaired_manifest && error.code == "CLOUD_SNAPSHOT_INCOMPLETE") =>
                 {
                     let waiting = api_error(
                         &error.code,
