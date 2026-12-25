@@ -1,241 +1,122 @@
-﻿{
-    "schemaVersion":  3,
-    "generatedAt":  "2026-12-25 20:35:29 +08:00",
-    "delivery":  "FINAL archive rebuilt from 7354407; supersedes the a7b6ae8 archive which is retained only as history; c5ba500 history retained too",
-    "repository":  "D:\\GameHub",
+{
+    "schemaVersion":  "1.1",
+    "generatedAt":  "2026-12-25T21:46:34.8339499+08:00",
+    "delivery":  "final",
+    "repository":  "https://github.com/44552wwwww/gamehub",
     "branch":  "master",
-    "builtFromHead":  "7354407b5da7edf34d2676340b8aabba9eab5759",
-    "headBeforeBuild":  "7354407b5da7edf34d2676340b8aabba9eab5759",
-    "headAfterBuild":  "7354407b5da7edf34d2676340b8aabba9eab5759",
-    "originMasterAtBuild":  "7354407b5da7edf34d2676340b8aabba9eab5759",
+    "codeCheckpointCommit":  "2d4db3ced0b3f112fd92b36502283d6e24f6b6ef",
+    "documentationCommitAtReport":  "706f7b546c7b84a6ba89cc4360bd6fdeb0b9bc65",
+    "buildStartedAtLocal":  "2026-12-25T21:45:00+08:00",
     "worktreeCleanBeforeBuild":  true,
-    "worktreeCleanAfterBuild":  true,
-    "statusBeforeBuild":  "",
-    "statusAfterBuild":  "",
+    "worktreeChangedDuringBuild":  "docs only; code unchanged",
     "commands":  [
-                     {
-                         "step":  "pnpm tauri build",
-                         "cwd":  "D:\\GameHub",
-                         "start":  "2026-12-25 20:33:54.318 +08:00",
-                         "end":  "2026-12-25 20:34:48.348 +08:00",
-                         "exitCode":  0,
-                         "elapsedSeconds":  54.03,
-                         "log":  "logs/01-tauri-build.log"
-                     }
+                     "pnpm tauri build",
+                     "pnpm typecheck",
+                     "pnpm test:unit",
+                     "pnpm test:ui",
+                     "cargo fmt --check",
+                     "cargo test --lib --locked"
                  ],
-    "installStepNote":  "This rebuild used the already-installed node_modules; pnpm install was not run in this round.",
     "toolchain":  {
-                      "node":  "v24.16.0",
-                      "pnpm":  "10.15.1",
-                      "rustc":  "rustc 1.101.0 (4fe83d837 2026-12-22)",
-                      "cargo":  "cargo 1.101.0 (6b5fa4792 2026-12-16)",
-                      "tauriCli":  "tauri-cli 2.13.1",
-                      "rustup":  "1.29.3",
-                      "os":  "Windows 10.0.26300 x86_64"
+                      "node":  "v22/pnpm 10.15.1",
+                      "tauri":  "2.x",
+                      "os":  "Windows",
+                      "rustc":  "stable MSVC (used existing toolchain)"
                   },
-    "tauriPackages":  {
-                          "tauri":  "2.13.1",
-                          "tauriBuild":  "2.8.1",
-                          "tauriUtils":  "2.11.1",
-                          "wry":  "0.58.2",
-                          "tao":  "0.38.0",
-                          "@tauri-apps/api":  "2.13.0",
-                          "@tauri-apps/cli":  "2.13.1",
-                          "tauriPluginSingleInstance":  "2.5.5"
-                      },
-    "sourceDeltaFromPrevious":  {
-                                    "previousHead":  "a7b6ae88bac19a8bdec342f87af83beaf56ffaa3",
-                                    "currentHead":  "7354407b5da7edf34d2676340b8aabba9eab5759",
-                                    "commits":  [
-                                                    "7354407 fix(actions): verify recovered state and restrict cancellation",
-                                                    "55ea885 docs: finalize verification status and release provenance"
-                                                ],
-                                    "diffStat":  "9 files changed, 1934 insertions(+), 23 deletions(-)",
-                                    "changedFiles":  [
-                                                         "README.md",
-                                                         "docs/release/SHA256SUMS.txt",
-                                                         "docs/release/provenance.json",
-                                                         "\"docs/\\346\\234\\200\\347\\273\\210\\346\\236\\204\\345\\273\\272\\346\\212\\245\\345\\221\\212.md\"",
-                                                         "\"docs/\\347\\213\\254\\347\\253\\213\\351\\252\\214\\346\\224\\266\\344\\270\\216\\346\\234\\200\\347\\273\\210\\347\\212\\266\\346\\200\\201.md\"",
-                                                         "\"docs/\\351\\252\\214\\346\\224\\266\\350\\277\\275\\350\\270\\252\\347\\237\\251\\351\\230\\265.md\"",
-                                                         "src-tauri/src/actions.rs",
-                                                         "src-tauri/src/saves/mod.rs",
-                                                         "src-tauri/src/saves/restore.rs"
-                                                     ],
-                                    "note":  "55ea885 docs: finalize verification status and release provenance; 7354407 fix(actions): verify recovered state and restrict cancellation, touching src-tauri/src/actions.rs, src-tauri/src/saves/mod.rs, src-tauri/src/saves/restore.rs plus docs. No packaging config/dependency/lockfile changes.",
-                                    "reportedVerificationByLead":  "Lead reported independent rerun: 201 Rust tests / 70 Vitest / typecheck / build all pass; this build window did not rerun the tests."
-                                },
+    "testResults":  {
+                        "rustLib":  {
+                                        "passed":  218,
+                                        "failed":  0
+                                    },
+                        "uiSubstitute":  {
+                                             "screenshots":  35,
+                                             "scenarios":  10,
+                                             "engine":  "Edge headless + in-memory IPC mock",
+                                             "checks":  376
+                                         },
+                        "vitest":  {
+                                       "tests":  75,
+                                       "files":  9,
+                                       "passed":  75
+                                   }
+                    },
+    "realCloud":  {
+                      "fixture":  "D:\\\\GameHub-TestData\\\\cloud-e2e\\\\1798205020",
+                      "newDevice":  {
+                                        "discoveryWarnings":  3,
+                                        "discoveryGames":  1,
+                                        "mappedRestoreState":  "FINISHED",
+                                        "exactBytes":  true,
+                                        "restoredFiles":  2
+                                    },
+                      "gameId":  "game-cloud-e2e-1798205020",
+                      "cloudRestore":  {
+                                           "exactBytes":  true,
+                                           "restoredBytes":  9266,
+                                           "taskState":  "FINISHED",
+                                           "restoredFiles":  2
+                                       },
+                      "kind":  "GameHub in-app Rust backend against real loopback OpenList/Quark WebDAV, synthetic fixture only",
+                      "offload":  {
+                                      "cloudSnapshots":  1,
+                                      "completedSteps":  [
+                                                             "offload-package-1",
+                                                             "offload-upload-1",
+                                                             "offload-readback-1",
+                                                             "offload-remove-local-1"
+                                                         ],
+                                      "taskState":  "FINISHED",
+                                      "removedBytes":  9266
+                                  },
+                      "evidence":  "docs/evidence/in-app-cloud-e2e/",
+                      "snapshotId":  "snap-d438c5f0-f51d-49f8-b0d1-ac3bfd0a55b8"
+                  },
     "artifacts":  [
                       {
-                          "filename":  "gamehub.exe",
-                          "releasePath":  "D:\\GameHub-env\\release\\final\\gamehub.exe",
-                          "sourcePath":  "D:\\GameHub\\src-tauri\\target\\release\\gamehub.exe",
-                          "bytes":  12574720,
-                          "lastWrite":  "2026-12-25 20:34:48.320",
-                          "sha256":  "ab39f2504896911ab955e6b60aa41744ea0f3f93032ed510470fb4fc5b835bae",
-                          "authenticodeStatus":  "NotSigned",
-                          "fileVersion":  "0.1.0",
-                          "productVersion":  "0.1.0",
-                          "productName":  "GameHub",
-                          "fileDescription":  "GameHub",
-                          "companyName":  "gamehub"
+                          "name":  "gamehub.exe",
+                          "path":  "D:\\GameHub-env\\release\\final\\gamehub.exe",
+                          "bytes":  14360576,
+                          "sha256":  "9e7ac0ca2d56ec910513be6a58737541516a9baac0b2ac96bf20f6b27aff7114",
+                          "authenticode":  "NotSigned"
                       },
                       {
-                          "filename":  "GameHub_0.1.0_x64_en-US.msi",
-                          "releasePath":  "D:\\GameHub-env\\release\\final\\GameHub_0.1.0_x64_en-US.msi",
-                          "sourcePath":  "D:\\GameHub\\src-tauri\\target\\release\\bundle\\msi\\GameHub_0.1.0_x64_en-US.msi",
-                          "bytes":  4632576,
-                          "lastWrite":  "2026-12-25 20:34:38.674",
-                          "sha256":  "c25bda7ac0924d8e0b37dd45947548809395bb364bbc48f9048f0bc036b9ebb7",
-                          "authenticodeStatus":  "NotSigned",
-                          "fileVersion":  null,
-                          "productVersion":  null,
-                          "productName":  null,
-                          "fileDescription":  null,
-                          "companyName":  null
+                          "name":  "GameHub_0.1.0_x64_en-US.msi",
+                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.1.0_x64_en-US.msi",
+                          "bytes":  5283840,
+                          "sha256":  "f976a39ef4061ed58ff0d2f935cdfb39619eb0f1fb8e61d4d98c22ef92a318f4",
+                          "authenticode":  "NotSigned"
                       },
                       {
-                          "filename":  "GameHub_0.1.0_x64-setup.exe",
-                          "releasePath":  "D:\\GameHub-env\\release\\final\\GameHub_0.1.0_x64-setup.exe",
-                          "sourcePath":  "D:\\GameHub\\src-tauri\\target\\release\\bundle\\nsis\\GameHub_0.1.0_x64-setup.exe",
-                          "bytes":  3262237,
-                          "lastWrite":  "2026-12-25 20:34:48.281",
-                          "sha256":  "ed553923244f32a4c0538ee7d20c1dd591a431d602c314362664464cc512ff72",
-                          "authenticodeStatus":  "NotSigned",
-                          "fileVersion":  "0.1.0",
-                          "productVersion":  "0.1.0",
-                          "productName":  "GameHub",
-                          "fileDescription":  "GameHub",
-                          "companyName":  ""
+                          "name":  "GameHub_0.1.0_x64-setup.exe",
+                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.1.0_x64-setup.exe",
+                          "bytes":  3717645,
+                          "sha256":  "6224006ade1541eaff2974eb5d9c7fdbc3986fd38340a7a3a17a0007ee5349b2",
+                          "authenticode":  "NotSigned"
                       }
                   ],
-    "authenticode":  {
-                         "allNotSigned":  true,
-                         "note":  "No certificate configured; Get-AuthenticodeSignature for all three artifacts reports NotSigned. No signing was performed."
-                     },
-    "msiMetadata":  {
-                        "ProductName":  "GameHub",
-                        "ProductVersion":  "0.1.0",
-                        "Manufacturer":  "gamehub",
-                        "ProductLanguage":  "1033",
-                        "ALLUSERS":  "1",
-                        "ProductCode":  "{925A64D5-DE39-49C8-9671-89453DA745E5}",
-                        "UpgradeCode":  "{291C9268-3308-54BD-B4E0-57AD42CF9676}"
-                    },
-    "distFiles":  [
-                      {
-                          "path":  "assets\\index-B_okrTFN.js",
-                          "bytes":  157783,
-                          "lastWrite":  "2026-12-25 20:33:59.913",
-                          "sha256":  "a1dbe32dc8b05101f137ff66d1404e75e1e59c1286cb5c917c03c818fa0458b0"
-                      },
-                      {
-                          "path":  "assets\\index-B_okrTFN.js.map",
-                          "bytes":  881155,
-                          "lastWrite":  "2026-12-25 20:33:59.914",
-                          "sha256":  "687fdffc794d3bf970276273498b44168af369d1e64fccf2b76036b8ff562e5d"
-                      },
-                      {
-                          "path":  "assets\\index-TZduzSNM.css",
-                          "bytes":  34885,
-                          "lastWrite":  "2026-12-25 20:33:59.913",
-                          "sha256":  "3b2b4f87b97cec89e27133c78d17380fb0da046007812f668957d5196866ee1e"
-                      },
-                      {
-                          "path":  "index.html",
-                          "bytes":  442,
-                          "lastWrite":  "2026-12-25 20:33:59.913",
-                          "sha256":  "b04e35f18a9f9a0cba325d3814042cab3f5426dcbebf34cc87b1e76209a4fb38"
-                      }
-                  ],
-    "distIdenticalToPrevious":  true,
-    "comparisonToA7b6ae8":  [
-                                {
-                                    "filename":  "gamehub.exe",
-                                    "previousSha256":  "bf5005fd3cc8cbdc17111ebd17abf8747fcdb8db42630b9f49ad723ff0e1f852",
-                                    "newSha256":  "ab39f2504896911ab955e6b60aa41744ea0f3f93032ed510470fb4fc5b835bae",
-                                    "identical":  false,
-                                    "previousBytes":  12553728,
-                                    "newBytes":  12574720,
-                                    "sizeDelta":  20992,
-                                    "sizeIdentical":  false
-                                },
-                                {
-                                    "filename":  "GameHub_0.1.0_x64_en-US.msi",
-                                    "previousSha256":  "7f9e355071a3afeb66ded9661190ff259feba4277d5907eec4b55b548520d6dc",
-                                    "newSha256":  "c25bda7ac0924d8e0b37dd45947548809395bb364bbc48f9048f0bc036b9ebb7",
-                                    "identical":  false,
-                                    "previousBytes":  4628480,
-                                    "newBytes":  4632576,
-                                    "sizeDelta":  4096,
-                                    "sizeIdentical":  false
-                                },
-                                {
-                                    "filename":  "GameHub_0.1.0_x64-setup.exe",
-                                    "previousSha256":  "bf8d6e0ebd82f0f5029ddf073ea05586693912d2a123798f00265bfb87c8978e",
-                                    "newSha256":  "ed553923244f32a4c0538ee7d20c1dd591a431d602c314362664464cc512ff72",
-                                    "identical":  false,
-                                    "previousBytes":  3252089,
-                                    "newBytes":  3262237,
-                                    "sizeDelta":  10148,
-                                    "sizeIdentical":  false
-                                }
-                            ],
-    "comparisonSummary":  "All three artifact SHA-256 values changed vs a7b6ae8 and all three byte sizes changed (exe +20,992 B; MSI +4,096 B; NSIS +10,148 B). Frontend dist file hashes are identical. MSI ProductCode changed again. Source delta includes the security fix 7354407 and docs 55ea885; no packaging config change.",
-    "artifactsIdenticalToPrevious":  false,
-    "previousArchive":  {
-                            "builtFromHead":  "a7b6ae88bac19a8bdec342f87af83beaf56ffaa3",
-                            "directory":  "history/a7b6ae8",
-                            "provenance":  "history/a7b6ae8/provenance.json",
-                            "sums":  "history/a7b6ae8/SHA256SUMS.txt",
-                            "report":  "history/a7b6ae8/FINAL_BUILD_REPORT.a7b6ae8.md",
-                            "artifactsDirectory":  "history/a7b6ae8/artifacts",
-                            "status":  "superseded; retained as history only and NOT the current delivery provenance",
-                            "sha256ByFilename":  {
-                                                     "gamehub.exe":  "bf5005fd3cc8cbdc17111ebd17abf8747fcdb8db42630b9f49ad723ff0e1f852",
-                                                     "GameHub_0.1.0_x64_en-US.msi":  "7f9e355071a3afeb66ded9661190ff259feba4277d5907eec4b55b548520d6dc",
-                                                     "GameHub_0.1.0_x64-setup.exe":  "bf8d6e0ebd82f0f5029ddf073ea05586693912d2a123798f00265bfb87c8978e"
-                                                 }
-                        },
-    "earlierArchives":  [
-                            {
-                                "builtFromHead":  "c5ba500c61291fb815158d615407325c754d5050",
-                                "directory":  "history/c5ba500",
-                                "status":  "superseded; retained as history only"
-                            }
-                        ],
     "smokeTest":  {
-                      "exePath":  "D:\\GameHub-env\\release\\final\\gamehub.exe",
-                      "dataDir":  "D:\\GameHub-env\\release\\smoke-data",
-                      "startedAt":  "2026-12-25 20:35:14.680 +08:00",
-                      "endedAt":  "2026-12-25 20:35:19.604 +08:00",
-                      "ownPid":  37696,
-                      "aliveAfter4s":  true,
-                      "windowTitleAfter4s":  "GameHub",
-                      "mainWindowHandleAfter4s":  17304908,
-                      "stoppedOnlyOwnPid":  true,
-                      "otherNewGameHubProcesses":  0,
-                      "smokeDataFileCount":  0,
-                      "smokeDataDirExists":  true,
-                      "note":  "Final exe was launched for 4 seconds with GAMEHUB_DATA_DIR=D:\\GameHub-env\\release\\smoke-data; only the self-started PID was stopped. No installer was run; no personal game directory was touched. WebView2 uses its standard identifier profile under %LOCALAPPDATA%\\com.gamehub.desktop.",
-                      "log":  "logs/03-smoke-exe.txt"
+                      "mainWindowTitle":  "GameHub",
+                      "remainingProcesses":  0,
+                      "isolatedDataDir":  "D:\\\\GameHub-env\\\\release\\\\smoke-data\\\\cloud-final-20261225",
+                      "aliveAfterSeconds":  5,
+                      "pid":  22616,
+                      "isolatedDataEntries":  0,
+                      "testedAt":  "2026-12-25T21:46:27.4328360+08:00"
                   },
+    "limitations":  [
+                        "2 GiB Full long test not executed by explicit user decision; not claimed passed",
+                        "No real user BotW/TotK saves deleted or restored; all real-cloud actions used synthetic fixture under D:\\\\GameHub-TestData",
+                        "Native WebView2 click interaction not CUA-tested; UI baseline uses Edge headless mock plus Vitest component/state tests",
+                        "OpenList identity unknown; upload resume unknown; real UNINSTALL not implemented/authorized",
+                        "Quark/OpenList rate limiting observed; app fails safe and never resends a PUT with unknown outcome"
+                    ],
     "logs":  {
-                 "preBuildState":  "logs/00-pre-build-state.json",
-                 "build":  "logs/01-tauri-build.log",
-                 "buildMeta":  "logs/01-tauri-build.meta.json",
-                 "postBuildObservation":  "logs/02-post-build-observation.json",
-                 "smoke":  "logs/03-smoke-exe.txt",
-                 "smokeJson":  "logs/03-smoke-exe.json",
-                 "historyA7b6ae8":  "history/a7b6ae8",
-                 "historyC5ba500":  "history/c5ba500"
-             },
-    "notes":  [
-                  "This archive was built from clean master 7354407b5da7edf34d2676340b8aabba9eab5759; HEAD and origin/master were equal at the start check and the worktree stayed clean after the build.",
-                  "Only ignored build/test outputs changed: coverage/, dist/, node_modules/, scripts/t01/.t01/, src-tauri/gen/, src-tauri/target/.",
-                  "All three artifact SHA-256 hashes differ from the previous a7b6ae8 archive and all three byte sizes differ; the MSI ProductCode differs too. This build is not byte-reproducible; publish only the hashes listed here.",
-                  "Hashes in SHA256SUMS.txt were verified against copied files after copying.",
-                  "No code signing was performed; all artifacts are NotSigned. Installers were not installed; no uninstall, network or business acceptance tests were performed.",
-                  "Previous a7b6ae8 record and artifacts are preserved under history/a7b6ae8/ and earlier c5ba500 under history/c5ba500/; neither is the current delivery archive."
-              ]
+                 "smoke":  [
+                               "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\04-smoke-final.json"
+                           ],
+                 "realE2e":  "docs/evidence/in-app-cloud-e2e/",
+                 "build":  "D:\\\\GameHub-env\\\\logs\\\\final-cloud-build.log",
+                 "rustUnit":  "D:\\\\GameHub-env\\\\logs\\\\cloud-unit-final.log",
+                 "ui":  "D:\\\\GameHub-env\\\\logs\\\\ui-cloud-integration-2.log"
+             }
 }
