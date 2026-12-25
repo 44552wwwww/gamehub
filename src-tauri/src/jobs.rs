@@ -1388,9 +1388,15 @@ impl JobStore {
                     TaskOutcome::Cancelled => "任务已取消",
                     TaskOutcome::Succeeded => unreachable!(),
                 };
-                let mut error = record.view.error.clone().unwrap_or_else(|| {
+                // 取消是一个明确的结果：不能把中断/等待用户时留下的旧错误（例如
+                // TASK_INTERRUPTED）继续当作终态原因，否则界面会把“已取消”误读成可恢复错误。
+                let mut error = if outcome == TaskOutcome::Cancelled {
                     ApiError::new(fallback_code, fallback_message, "REVIEW_RESULT")
-                });
+                } else {
+                    record.view.error.clone().unwrap_or_else(|| {
+                        ApiError::new(fallback_code, fallback_message, "REVIEW_RESULT")
+                    })
+                };
                 if error.task_id.is_none() {
                     error.task_id = Some(task_id.to_owned());
                 }

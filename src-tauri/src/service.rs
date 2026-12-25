@@ -16,6 +16,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 struct Selection {
@@ -51,11 +52,11 @@ enum AssetPlan {
 }
 
 pub struct AppService {
-    data_dir: PathBuf,
-    library: Option<LibraryFile>,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) library: Option<LibraryFile>,
     startup_error: Option<ApiError>,
     sessions: HashMap<String, EditSession>,
-    jobs: Option<JobStore>,
+    pub(crate) jobs: Option<Arc<JobStore>>,
     processes: Box<dyn ProcessService>,
     tracked: HashMap<String, TrackedProcess>,
     process_store_error: Option<ApiError>,
@@ -119,6 +120,8 @@ fn compute_policy(
     save_state: SaveState,
     cloud_state: CloudState,
     storage_connected: bool,
+    has_local_snapshot: bool,
+    has_recovery: bool,
 ) -> (PrimaryAction, Vec<GameAction>) {
     if matches!(process_state, ProcessState::Running | ProcessState::Unknown) {
         return (PrimaryAction::Running, vec![GameAction::Running]);
@@ -155,15 +158,20 @@ fn compute_policy(
 
     let mut allowed = vec![primary_as_action(primary)];
     allowed.append(&mut extras);
-    if primary == PrimaryAction::Launch && storage_connected {
-        allowed.extend([
-            GameAction::Backup,
-            GameAction::Offload,
-            GameAction::ClearLocal,
-        ]);
-    }
-    if primary == PrimaryAction::StartNew && storage_connected {
+    // 本地备份、清空与恢复只依赖本机事实，不等待网盘连接。是否真的可执行仍由
+    // planAction 的预检（扫描非空、快照可用、恢复项仍有效）再次校验。
+    if matches!(save_state, SaveState::Local | SaveState::NewGame) {
         allowed.push(GameAction::Backup);
+        allowed.push(GameAction::ClearLocal);
+    }
+    if has_local_snapshot {
+        allowed.push(GameAction::Restore);
+    }
+    if has_recovery && matches!(save_state, SaveState::Local | SaveState::NewGame) {
+        allowed.push(GameAction::UndoClear);
+    }
+    if storage_connected && save_state == SaveState::Local {
+        allowed.push(GameAction::Offload);
     }
     if primary == PrimaryAction::RestoreAndLaunch {
         allowed.push(GameAction::Restore);
@@ -171,7 +179,13 @@ fn compute_policy(
     if primary == PrimaryAction::ConnectStorage {
         allowed.push(GameAction::FindBackup);
     }
-    (primary, allowed)
+    let mut deduped = Vec::with_capacity(allowed.len());
+    for action in allowed {
+        if !deduped.contains(&action) {
+            deduped.push(action);
+        }
+    }
+    (primary, deduped)
 }
 
 fn pick_dialog(purpose: PickPurpose) -> Option<PathBuf> {
@@ -268,7 +282,7 @@ impl AppService {
         }
         let jobs = if startup_error.is_none() {
             match JobStore::open(&data_dir) {
-                Ok(store) => Some(store),
+                Ok(store) => Some(Arc::new(store)),
                 Err(failure) => {
                     startup_error = Some(failure);
                     None
@@ -292,7 +306,7 @@ impl AppService {
         service
     }
 
-    fn check_ready(&self) -> AppResult<()> {
+    pub(crate) fn check_ready(&self) -> AppResult<()> {
         if let Some(failure) = &self.startup_error {
             return Err(failure.clone());
         }
@@ -306,12 +320,96 @@ impl AppService {
         Ok(())
     }
 
-    fn jobs(&self) -> AppResult<&JobStore> {
+    pub(crate) fn jobs(&self) -> AppResult<&Arc<JobStore>> {
         self.jobs.as_ref().ok_or_else(|| {
             self.startup_error.clone().unwrap_or_else(|| {
                 error("JOBS_UNAVAILABLE", "任务日志当前不可用", "RETRY_OR_RESTORE")
             })
         })
+    }
+
+    /// 供后台动作线程持有的任务日志句柄（内部有独立互斥锁）。
+    pub(crate) fn job_store(&self) -> AppResult<Arc<JobStore>> {
+        Ok(Arc::clone(self.jobs()?))
+    }
+
+    /// 读取登记的只读副本；动作线程在释放服务锁后使用它做文件操作。
+    pub(crate) fn stored_game(&self, game_id: &str) -> AppResult<StoredGame> {
+        self.library
+            .as_ref()
+            .and_then(|library| {
+                library
+                    .games
+                    .iter()
+                    .find(|game| game.game_id == game_id)
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                error(
+                    "GAME_NOT_FOUND",
+                    "这款游戏已不在本机登记中",
+                    "REFRESH_LIBRARY",
+                )
+            })
+    }
+
+    /// 动作预检用：除“确认已停止”以外的所有进程状态都拒绝开始存档动作。
+    /// 沿用 QA 加固后的保守语义，运行中/无法核对/追踪文件损坏分别返回明确错误码，
+    /// 不把 UNKNOWN 当作已退出，也不把动作前的旧错误吞掉。
+    pub(crate) fn ensure_action_process_available(&mut self, game_id: &str) -> AppResult<()> {
+        self.reap_processes();
+        if let Some(failure) = &self.process_store_error {
+            return Err(failure.clone());
+        }
+        match self.process_state_for(game_id) {
+            ProcessState::Stopped => Ok(()),
+            ProcessState::Running => Err(error(
+                "GAME_RUNNING",
+                "游戏正在运行，退出游戏后才能开始存档动作",
+                "WAIT_OR_EXIT",
+            )),
+            ProcessState::Unknown => Err(error(
+                "PROCESS_STATE_UNKNOWN",
+                "无法确认游戏是否已退出；请先核对运行状态，GameHub 不会自动结束进程",
+                "CHECK_RUNNING_STATE",
+            )),
+        }
+    }
+
+    /// 该游戏当前是否有未结束任务（用于阻止编辑登记/启动与动作互相踩踏）。
+    pub(crate) fn active_task_id(&self, game_id: &str) -> AppResult<Option<String>> {
+        let Some(store) = &self.jobs else {
+            return Ok(None);
+        };
+        Ok(store
+            .list_tasks()?
+            .into_iter()
+            .find(|task| task.game_id == game_id && task.state != TaskState::Finished)
+            .map(|task| task.task_id))
+    }
+
+    /// 动作线程把业务结果写回 `library.json`；落盘失败时不改内存库并返回错误，
+    /// 调用方必须据此进入等待用户状态，不能把任务标成成功。
+    pub(crate) fn update_save_state(
+        &mut self,
+        game_id: &str,
+        save_state: SaveState,
+    ) -> AppResult<GameDetail> {
+        self.reap_processes();
+        self.check_ready()?;
+        self.stored_game(game_id)?;
+        let mut library = self.library.as_ref().expect("checked ready").clone();
+        let index = Self::find_game_index(&library, game_id).expect("stored_game checked");
+        if library.games[index].save_state == save_state {
+            return Ok(self.detail_from_stored(&library.games[index]));
+        }
+        library.games[index].save_state = save_state;
+        library.games[index].revision = library.games[index].revision.saturating_add(1);
+        library.games[index].updated_at = now_rfc3339();
+        persistence::save_library(&self.data_dir, &library)?;
+        self.library = Some(library);
+        let updated = self.library.as_ref().expect("library saved");
+        Ok(self.detail_from_stored(&updated.games[index]))
     }
 
     /// 启动时由外壳消费一次：只返回保守恢复产生的事件，不会重新执行任何副作用。
@@ -322,7 +420,7 @@ impl AppService {
             .unwrap_or_default()
     }
 
-    fn reap_processes(&mut self) {
+    pub(crate) fn reap_processes(&mut self) {
         if self.process_store_error.is_some() {
             return;
         }
@@ -429,12 +527,17 @@ impl AppService {
         let process_state = self.process_state_for(&stored.game_id);
         let storage_connected = false;
         let cloud_state = CloudState::Disconnected;
+        let has_local_snapshot =
+            crate::actions::has_local_snapshots(&self.data_dir, &stored.game_id);
+        let has_recovery = crate::actions::has_available_recovery(&self.data_dir, &stored.game_id);
         let (primary_action, allowed_actions) = compute_policy(
             install_state,
             process_state,
             stored.save_state,
             cloud_state,
             storage_connected,
+            has_local_snapshot,
+            has_recovery,
         );
         GameSummary {
             game_id: stored.game_id.clone(),
@@ -926,6 +1029,9 @@ impl AppService {
         let existing = existing_index.map(|index| &library_before.games[index]);
         if let Some(previous) = existing {
             self.ensure_process_available(&previous.game_id)?;
+            if let Some(task_id) = self.active_task_id(&previous.game_id)? {
+                return Err(crate::actions::task_busy_error(&task_id));
+            }
             if previous.revision != input.expected_revision
                 || input.appearance.expected_revision != input.expected_revision
             {
@@ -1186,6 +1292,9 @@ impl AppService {
             )
         })?;
         self.ensure_process_available(&input.game_id)?;
+        if let Some(task_id) = self.active_task_id(&input.game_id)? {
+            return Err(crate::actions::task_busy_error(&task_id));
+        }
         let mut next_library = library_before;
         next_library.games.remove(index);
         persistence::save_library(&self.data_dir, &next_library)?;
@@ -1203,21 +1312,18 @@ impl AppService {
     pub fn launch_game(&mut self, input: RequestInput) -> AppResult<LaunchGameResult> {
         self.reap_processes();
         self.check_ready()?;
-        let stored = self
-            .library
-            .as_ref()
-            .expect("checked ready")
-            .games
-            .iter()
-            .find(|game| game.game_id == input.game_id)
-            .cloned()
-            .ok_or_else(|| {
-                error(
-                    "GAME_NOT_FOUND",
-                    "这款游戏已不在本机登记中",
-                    "REFRESH_LIBRARY",
-                )
-            })?;
+        let stored = self.stored_game(&input.game_id)?;
+        if let Some(task_id) = self.active_task_id(&stored.game_id)? {
+            return Err(crate::actions::task_busy_error(&task_id));
+        }
+        let _request_id = input.request_id;
+        self.launch_registered(&stored)
+    }
+
+    /// 真正启动已登记程序。只给公开 `launch_game`（有活跃任务保护）和动作线程
+    /// （`RESTORE_AND_LAUNCH` 在自己的任务内）调用。
+    pub(crate) fn launch_registered(&mut self, stored: &StoredGame) -> AppResult<LaunchGameResult> {
+        self.reap_processes();
         self.ensure_process_available(&stored.game_id)?;
         match stored.save_state {
             SaveState::Offloaded | SaveState::Missing => {
@@ -1295,9 +1401,8 @@ impl AppService {
         // The pending record is already durable. If this update cannot be saved, the
         // current session still tracks the child and the next restart stays conservative.
         let _ = self.persist_tracking();
-        let _request_id = input.request_id;
         Ok(LaunchGameResult {
-            game_id: stored.game_id,
+            game_id: stored.game_id.clone(),
             launched: true,
             pid: Some(pid),
             process_state: ProcessState::Running,
@@ -2161,6 +2266,8 @@ mod tests {
             SaveState::Offloaded,
             CloudState::Disconnected,
             false,
+            false,
+            false,
         );
         assert_eq!(primary, PrimaryAction::ConnectStorage);
         assert!(allowed.contains(&GameAction::FindBackup));
@@ -2173,6 +2280,8 @@ mod tests {
             SaveState::NewGame,
             CloudState::Disconnected,
             false,
+            false,
+            false,
         );
         assert_eq!(primary, PrimaryAction::StartNew);
         assert!(allowed.contains(&GameAction::StartNew));
@@ -2182,6 +2291,8 @@ mod tests {
             ProcessState::Running,
             SaveState::Local,
             CloudState::Disconnected,
+            false,
+            false,
             false,
         );
         assert_eq!(primary, PrimaryAction::Running);
@@ -2372,6 +2483,8 @@ mod tests {
                 ProcessState::Stopped,
                 without_roots.save_state,
                 without_roots.cloud_state,
+                false,
+                false,
                 false,
             );
             match state {

@@ -15,18 +15,27 @@ import {
   type GetRequestInput,
   type GetTaskInput,
   type LaunchGameResult,
+  type ListRecoveryItemsInput,
+  type ListRecoveryItemsResult,
   type ListGamesResult,
+  type ListSnapshotsInput,
+  type ListSnapshotsResult,
   type LogicalCommand,
   type OpenLocationInput,
   type OpenLocationResult,
   type PickLocalInput,
   type PickLocalResult,
+  type PlanActionInput,
+  type PlanActionResult,
   type PreviewArtworkInput,
   type RequestInput,
   type RequestView,
   type SaveGameInput,
   type SaveGameResult,
+  type StartActionInput,
+  type StartActionResult,
   type TaskView,
+  type TaskIdInput,
   type UnlinkGameInput,
   type UnlinkGameResult,
 } from './contracts'
@@ -157,6 +166,36 @@ export async function getTask(input: GetTaskInput): Promise<TaskView> {
 
 export async function getRequest(input: GetRequestInput): Promise<RequestView> {
   return invokeLogical('getRequest', input)
+}
+
+export async function planAction(input: PlanActionInput): Promise<PlanActionResult> {
+  return invokeLogical('planAction', input)
+}
+
+/** 受理并后台执行。返回时任务已持久化；进度/终态通过 `taskChanged` 事件（或 getTask）观察。 */
+export async function startAction(input: StartActionInput): Promise<StartActionResult> {
+  return invokeLogical('startAction', input)
+}
+
+/**
+ * 只恢复核对 / 必要的剩余安全步骤，不会重放删除、上传或恢复。
+ * 返回的是进入后台核对前的任务视图；后续变化通过 `taskChanged` 事件观察。
+ */
+export async function resumeTask(input: TaskIdInput): Promise<TaskView> {
+  return invokeLogical('resumeTask', input)
+}
+
+/** 只有可以安全取消的保守任务才会结束为 TASK_CANCELLED；否则抛 `TASK_CANNOT_CANCEL`。 */
+export async function cancelTask(input: TaskIdInput): Promise<TaskView> {
+  return invokeLogical('cancelTask', input)
+}
+
+export async function listRecoveryItems(input: ListRecoveryItemsInput): Promise<ListRecoveryItemsResult> {
+  return invokeLogical('listRecoveryItems', input)
+}
+
+export async function listSnapshots(input: ListSnapshotsInput): Promise<ListSnapshotsResult> {
+  return invokeLogical('listSnapshots', input)
 }
 
 export function createRequestId(): string {

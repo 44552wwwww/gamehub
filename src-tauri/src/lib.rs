@@ -1,3 +1,4 @@
+pub mod actions;
 mod artwork;
 mod commands;
 mod error;
@@ -11,14 +12,15 @@ pub mod saves;
 mod service;
 pub mod storage;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
 pub use error::{ApiError, ApiResponse, AppResult};
 pub use service::AppService;
 
 pub struct AppState {
-    pub service: Mutex<AppService>,
+    /// 动作线程与 Tauri 命令共享同一个服务；线程只在写回 `library.json` 状态或启动游戏时短暂加锁。
+    pub service: Arc<Mutex<AppService>>,
 }
 
 pub fn run() {
@@ -33,7 +35,7 @@ pub fn run() {
         .setup(|app| {
             let service = AppService::open_default().map_err(std::io::Error::other)?;
             app.manage(AppState {
-                service: Mutex::new(service),
+                service: Arc::new(Mutex::new(service)),
             });
             let recovered_events = {
                 let state = app.state::<AppState>();
@@ -59,6 +61,12 @@ pub fn run() {
             commands::open_location,
             commands::get_task,
             commands::get_request,
+            commands::plan_action,
+            commands::start_action,
+            commands::resume_task,
+            commands::cancel_task,
+            commands::list_recovery_items,
+            commands::list_snapshots,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run GameHub");

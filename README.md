@@ -13,8 +13,10 @@ Windows 本地游戏库与存档管理桌面端。技术栈为 Tauri 2 + Vue 3 +
 当前状态（2026-12-25）：
 
 - 第一份已完成：可运行的 Tauri 单窗口、本地登记/编辑/解除登记、配图、启动与策略。
-- 第二份的核心模块已实现并通过临时夹具测试：存档快照与安全解包、恢复回滚、清空/撤销/受控释放、幂等任务日志、卸载只读计划与模拟驱动。它们**尚未接入操作弹窗和执行命令**，因此当前界面不提供存档备份、恢复、清空或卸载按钮。
+- 第二份的核心模块已实现并通过临时夹具测试：存档快照与安全解包、恢复回滚、清空/撤销/受控释放、幂等任务日志、卸载只读计划与模拟驱动。
+- 动作编排后端已接入 Tauri：`planAction` / `startAction` / `resumeTask` / `cancelTask` / `listSnapshots` / `listRecoveryItems`（蛇形注册）已与 `jobs`、`saves` 和 `service` 的游戏状态打通。**本地安全动作**（`BACKUP`、`RESTORE`、`RESTORE_AND_LAUNCH`、`CLEAR_LOCAL`、`UNDO_CLEAR`）可真实执行；`OFFLOAD` 因未连接真实网盘、`UNINSTALL` 因真实卸载未获授权，均返回明确的业务错误且不产生任何副作用。操作弹窗与按钮仍由 UI 代理接入，本分支未改 Vue 组件。
 - 第三份已交付回环 WebDAV 契约、路径/凭据脱敏、先数据包后清单、独立回读校验及 fake transport 测试；**真实夸克 T01/T07 未验证**，界面保持“网盘：未连接”。
+- T01 回环 WebDAV 验证工具、使用边界与离线自测见 [scripts/t01/README.md](scripts/t01/README.md) 和 [scripts/t01/SELFTEST-REPORT.md](scripts/t01/SELFTEST-REPORT.md)；离线自测不是真实网盘验收。
 
 详细实测与未执行项见 [docs/交付与验收报告.md](docs/交付与验收报告.md)。
 
@@ -42,8 +44,24 @@ library.json.bak
 processes.json          # 运行中游戏的 PID 与 Windows 进程创建时间
 artwork/{gameId}/...
 jobs/...
+snapshots/{gameId}/{snapshotId}/save.zip + manifest.json   # 本地受管快照（不是云端备份）
+recovery/{gameId}/{ghrec-*}/recovery.json + files/ + action.json  # CLEAR_LOCAL 的可撤销恢复包
+staging/{previewId}/...          # RESTORE 预览时安全解包的 staging（任务结束后清理）
+actions/previews/{previewId}.json  # 不可变的恢复差异预览（带摘要）
+rollback/{taskId}/...            # RESTORE 的 WAL 与旧内容保护副本
 ```
 
+`snapshots/` 下只是应用数据目录里的**本地受管快照**，`listSnapshots` 返回的 `source` 固定为 `LOCAL`；它们不冒充云端快照，也不与网盘绑定混淆。`OFFLOAD` 在接入真实网盘回读证据前一直拒绝。
+
 解除登记不会删除游戏目录、存档或配图。清空或释放存档也不会删除配图。
+
+### 本地动作调用流程（后端契约）
+
+1. `planAction({ gameId, action, snapshotId?, options? })` → 返回不可变 `planId`、`requiredConfirmations`、`expiresAt`，RESTORE 还带 `restorePreview`（差异预览），UNDO_CLEAR 带 `recovery`。
+2. 用户确认后 `startAction({ requestId, planId, confirmations })`。`requestId` 由前端每次提交生成；`confirmations` 必须与 `requiredConfirmations` 集合完全一致。返回 `{ task, requestId, originalRequestId, created }`。
+3. 任务先持久化再在后台线程执行；进度/终态通过 `taskChanged` 事件或 `getTask` 查询。`requestId` 重放返回原任务；同键改参得到 `REQUEST_CONFLICT`；不同键复用同一计划得到原任务（`created: false`）。
+4. `resumeTask({ taskId })` 只用于重启后的 `CHECKING` / `WAITING_USER` 任务：核对在途步骤、完成尚未写回的状态或重试仅“启动”这类安全剩余步骤，绝不重放清空/恢复/上传；`cancelTask({ taskId })` 只对没有在途意图的保守任务返回 `TASK_CANCELLED`，否则返回 `TASK_CANNOT_CANCEL`。
+5. `RESTORE_AND_LAUNCH` 中恢复成功但启动失败时，任务以 `FINISHED` + `error.code = "LAUNCH_FAILED"`、`error.next = "RETRY_LAUNCH_ONLY"`、`result.launchState = "NOT_LAUNCHED"` 结束；存档已恢复且 `saveState = LOCAL`，仅可调用 `launchGame` 重试启动（不会再次恢复）。
+6. `OFFLOAD` → `CLOUD_NOT_CONNECTED`（`next: CONNECT_STORAGE`）；`UNINSTALL` → `UNINSTALL_NOT_AUTHORIZED`（`next: OPEN_UNINSTALLER`）。两者都不创建计划/任务、不删除文件、不调用卸载器。
 
 `pnpm test:ui` 使用本机 Edge 无头实例和仅存在于测试脚本的 IPC 替身，不会显示成真实网盘。

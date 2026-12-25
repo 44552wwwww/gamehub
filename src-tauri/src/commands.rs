@@ -1,7 +1,12 @@
+use crate::actions::{
+    self, ListRecoveryItemsInput, ListRecoveryItemsResult, ListSnapshotsInput, ListSnapshotsResult,
+    PlanActionInput, PlanActionView, StartActionInput, StartActionResult, TaskIdInput,
+};
 use crate::error::{ApiError, ApiResponse, AppResult};
 use crate::models::*;
 use crate::{AppService, AppState};
-use tauri::State;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, State};
 
 fn with_service<T>(
     state: State<'_, AppState>,
@@ -109,4 +114,134 @@ pub fn get_request(
     input: GetRequestInput,
 ) -> ApiResponse<crate::jobs::RequestView> {
     with_service(state, |service| service.get_request(input))
+}
+
+#[tauri::command]
+pub fn plan_action(
+    state: State<'_, AppState>,
+    input: PlanActionInput,
+) -> ApiResponse<PlanActionView> {
+    with_service(state, |service| service.plan_action(input))
+}
+
+#[tauri::command]
+pub fn start_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: StartActionInput,
+) -> ApiResponse<StartActionResult> {
+    let accepted = {
+        let mut service = match state.service.lock() {
+            Ok(guard) => guard,
+            Err(_) => return ApiResponse::failure(backend_unavailable()),
+        };
+        match service.accept_action(input) {
+            Ok(accepted) => accepted,
+            Err(error) => return ApiResponse::failure(error),
+        }
+    };
+    let result = StartActionResult {
+        task: accepted.task.clone(),
+        request_id: accepted.request_id.clone(),
+        original_request_id: accepted.original_request_id.clone(),
+        created: accepted.created,
+    };
+    if accepted.created {
+        // 已受理的任务此刻已在 jobs 目录和索引里落盘；先广播受理事件，再在后台线程执行副作用。
+        let emitter = app.clone();
+        let _ = emitter.emit(
+            "taskChanged",
+            TaskChangedEvent::from_task_view(&accepted.task),
+        );
+        let service: Arc<std::sync::Mutex<AppService>> = Arc::clone(&state.service);
+        let task_id = accepted.task.task_id.clone();
+        if actions::spawn_task_worker(service, task_id, move |event| {
+            let _ = emitter.emit("taskChanged", event);
+        })
+        .is_err()
+        {
+            // 线程没能启动时任务仍停留在 ACCEPTED；重启后保守恢复为 CHECKING，不会自动重跑。
+            return ApiResponse::success(result);
+        }
+    }
+    ApiResponse::success(result)
+}
+
+#[tauri::command]
+pub fn resume_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: TaskIdInput,
+) -> ApiResponse<TaskView> {
+    let task = {
+        let mut service = match state.service.lock() {
+            Ok(guard) => guard,
+            Err(_) => return ApiResponse::failure(backend_unavailable()),
+        };
+        match service.prepare_resume(&input) {
+            Ok(task) => task,
+            Err(error) => return ApiResponse::failure(error),
+        }
+    };
+    let emitter = app.clone();
+    let service: Arc<std::sync::Mutex<AppService>> = Arc::clone(&state.service);
+    let task_id = task.task_id.clone();
+    if actions::spawn_resume_worker(service, task_id, move |event| {
+        let _ = emitter.emit("taskChanged", event);
+    })
+    .is_err()
+    {
+        return ApiResponse::failure(ApiError::new(
+            "WORKER_START_FAILED",
+            "无法启动后台核对线程；任务仍保持原状态，可稍后重试",
+            "RETRY",
+        ));
+    }
+    ApiResponse::success(task)
+}
+
+#[tauri::command]
+pub fn cancel_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: TaskIdInput,
+) -> ApiResponse<TaskView> {
+    let result = {
+        let mut service = match state.service.lock() {
+            Ok(guard) => guard,
+            Err(_) => return ApiResponse::failure(backend_unavailable()),
+        };
+        service.cancel_task(input)
+    };
+    match result {
+        Ok(task) => {
+            let _ = app.emit("taskChanged", TaskChangedEvent::from_task_view(&task));
+            ApiResponse::success(task)
+        }
+        Err(error) => ApiResponse::failure(error),
+    }
+}
+
+#[tauri::command]
+pub fn list_recovery_items(
+    state: State<'_, AppState>,
+    input: ListRecoveryItemsInput,
+) -> ApiResponse<ListRecoveryItemsResult> {
+    with_service(state, |service| service.list_recovery_items(input))
+}
+
+#[tauri::command]
+pub fn list_snapshots(
+    state: State<'_, AppState>,
+    input: ListSnapshotsInput,
+) -> ApiResponse<ListSnapshotsResult> {
+    with_service(state, |service| service.list_snapshots(input))
+}
+
+fn backend_unavailable() -> ApiError {
+    ApiError::new(
+        "BACKEND_UNAVAILABLE",
+        "GameHub 本地后端状态异常，请重新启动应用",
+        "RESTART_APP",
+    )
 }

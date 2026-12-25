@@ -280,6 +280,153 @@ export interface RequestView {
   acceptedAt: string
 }
 
+/** 可进入任务层的业务动作（与 Rust `JobAction` 一致）。 */
+export type JobAction =
+  | 'BACKUP'
+  | 'OFFLOAD'
+  | 'RESTORE'
+  | 'RESTORE_AND_LAUNCH'
+  | 'CLEAR_LOCAL'
+  | 'UNDO_CLEAR'
+  | 'UNINSTALL'
+
+export type SnapshotSource = 'LOCAL'
+export type RestoreAction = 'CREATE' | 'REPLACE' | 'DELETE'
+export type DirectoryStrategy = 'REPLACE' | 'MERGE'
+export type RecoveryStatus = 'AVAILABLE' | 'UNDONE'
+
+/** 本地受管快照（`snapshots/{gameId}/{snapshotId}/save.zip + manifest.json`），不是云端快照。 */
+export interface SnapshotInfo {
+  snapshotId: string
+  gameId: string
+  gameName: string
+  createdAt: string
+  parentId: string | null
+  fileCount: number
+  totalBytes: number
+  manifestSha256: string
+  archiveSha256: string
+  source: SnapshotSource
+}
+
+export interface RestorePreviewTarget {
+  rootId: string
+  path: string
+  directoryStrategy?: DirectoryStrategy
+}
+
+export interface RestorePreviewItem {
+  index: number
+  rootId: string
+  path: string
+  archivePath: string
+  action: RestoreAction
+  target: string
+  staged: string | null
+  snapshotSize: number | null
+  snapshotSha256: string | null
+  currentSize: number | null
+  currentSha256: string | null
+}
+
+/** planAction 返回的只读差异预览（与 Rust `saves::restore::RestorePlan` 同形）。 */
+export interface RestorePreview {
+  snapshotId: string
+  manifestSha256: string
+  defaultStrategy: DirectoryStrategy
+  targets: RestorePreviewTarget[]
+  items: RestorePreviewItem[]
+  unchangedFiles: number
+  unchangedBytes: number
+  createFiles: number
+  replaceFiles: number
+  deleteFiles: number
+  restoreBytes: number
+  deleteBytes: number
+}
+
+/** 可撤销清空的恢复项；`recoveryId` 即 `UNDO_CLEAR` 的 `options.recoveryId`。 */
+export interface RecoveryItem {
+  recoveryId: string
+  gameId: string
+  taskId: string | null
+  createdAt: string
+  totalBytes: number
+  fileCount: number
+  status: RecoveryStatus
+}
+
+export interface ActionPlan {
+  planId: string
+  gameId: string
+  action: JobAction
+  bindingId: string | null
+  snapshotId: string | null
+  options: Record<string, unknown>
+  optionsDigest: string
+  requestFingerprint: string
+  targetFingerprint: string | null
+  requiredConfirmations: string[]
+  allowedCleanup: string[]
+  createdAt: string
+  expiresAt: string
+}
+
+export interface PlanActionInput {
+  gameId: string
+  action: JobAction
+  bindingId?: string | null
+  snapshotId?: string | null
+  /** 本地动作只接受空对象；UNDO_CLEAR 只接受 `{ recoveryId }`。 */
+  options?: Record<string, unknown>
+}
+
+/**
+ * planAction 的返回：不可变 `ActionPlan` 字段 + 预检事实。
+ * `restorePreview` / `snapshot` / `recovery` 只在对应动作有值，否则为 null。
+ */
+export interface PlanActionResult extends ActionPlan {
+  message: string
+  restorePreview: RestorePreview | null
+  snapshot: SnapshotInfo | null
+  recovery: RecoveryItem | null
+}
+
+export interface StartActionInput {
+  planId: string
+  requestId: string
+  /** 必须与计划 `requiredConfirmations` 集合完全一致；按当前预检重新确认。 */
+  confirmations?: string[]
+}
+
+export interface StartActionResult {
+  task: TaskView
+  requestId: string
+  originalRequestId: string
+  created: boolean
+}
+
+export interface TaskIdInput {
+  taskId: string
+}
+
+export interface ListSnapshotsInput {
+  gameId: string
+  /** 预留的网盘绑定标识；当前未接入网盘，被忽略，只返回本地受管快照。 */
+  bindingId?: string | null
+}
+export interface ListSnapshotsResult {
+  snapshots: SnapshotInfo[]
+}
+
+export interface ListRecoveryItemsInput {
+  gameId: string
+  includeUndone?: boolean
+}
+export interface ListRecoveryItemsResult {
+  items: RecoveryItem[]
+}
+
 /** 逻辑命令 → 后端蛇形命令名。只能由 ipc/client.ts 使用。 */
 export const COMMAND_NAMES = {
   getBootstrap: 'get_bootstrap',
@@ -295,6 +442,12 @@ export const COMMAND_NAMES = {
   openLocation: 'open_location',
   getTask: 'get_task',
   getRequest: 'get_request',
+  planAction: 'plan_action',
+  startAction: 'start_action',
+  resumeTask: 'resume_task',
+  cancelTask: 'cancel_task',
+  listRecoveryItems: 'list_recovery_items',
+  listSnapshots: 'list_snapshots',
 } as const
 
 export type LogicalCommand = keyof typeof COMMAND_NAMES
@@ -314,6 +467,12 @@ export interface CommandInputMap {
   openLocation: OpenLocationInput
   getTask: GetTaskInput
   getRequest: GetRequestInput
+  planAction: PlanActionInput
+  startAction: StartActionInput
+  resumeTask: TaskIdInput
+  cancelTask: TaskIdInput
+  listRecoveryItems: ListRecoveryItemsInput
+  listSnapshots: ListSnapshotsInput
 }
 
 /** 命令返回值（已解包 data）。 */
@@ -331,4 +490,10 @@ export interface CommandResultMap {
   openLocation: OpenLocationResult
   getTask: TaskView
   getRequest: RequestView
+  planAction: PlanActionResult
+  startAction: StartActionResult
+  resumeTask: TaskView
+  cancelTask: TaskView
+  listRecoveryItems: ListRecoveryItemsResult
+  listSnapshots: ListSnapshotsResult
 }
