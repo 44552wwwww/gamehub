@@ -1,7 +1,7 @@
 //! 动作编排：把 `jobs` 的不可变计划 / 受理幂等 / 任务日志与 `saves` 的本地文件操作连接起来。
 //!
-//! 本轮真正执行的动作只有本地可安全验证的五种：`BACKUP`、`RESTORE`、
-//! `RESTORE_AND_LAUNCH`、`CLEAR_LOCAL`、`UNDO_CLEAR`。
+//! 真正执行的动作：`BACKUP`、`CLOUD_BACKUP`、`RESTORE`、`RESTORE_AND_LAUNCH`、
+//! `CLEAR_LOCAL`、`UNDO_CLEAR`。
 //!
 //! * `BACKUP` 生成的是 `%LOCALAPPDATA%\GameHub\snapshots\{gameId}\{snapshotId}\` 下的
 //!   **本地受管快照**（`save.zip` + `manifest.json`），不是云端备份，也不与网盘绑定混淆。
@@ -11,8 +11,14 @@
 //! * `CLEAR_LOCAL` 先用 `saves::clear_local` 生成可撤销恢复包（`recovery/{gameId}/ghrec-*`），
 //!   成功后把 `library.json` 中的 `saveState` 持久化为 `NEW_GAME`；`UNDO_CLEAR` 用
 //!   `options.recoveryId` 恢复并把状态写回 `LOCAL`。
-//! * `OFFLOAD` 需要真实网盘回读证据、`UNINSTALL` 需要真实卸载授权：两者都返回明确的
-//!   业务错误，不创建计划/任务、不删除文件、不调用卸载器。替身存储/卸载器只在测试里。
+//! * `CLOUD_BACKUP` 冻结打包 -> 流式上传 save.zip + manifest.json -> 新连接完整回读校验
+//!   （大小/SHA/清单）并逐文件隔离解包核对 -> 记录已验证云端快照。它**不会删除本地存档**，
+//!   成功后 `saveState` 仍保持原样（LOCAL）、本地仍可启动，云端只是新增一份可恢复快照。
+//!   失败、校验不符或结果未知时本地文件不动；结果未知的 PUT 只做只读复查，绝不重发。
+//! * `OFFLOAD`（上传后删除本地）已彻底移除新执行路径：`planAction`/`acceptAction` 一律返回
+//!   `OFFLOAD_REMOVED`，旧持久化计划/任务也不能继续执行；旧任务在 resume/直接执行时安全失败，
+//!   不调用删除、不删除云端对象。`SaveState::Offloaded` 与旧云端快照的 list/restore 保留。
+//! * `UNINSTALL` 仍返回明确的业务错误，不创建计划/任务、不删除文件、不调用卸载器。
 //!
 //! 后台线程只持有 `Arc<Mutex<AppService>>` 做短暂的状态写回，文件操作与任务日志都在锁外；
 //! 每个副作用前先由 `jobs::JobStore::begin_step` 持久化意图，成功后写结果，落盘失败或
@@ -24,10 +30,7 @@ use crate::jobs::{
     StepStatus, TaskLogView, TaskOutcome,
 };
 use crate::models::*;
-use crate::saves::clear::{
-    clear_local, remove_local_after_verified, undo_clear, ExclusiveOpenProbe, ExternalReadback,
-    RecoveryToken, VerifiedRemoteEvidence,
-};
+use crate::saves::clear::{clear_local, undo_clear, ExclusiveOpenProbe, RecoveryToken};
 use crate::saves::codes as save_codes;
 use crate::saves::manifest::{
     parse_manifest, SnapshotFile, SnapshotManifest, ARCHIVE_FILE_NAME, MANIFEST_FILE_NAME,
@@ -53,6 +56,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
 pub const ERR_CLOUD_NOT_CONNECTED: &str = "CLOUD_NOT_CONNECTED";
+pub const ERR_OFFLOAD_REMOVED: &str = "OFFLOAD_REMOVED";
 pub const ERR_UNINSTALL_NOT_AUTHORIZED: &str = "UNINSTALL_NOT_AUTHORIZED";
 pub const ERR_TASK_CANNOT_CANCEL: &str = "TASK_CANNOT_CANCEL";
 pub const ERR_STATE_PERSIST_FAILED: &str = "SAVE_STATE_PERSIST_FAILED";
@@ -71,10 +75,9 @@ const KIND_CLEAR: &str = "CLEAR_LOCAL_FILES";
 const KIND_RESTORE: &str = "RESTORE_FILES";
 const KIND_LAUNCH: &str = "LAUNCH_GAME";
 const KIND_UNDO: &str = "UNDO_CLEAR_RESTORE";
-const KIND_OFFLOAD_PACKAGE: &str = "OFFLOAD_PACKAGE";
-const KIND_OFFLOAD_UPLOAD: &str = "OFFLOAD_UPLOAD";
-const KIND_OFFLOAD_VERIFY: &str = "OFFLOAD_VERIFY";
-const KIND_OFFLOAD_REMOVE: &str = "OFFLOAD_REMOVE";
+const KIND_CLOUD_BACKUP_PACKAGE: &str = "CLOUD_BACKUP_PACKAGE";
+const KIND_CLOUD_BACKUP_UPLOAD: &str = "CLOUD_BACKUP_UPLOAD";
+const KIND_CLOUD_BACKUP_VERIFY: &str = "CLOUD_BACKUP_VERIFY";
 
 const ACTION_SIDECAR: &str = "action.json";
 
@@ -244,11 +247,7 @@ pub(crate) fn task_busy_error(task_id: &str) -> ApiError {
 
 fn disabled_action_error(action: JobAction) -> ApiError {
     match action {
-        JobAction::Offload => api_error(
-            ERR_CLOUD_NOT_CONNECTED,
-            "OFFLOAD 需要真实网盘连接并完成独立回读校验；当前没有已连接的可信网盘，未创建计划、未删除任何文件。可先使用本地 BACKUP。",
-            "CONNECT_STORAGE",
-        ),
+        JobAction::Offload => offload_removed_error(),
         JobAction::Uninstall => api_error(
             ERR_UNINSTALL_NOT_AUTHORIZED,
             "真实卸载与残留清理尚未启用且未获得单独授权；没有调用卸载器，也没有删除任何文件。请使用 Windows 卸载入口或只读卸载计划。",
@@ -256,6 +255,17 @@ fn disabled_action_error(action: JobAction) -> ApiError {
         ),
         _ => bad_input("该动作不支持这个操作"),
     }
+}
+
+/// `OFFLOAD`（上传后删除本地存档）已整体下线。所有入口共用这个明确的业务错误：
+/// 不创建计划/任务、不改动本地或云端任何文件。`next = REPLAN` 指引调用方重新预检
+/// `CLOUD_BACKUP`（上传云备份，保留本地）。
+fn offload_removed_error() -> ApiError {
+    api_error(
+        ERR_OFFLOAD_REMOVED,
+        "OFFLOAD 已移除：GameHub 不再执行“上传后删除本地存档”。请重新预检 CLOUD_BACKUP（上传云备份，保留本地）；本次没有创建计划、没有删除或改动任何本地/云端文件",
+        "REPLAN",
+    )
 }
 
 fn not_configured_error() -> ApiError {
@@ -359,8 +369,8 @@ fn recovery_dir(data_dir: &Path, game_id: &str) -> PathBuf {
     data_dir.join("recovery").join(game_id)
 }
 
-fn offload_task_dir(data_dir: &Path, task_id: &str) -> PathBuf {
-    data_dir.join("staging").join("offload").join(task_id)
+fn cloud_backup_task_dir(data_dir: &Path, task_id: &str) -> PathBuf {
+    data_dir.join("staging").join("cloud-backup").join(task_id)
 }
 
 fn next_step_id(steps: &[StepRecord], base: &str) -> String {
@@ -1138,9 +1148,14 @@ fn ensure_staged_cloud_snapshot(
 
 impl AppService {
     pub fn plan_action(&mut self, input: PlanActionInput) -> AppResult<PlanActionView> {
+        let action = JobAction::parse(&input.action)?;
+        // OFFLOAD 已下线：无论是否有网盘连接、本地状态如何，都直接给出业务错误。
+        // 这里早于任何读取/写入/占用检查，保证不创建计划、不改动任务或文件。
+        if action == JobAction::Offload {
+            return Err(offload_removed_error());
+        }
         self.reap_processes();
         self.check_ready()?;
-        let action = JobAction::parse(&input.action)?;
         let game_id = input.game_id.trim().to_owned();
         if game_id.is_empty() {
             return Err(bad_input("gameId 不能为空"));
@@ -1151,7 +1166,7 @@ impl AppService {
             return Err(bad_input("options 必须是 JSON 对象"));
         }
 
-        // UNINSTALL 仍需单独授权；OFFLOAD 在下面只有真实绑定通过只读探针后才可规划。
+        // UNINSTALL 仍需单独授权；CLOUD_BACKUP 在下面只有真实绑定通过只读探针后才可规划。
         if action == JobAction::Uninstall {
             return Err(disabled_action_error(action));
         }
@@ -1332,7 +1347,7 @@ impl AppService {
                     recovery: Some(recovery_item(&game_id, &bundle)),
                 })
             }
-            JobAction::Offload => {
+            JobAction::CloudBackup => {
                 ensure_only_options(&options, &[])?;
                 if input
                     .snapshot_id
@@ -1340,10 +1355,10 @@ impl AppService {
                     .is_some_and(|value| !value.trim().is_empty())
                 {
                     return Err(bad_input(
-                        "OFFLOAD 的 snapshotId 由后端生成，不能在预检时指定已有快照",
+                        "CLOUD_BACKUP 的 snapshotId 由后端生成，不能在预检时指定已有快照",
                     ));
                 }
-                ensure_local_progress_state(stored.save_state, "上传并释放本地存档")?;
+                ensure_local_progress_state(stored.save_state, "上传云备份")?;
                 if stored.roots.is_empty() {
                     return Err(not_configured_error());
                 }
@@ -1355,7 +1370,7 @@ impl AppService {
                 if scanned.files.is_empty() {
                     return Err(api_error(
                         save_codes::SAVE_EMPTY,
-                        "当前登记存档没有文件，不需要上传并释放",
+                        "当前登记存档没有文件，无法上传云备份",
                         "CHECK_PATH",
                     ));
                 }
@@ -1369,13 +1384,14 @@ impl AppService {
                     "rootsDigest": roots_digest(&stored.roots),
                     "localOnly": false,
                 });
-                plan_input.required_confirmations = vec!["REMOVE_LOCAL_AFTER_VERIFY".to_owned()];
+                // 上传云备份保留本地，不属于危险操作，无需额外确认项。
+                plan_input.required_confirmations = Vec::new();
                 plan_input.target_fingerprint = Some(scan_fingerprint(&scanned));
                 let plan = store.create_plan(plan_input, now)?;
                 Ok(PlanActionView {
                     plan,
                     message: format!(
-                        "将把当前 {} 个存档文件（{} 字节）打包并上传到「{}」的本机 WebDAV 绑定，再用独立连接完整回读、校验摘要并逐文件解包核对；全部通过后才删除本地登记文件。确认后开始",
+                        "将把当前 {} 个存档文件（{} 字节）打包并上传到「{}」，再用全新连接完整回读、校验大小与摘要并逐文件隔离解包核对；全部通过后才记录云端快照，本地存档保持不动。确认后开始",
                         scanned.files.len(),
                         scanned.total_bytes,
                         binding.label
@@ -1385,6 +1401,7 @@ impl AppService {
                     recovery: None,
                 })
             }
+            JobAction::Offload => Err(offload_removed_error()),
             JobAction::Uninstall => Err(disabled_action_error(action)),
         }
     }
@@ -1396,6 +1413,10 @@ impl AppService {
         self.check_ready()?;
         let store = self.job_store()?;
         let plan = store.get_plan(&input.plan_id)?;
+        // 旧 OFFLOAD 计划（包括已持久化在 jobs/plans 里的）永远不能再被受理。
+        if plan.action == JobAction::Offload {
+            return Err(offload_removed_error());
+        }
         if plan.action == JobAction::Uninstall {
             return Err(disabled_action_error(plan.action));
         }
@@ -1435,7 +1456,7 @@ impl AppService {
             )
         };
         match plan.action {
-            JobAction::Backup | JobAction::ClearLocal | JobAction::Offload => {
+            JobAction::Backup | JobAction::ClearLocal | JobAction::CloudBackup => {
                 let expected = plan
                     .options
                     .get("rootsDigest")
@@ -1444,7 +1465,7 @@ impl AppService {
                 if expected != roots_digest(&stored.roots) {
                     return Err(changed());
                 }
-                if plan.action == JobAction::Offload {
+                if plan.action == JobAction::CloudBackup {
                     let binding_id = plan
                         .binding_id
                         .as_deref()
@@ -1458,6 +1479,7 @@ impl AppService {
                     }
                 }
             }
+            JobAction::Offload => return Err(offload_removed_error()),
             JobAction::Restore | JobAction::RestoreAndLaunch => {
                 let preview_id = plan
                     .options
@@ -1692,6 +1714,11 @@ pub fn resume_action_task(
         Err(_) => return,
     }
     let result = (|| -> AppResult<()> {
+        // 旧 OFFLOAD 任务绝不进入通用核对/执行链（那里会读 OFFLOAD 步骤并可能走向删除）。
+        // 直接安全失败：不调用删除、不重发上传、不改动本地存档或云端对象。
+        if log.accepted.action == JobAction::Offload {
+            return retire_legacy_offload_task(&store, task_id, emit);
+        }
         verify_open_steps(service, &store, task_id, emit)?;
         let after = store.get_task_log(task_id)?;
         if after.task.state == TaskState::Finished {
@@ -1780,13 +1807,18 @@ fn cleanup_task_assets(service: &Arc<Mutex<AppService>>, store: &JobStore, task_
     let Ok(log) = store.get_task_log(task_id) else {
         return;
     };
+    // 旧 OFFLOAD 任务即使结束也不清理其本地冻结包（只读保留，可能仍可用于人工恢复核对），
+    // 更不会触碰云端对象。
     if log.accepted.action == JobAction::Offload {
+        return;
+    }
+    if log.accepted.action == JobAction::CloudBackup {
         if log.task.state == TaskState::Finished && log.task.error.is_none() {
             let data_dir = match lock_service(service) {
                 Ok(guard) => guard.data_dir.clone(),
                 Err(_) => return,
             };
-            let _ = fs::remove_dir_all(offload_task_dir(&data_dir, task_id));
+            let _ = fs::remove_dir_all(cloud_backup_task_dir(&data_dir, task_id));
         }
         return;
     }
@@ -1933,12 +1965,13 @@ fn execute_action(
     }
     match log.accepted.action {
         JobAction::Backup => execute_backup(service, store, task_id, emit),
+        JobAction::CloudBackup => execute_cloud_backup(service, store, task_id, emit),
         JobAction::Restore | JobAction::RestoreAndLaunch => {
             execute_restore_action(service, store, task_id, emit)
         }
         JobAction::ClearLocal => execute_clear(service, store, task_id, emit),
         JobAction::UndoClear => execute_undo(service, store, task_id, emit),
-        JobAction::Offload => execute_offload(service, store, task_id, emit),
+        JobAction::Offload => retire_legacy_offload_task(store, task_id, emit),
         JobAction::Uninstall => finish_failed_with(
             store,
             task_id,
@@ -1949,10 +1982,11 @@ fn execute_action(
 }
 
 // ---------------------------------------------------------------------------------------
-// OFFLOAD：冻结打包 -> 流式上传 -> 全新连接完整回读/解包校验 -> 逐项核对后释放本地
+// CLOUD_BACKUP：冻结打包 -> 流式上传 -> 全新连接完整回读/校验/隔离解包 -> 记录云端快照
+//   不删除本地存档、不把 saveState 写成 OFFLOADED，也没有任何 REMOVE 步骤。
 // ---------------------------------------------------------------------------------------
 
-struct OffloadPackage {
+struct CloudBackupPackage {
     manifest: SnapshotManifest,
     manifest_bytes: Vec<u8>,
     manifest_sha256: String,
@@ -1963,7 +1997,7 @@ struct OffloadPackage {
     total_bytes: u64,
 }
 
-fn offload_binding_ids(options: &Value) -> Option<(String, String)> {
+fn cloud_backup_binding_ids(options: &Value) -> Option<(String, String)> {
     let binding_id = options
         .get("bindingId")
         .and_then(Value::as_str)
@@ -1977,13 +2011,13 @@ fn offload_binding_ids(options: &Value) -> Option<(String, String)> {
     Some((binding_id, snapshot_id))
 }
 
-fn load_offload_package(
+fn load_cloud_backup_package(
     data_dir: &Path,
     task_id: &str,
     game_id: &str,
     snapshot_id: &str,
-) -> AppResult<OffloadPackage> {
-    let dir = offload_task_dir(data_dir, task_id);
+) -> AppResult<CloudBackupPackage> {
+    let dir = cloud_backup_task_dir(data_dir, task_id);
     let manifest_bytes = fs::read(dir.join(MANIFEST_FILE_NAME)).map_err(|error| {
         api_error(
             ERR_SNAPSHOT_NOT_FOUND,
@@ -2001,12 +2035,12 @@ fn load_offload_package(
     )?;
     if verified.manifest.game_id != game_id || verified.manifest.snapshot_id != snapshot_id {
         return Err(api_error(
-            "OFFLOAD_PACKAGE_MISMATCH",
-            "本任务的冻结快照归属与任务计划不一致，拒绝上传或释放",
+            "CLOUD_BACKUP_PACKAGE_MISMATCH",
+            "本任务的冻结快照归属与任务计划不一致，拒绝上传或记录",
             "REPLAN",
         ));
     }
-    Ok(OffloadPackage {
+    Ok(CloudBackupPackage {
         archive_sha256: verified.archive_sha256,
         archive_size: verified.manifest.archive.size,
         file_count: verified.file_count,
@@ -2020,7 +2054,7 @@ fn load_offload_package(
 
 fn readback_matches_package(
     verified: &crate::cloud::VerifiedCloudSnapshot,
-    package: &OffloadPackage,
+    package: &CloudBackupPackage,
 ) -> bool {
     verified.game_id == package.manifest.game_id
         && verified.snapshot_id == package.manifest.snapshot_id
@@ -2031,28 +2065,81 @@ fn readback_matches_package(
         && verified.total_bytes == package.total_bytes
 }
 
-fn remote_evidence_from_verified(
-    verified: &crate::cloud::VerifiedCloudSnapshot,
-) -> AppResult<VerifiedRemoteEvidence> {
-    VerifiedRemoteEvidence::from_external_readback(ExternalReadback {
-        snapshot_id: verified.snapshot_id.clone(),
-        manifest_sha256: verified.manifest_sha256.clone(),
-        archive_sha256: verified.archive_sha256.clone(),
-        verified_at: verified.verified_at.clone(),
-        total_bytes: verified.total_bytes,
-        files: verified.manifest.files.clone(),
-    })
+/// 由已完整回读校验的冻结包构造离线索引条目；这些字段与回读实际值逐一相等
+/// （`readback_matches_package` 已核对），所以记录后 `cloudState` 变为 `AVAILABLE`。
+fn cloud_backup_snapshot_info(
+    package: &CloudBackupPackage,
+    binding_id: &str,
+) -> crate::cloud::CloudSnapshotInfo {
+    crate::cloud::CloudSnapshotInfo {
+        snapshot_id: package.manifest.snapshot_id.clone(),
+        game_id: package.manifest.game_id.clone(),
+        game_name: package.manifest.game_name.clone(),
+        parent_id: package.manifest.parent_id.clone(),
+        created_at: package.manifest.created_at.clone(),
+        file_count: package.file_count,
+        total_bytes: package.total_bytes,
+        archive_size: package.archive_size,
+        manifest_sha256: package.manifest_sha256.clone(),
+        archive_sha256: package.archive_sha256.clone(),
+        binding_id: binding_id.to_owned(),
+        source: crate::cloud::CloudSnapshotSource::Cloud,
+    }
 }
 
-fn offload_readback_mismatch_error() -> ApiError {
+fn cloud_backup_readback_mismatch_error() -> ApiError {
     api_error(
         "CLOUD_READBACK_MISMATCH",
-        "独立回读得到的快照摘要/大小/文件数与冻结快照不一致，本地文件未删除",
+        "独立回读得到的快照摘要/大小/文件数与冻结快照不一致，本地存档未改动",
         "KEEP_LOCAL",
     )
 }
 
-fn execute_offload(
+/// 旧 `OFFLOAD` 任务（已受理、被中断或等待恢复）的唯一处理：安全失败。
+/// 不调用删除/上传/云端写操作，不改 `saveState`，不删除冻结包或任何云端对象；
+/// 只把仍未确认的 Intent 步骤关闭为失败并把任务标成 `FAILED`，避免卡在可重试状态。
+fn retire_legacy_offload_task(
+    store: &JobStore,
+    task_id: &str,
+    emit: &mut dyn FnMut(TaskChangedEvent),
+) -> AppResult<()> {
+    let log = store.get_task_log(task_id)?;
+    if log.task.state == TaskState::Finished {
+        return Ok(());
+    }
+    let error = offload_removed_error().with_task_id(Some(task_id.to_owned()));
+    let outcome = StepOutcome {
+        failed_items: vec![ERR_OFFLOAD_REMOVED.to_owned()],
+        detail: Some(json!({
+            "legacyOffload": true,
+            "localFilesDeleted": 0,
+            "cloudObjectsDeleted": 0,
+            "uploadResent": false,
+        })),
+        ..StepOutcome::default()
+    };
+    let open_steps: Vec<String> = log
+        .steps
+        .iter()
+        .filter(|step| step.status == StepStatus::Intent)
+        .map(|step| step.step_id.clone())
+        .collect();
+    for step_id in open_steps {
+        let event = store.fail_step_with(
+            task_id,
+            &step_id,
+            outcome.clone(),
+            error.clone(),
+            Utc::now(),
+        )?;
+        emit(event);
+    }
+    let event = store.mark_waiting_user(task_id, error, Utc::now())?;
+    emit(event);
+    finish_failed(store, task_id, emit)
+}
+
+fn execute_cloud_backup(
     service: &Arc<Mutex<AppService>>,
     store: &JobStore,
     task_id: &str,
@@ -2060,6 +2147,15 @@ fn execute_offload(
 ) -> AppResult<()> {
     let initial_log = store.get_task_log(task_id)?;
     if initial_log.task.state == TaskState::Finished {
+        return Ok(());
+    }
+    // 通用 resume 核对若仍留下 Intent（例如只读回读暂时不可达），这里不得绕过它
+    // 另开步骤或重发上传；等用户下一次显式 resumeTask。
+    if initial_log
+        .steps
+        .iter()
+        .any(|step| step.status == StepStatus::Intent)
+    {
         return Ok(());
     }
     let game_id = initial_log.accepted.game_id.clone();
@@ -2071,13 +2167,13 @@ fn execute_offload(
         return finish_failed(store, task_id, emit);
     }
     let data_dir = read_data_dir(service)?;
-    let (binding_id, snapshot_id) = match offload_binding_ids(&initial_log.accepted.options) {
+    let (binding_id, snapshot_id) = match cloud_backup_binding_ids(&initial_log.accepted.options) {
         Some(ids) => ids,
         None => {
             return finish_failed_with(
                 store,
                 task_id,
-                bad_input("OFFLOAD 计划缺少有效的 bindingId 或 snapshotId，请重新预检"),
+                bad_input("CLOUD_BACKUP 计划缺少有效的 bindingId 或 snapshotId，请重新预检"),
                 emit,
             )
         }
@@ -2094,25 +2190,17 @@ fn execute_offload(
             .iter()
             .any(|step| step.kind == kind && step.status == StepStatus::Completed)
     };
-    if has_completed(&initial_log, KIND_OFFLOAD_REMOVE) {
-        if stored.save_state != SaveState::Offloaded {
-            if let Err(error) = persist_save_state(service, &game_id, SaveState::Offloaded) {
-                return mark_waiting_user(store, task_id, state_persist_error(&error), emit);
-            }
-        }
-        return finish_succeeded(store, task_id, emit);
-    }
 
-    if !has_completed(&initial_log, KIND_OFFLOAD_PACKAGE) {
-        if has_completed(&initial_log, KIND_OFFLOAD_UPLOAD)
-            || has_completed(&initial_log, KIND_OFFLOAD_VERIFY)
+    if !has_completed(&initial_log, KIND_CLOUD_BACKUP_PACKAGE) {
+        if has_completed(&initial_log, KIND_CLOUD_BACKUP_UPLOAD)
+            || has_completed(&initial_log, KIND_CLOUD_BACKUP_VERIFY)
         {
             return finish_failed_with(
                 store,
                 task_id,
                 api_error(
-                    "OFFLOAD_PACKAGE_MISSING",
-                    "云端步骤已有记录，但本任务的冻结快照目录已丢失；不会删除本地文件",
+                    "CLOUD_BACKUP_PACKAGE_MISSING",
+                    "云端步骤已有记录，但本任务的冻结快照目录已丢失；不会重发上传，本地存档未改动",
                     "REPLAN",
                 ),
                 emit,
@@ -2121,15 +2209,23 @@ fn execute_offload(
         if stored.roots.is_empty() {
             return finish_failed_with(store, task_id, not_configured_error(), emit);
         }
-        let step_id = next_step_id(&initial_log.steps, "offload-package");
-        let task_dir = offload_task_dir(&data_dir, task_id);
+        let step_id = next_step_id(&initial_log.steps, "cloud-backup-package");
+        let task_dir = cloud_backup_task_dir(&data_dir, task_id);
         let intent = json!({
             "gameId": game_id,
             "snapshotId": snapshot_id,
             "bindingId": binding_id,
             "rootIds": stored.roots.iter().map(|root| root.root_id.clone()).collect::<Vec<_>>(),
+            "keepsLocalFiles": true,
         });
-        begin_step(store, task_id, &step_id, KIND_OFFLOAD_PACKAGE, intent, emit)?;
+        begin_step(
+            store,
+            task_id,
+            &step_id,
+            KIND_CLOUD_BACKUP_PACKAGE,
+            intent,
+            emit,
+        )?;
         let meta = SnapshotMeta {
             game_id: game_id.clone(),
             game_name: stored.name.clone(),
@@ -2149,6 +2245,7 @@ fn execute_offload(
                         "archiveSha256": package.archive_sha256,
                         "manifestSha256": package.manifest_sha256,
                         "localStagingOnly": true,
+                        "keepsLocalFiles": true,
                     })),
                     ..StepOutcome::default()
                 };
@@ -2156,7 +2253,7 @@ fn execute_offload(
             }
             Err(error) => {
                 let outcome = StepOutcome {
-                    failed_items: vec!["OFFLOAD_PACKAGE".to_owned()],
+                    failed_items: vec!["CLOUD_BACKUP_PACKAGE".to_owned()],
                     ..StepOutcome::default()
                 };
                 return fail_step_then_finish(store, task_id, &step_id, outcome, error, emit);
@@ -2164,13 +2261,31 @@ fn execute_offload(
         }
     }
 
-    let package = match load_offload_package(&data_dir, task_id, &game_id, &snapshot_id) {
+    let package = match load_cloud_backup_package(&data_dir, task_id, &game_id, &snapshot_id) {
         Ok(package) => package,
         Err(error) => return finish_failed_with(store, task_id, error, emit),
     };
     let after_package = store.get_task_log(task_id)?;
-    if !has_completed(&after_package, KIND_OFFLOAD_UPLOAD) {
-        let step_id = next_step_id(&after_package.steps, "offload-upload");
+    if !has_completed(&after_package, KIND_CLOUD_BACKUP_UPLOAD) {
+        // 只要存在上传步骤记录（无论状态），就不能再次发送 PUT：结果可能未知，
+        // 只能由 resume 的只读回读核对。Intent/Failed 已在上方处理，这里防御异常日志。
+        if after_package
+            .steps
+            .iter()
+            .any(|step| step.kind == KIND_CLOUD_BACKUP_UPLOAD)
+        {
+            return finish_failed_with(
+                store,
+                task_id,
+                api_error(
+                    "CLOUD_BACKUP_STATE_CONFLICT",
+                    "上传步骤已有记录但未确认完成；不会重发可能结果未知的上传，本地存档未改动。请重新预检或只读核对云端快照",
+                    "REPLAN",
+                ),
+                emit,
+            );
+        }
+        let step_id = next_step_id(&after_package.steps, "cloud-backup-upload");
         let intent = json!({
             "gameId": game_id,
             "snapshotId": snapshot_id,
@@ -2178,8 +2293,16 @@ fn execute_offload(
             "archiveSha256": package.archive_sha256,
             "manifestSha256": package.manifest_sha256,
             "archiveSize": package.archive_size,
+            "keepsLocalFiles": true,
         });
-        begin_step(store, task_id, &step_id, KIND_OFFLOAD_UPLOAD, intent, emit)?;
+        begin_step(
+            store,
+            task_id,
+            &step_id,
+            KIND_CLOUD_BACKUP_UPLOAD,
+            intent,
+            emit,
+        )?;
         match crate::cloud::upload_snapshot_package(
             &data_dir,
             Some(&binding_id),
@@ -2197,15 +2320,19 @@ fn execute_offload(
                         "archiveSha256": published.snapshot.archive_sha256,
                         "manifestSha256": published.snapshot.manifest_sha256,
                         "uploadSubmitted": true,
-                        "independentReadback": "PENDING_OFFLOAD_VERIFY",
+                        "independentReadback": "PENDING_CLOUD_BACKUP_VERIFY",
+                        "keepsLocalFiles": true,
                     })),
                     ..StepOutcome::default()
                 };
                 complete_step(store, task_id, &step_id, outcome, emit)?;
             }
             Err(error) => {
+                // upload_snapshot_package handles lost PUT responses internally with
+                // read-only reconciliation and never sends a second PUT. Any error here is
+                // final for this attempt; local files are untouched.
                 let outcome = StepOutcome {
-                    failed_items: vec!["OFFLOAD_UPLOAD".to_owned()],
+                    failed_items: vec!["CLOUD_BACKUP_UPLOAD".to_owned()],
                     ..StepOutcome::default()
                 };
                 return fail_step_then_finish(store, task_id, &step_id, outcome, error, emit);
@@ -2214,16 +2341,22 @@ fn execute_offload(
     }
 
     let after_upload = store.get_task_log(task_id)?;
-    let mut verified_now: Option<crate::cloud::VerifiedCloudSnapshot> = None;
-    if !has_completed(&after_upload, KIND_OFFLOAD_VERIFY) {
-        let step_id = next_step_id(&after_upload.steps, "offload-readback");
+    if !has_completed(&after_upload, KIND_CLOUD_BACKUP_VERIFY) {
+        let step_id = next_step_id(&after_upload.steps, "cloud-backup-readback");
         let intent = json!({
             "gameId": game_id,
             "snapshotId": snapshot_id,
             "bindingId": binding_id,
             "expectedArchiveSha256": package.archive_sha256,
         });
-        begin_step(store, task_id, &step_id, KIND_OFFLOAD_VERIFY, intent, emit)?;
+        begin_step(
+            store,
+            task_id,
+            &step_id,
+            KIND_CLOUD_BACKUP_VERIFY,
+            intent,
+            emit,
+        )?;
         match crate::cloud::download_cloud_snapshot_to_cache(
             &data_dir,
             Some(&binding_id),
@@ -2244,28 +2377,28 @@ fn execute_offload(
                         "verifiedAt": verified.verified_at,
                         "freshConnection": true,
                         "independentReadback": "VERIFIED",
+                        "keepsLocalFiles": true,
                     })),
                     ..StepOutcome::default()
                 };
                 complete_step(store, task_id, &step_id, outcome, emit)?;
-                verified_now = Some(verified);
             }
             Ok(_) => {
-                let error = offload_readback_mismatch_error();
+                let error = cloud_backup_readback_mismatch_error();
                 let outcome = StepOutcome {
-                    failed_items: vec!["OFFLOAD_READBACK".to_owned()],
-                    detail: Some(json!({ "localDeleted": 0 })),
+                    failed_items: vec!["CLOUD_BACKUP_READBACK".to_owned()],
+                    detail: Some(json!({ "localFilesDeleted": 0, "keepsLocalFiles": true })),
                     ..StepOutcome::default()
                 };
                 return fail_step_then_finish(store, task_id, &step_id, outcome, error, emit);
             }
             Err(error) => {
                 // Read-only verification failure: keep the Intent open and local files intact.
-                // A later explicit resumeTask will retry only this read-only verification.
+                // A later explicit resumeTask retries only this read-only verification.
                 let waiting = api_error(
                     &error.code,
                     format!(
-                        "上传已提交，但独立回读/解包校验未完成：{}。本地文件完整保留；修复网络后可用 resumeTask 仅重试只读校验",
+                        "上传已提交，但独立回读/隔离解包校验未完成：{}。本地存档未改动；修复网络后可用 resumeTask 仅重试只读校验（不会重发上传）",
                         error.message
                     ),
                     "RETRY_TASK",
@@ -2276,102 +2409,22 @@ fn execute_offload(
         }
     }
 
-    // A resumed task may already have Completed verify step from a previous process.
-    // Never trust that old fact for deletion: obtain a fresh independent readback now.
-    let verified = match verified_now {
-        Some(verified) => verified,
-        None => match crate::cloud::download_cloud_snapshot_to_cache(
-            &data_dir,
-            Some(&binding_id),
-            &game_id,
-            &snapshot_id,
-        ) {
-            Ok(verified) if readback_matches_package(&verified, &package) => verified,
-            Ok(_) => {
-                return finish_failed_with(store, task_id, offload_readback_mismatch_error(), emit)
-            }
-            Err(error) => {
-                let waiting = api_error(
-                    &error.code,
-                    format!(
-                        "重启后再次回读校验未完成：{}。本地文件未删除；修复网络后可再次 resumeTask",
-                        error.message
-                    ),
-                    "RETRY_TASK",
-                )
-                .with_task_id(Some(task_id.to_owned()));
-                return mark_waiting_user(store, task_id, waiting, emit);
-            }
-        },
-    };
-
-    let before_remove = store.get_task_log(task_id)?;
-    if !has_completed(&before_remove, KIND_OFFLOAD_REMOVE) {
-        let evidence = match remote_evidence_from_verified(&verified) {
-            Ok(evidence) => evidence,
-            Err(error) => return finish_failed_with(store, task_id, error, emit),
-        };
-        let step_id = next_step_id(&before_remove.steps, "offload-remove-local");
-        let intent = json!({
-            "gameId": game_id,
-            "snapshotId": snapshot_id,
-            "bindingId": binding_id,
-            "archiveSha256": verified.archive_sha256,
-            "fileCount": verified.file_count,
-            "totalBytes": verified.total_bytes,
-            "source": "fresh-readback-evidence",
-        });
-        begin_step(store, task_id, &step_id, KIND_OFFLOAD_REMOVE, intent, emit)?;
-        let mut probe = ExclusiveOpenProbe;
-        match remove_local_after_verified(
-            &stored.roots,
-            &evidence,
-            &SaveLimits::default(),
-            &mut probe,
-        ) {
-            Ok(result) => {
-                let outcome = StepOutcome {
-                    removed_bytes: result.removed_bytes,
-                    retained_items: vec![snapshot_id.clone(), binding_id.clone()],
-                    detail: Some(json!({
-                        "snapshotId": snapshot_id,
-                        "bindingId": binding_id,
-                        "removedFiles": result.removed_files,
-                        "removedBytes": result.removed_bytes,
-                        "matchedFiles": result.matched_files,
-                        "verifiedBeforeDelete": true,
-                    })),
-                    ..StepOutcome::default()
-                };
-                complete_step(store, task_id, &step_id, outcome, emit)?;
-            }
-            Err(error) => {
-                // A partial deletion may have occurred. Never keep claiming LOCAL progress;
-                // the verified cloud snapshot remains restorable and the task stays failed.
-                let _ = persist_save_state(service, &game_id, SaveState::Unknown);
-                let outcome = StepOutcome {
-                    failed_items: vec!["OFFLOAD_REMOVE_LOCAL".to_owned()],
-                    detail: Some(json!({
-                        "snapshotId": snapshot_id,
-                        "bindingId": binding_id,
-                        "localStateMarkedUnknown": true,
-                        "cloudSnapshotRemainsVerified": true,
-                    })),
-                    ..StepOutcome::default()
-                };
-                return fail_step_then_finish(store, task_id, &step_id, outcome, error, emit);
-            }
-        }
-    }
-
-    let stored_after = match read_stored_game(service, &game_id) {
-        Ok(stored) => stored,
-        Err(error) => return mark_waiting_user(store, task_id, error, emit),
-    };
-    if stored_after.save_state != SaveState::Offloaded {
-        if let Err(error) = persist_save_state(service, &game_id, SaveState::Offloaded) {
-            return mark_waiting_user(store, task_id, state_persist_error(&error), emit);
-        }
+    // Verify step is Completed: either in this run or by a prior resume's read-only
+    // verification. Record the verified snapshot in the offline cloud index so a restart
+    // shows cloudState=AVAILABLE and the snapshot is restorable. No local save state or
+    // local file is touched.
+    let snapshot_info = cloud_backup_snapshot_info(&package, &binding_id);
+    if let Err(error) = crate::cloud::record_verified_cloud_snapshot(&data_dir, &snapshot_info) {
+        let waiting = api_error(
+            &error.code,
+            format!(
+                "云快照已完整回读校验通过，但记录本机云端索引失败：{}。本地存档未改动；修复磁盘后可用 resumeTask 仅重试记录索引",
+                error.message
+            ),
+            "RETRY_TASK",
+        )
+        .with_task_id(Some(task_id.to_owned()));
+        return mark_waiting_user(store, task_id, waiting, emit);
     }
     finish_succeeded(store, task_id, emit)
 }
@@ -3029,6 +3082,11 @@ fn verify_open_step(
 ) -> AppResult<()> {
     let task_id = log.task.task_id.clone();
     let game_id = log.accepted.game_id.clone();
+    // 防御：任何旧 OFFLOAD 的步骤核对请求都只做安全失败，不读取其冻结包、不调用回读
+    // 之外的任何操作，更不会删除本地文件或写入 saveState=OFFLOADED。
+    if log.accepted.action == JobAction::Offload {
+        return retire_legacy_offload_task(store, &task_id, emit);
+    }
     let data_dir = match read_data_dir(service) {
         Ok(dir) => dir,
         Err(error) => {
@@ -3362,18 +3420,18 @@ fn verify_open_step(
                 }
             }
         }
-        KIND_OFFLOAD_PACKAGE => {
-            let Some((_binding_id, snapshot_id)) = offload_binding_ids(&log.accepted.options)
+        KIND_CLOUD_BACKUP_PACKAGE => {
+            let Some((_binding_id, snapshot_id)) = cloud_backup_binding_ids(&log.accepted.options)
             else {
                 return fail_open_step_unknown(
                     store,
                     log,
                     step,
-                    "重启后 OFFLOAD 任务缺少有效的 bindingId/snapshotId",
+                    "重启后 CLOUD_BACKUP 任务缺少有效的 bindingId/snapshotId",
                     emit,
                 );
             };
-            match load_offload_package(&data_dir, &task_id, &game_id, &snapshot_id) {
+            match load_cloud_backup_package(&data_dir, &task_id, &game_id, &snapshot_id) {
                 Ok(package) => {
                     let outcome = StepOutcome {
                         detail: Some(json!({
@@ -3384,6 +3442,7 @@ fn verify_open_step(
                             "archiveSha256": package.archive_sha256,
                             "manifestSha256": package.manifest_sha256,
                             "localStagingOnly": true,
+                            "keepsLocalFiles": true,
                             "verifiedAfterRestart": true,
                         })),
                         ..StepOutcome::default()
@@ -3397,33 +3456,36 @@ fn verify_open_step(
                     store,
                     log,
                     step,
-                    format!("重启后核对 OFFLOAD 冻结快照失败：{}", error.message),
+                    format!("重启后核对 CLOUD_BACKUP 冻结快照失败：{}", error.message),
                     emit,
                 ),
             }
         }
-        KIND_OFFLOAD_UPLOAD | KIND_OFFLOAD_VERIFY => {
-            let Some((binding_id, snapshot_id)) = offload_binding_ids(&log.accepted.options) else {
+        KIND_CLOUD_BACKUP_UPLOAD | KIND_CLOUD_BACKUP_VERIFY => {
+            let Some((binding_id, snapshot_id)) = cloud_backup_binding_ids(&log.accepted.options)
+            else {
                 return fail_open_step_unknown(
                     store,
                     log,
                     step,
-                    "重启后 OFFLOAD 任务缺少有效的 bindingId/snapshotId",
+                    "重启后 CLOUD_BACKUP 任务缺少有效的 bindingId/snapshotId",
                     emit,
                 );
             };
-            let package = match load_offload_package(&data_dir, &task_id, &game_id, &snapshot_id) {
-                Ok(package) => package,
-                Err(error) => {
-                    return fail_open_step_unknown(
-                        store,
-                        log,
-                        step,
-                        format!("重启后无法读取本任务冻结快照：{}", error.message),
-                        emit,
-                    )
-                }
-            };
+            let package =
+                match load_cloud_backup_package(&data_dir, &task_id, &game_id, &snapshot_id) {
+                    Ok(package) => package,
+                    Err(error) => {
+                        return fail_open_step_unknown(
+                            store,
+                            log,
+                            step,
+                            format!("重启后无法读取本任务冻结快照：{}", error.message),
+                            emit,
+                        )
+                    }
+                };
+            // Read-only reconcile: never resend the upload that may have an unknown outcome.
             match crate::cloud::download_cloud_snapshot_to_cache(
                 &data_dir,
                 Some(&binding_id),
@@ -3444,6 +3506,7 @@ fn verify_open_step(
                             "verifiedAt": verified.verified_at,
                             "freshConnection": true,
                             "independentReadback": "VERIFIED",
+                            "keepsLocalFiles": true,
                             "verifiedAfterRestart": true,
                         })),
                         ..StepOutcome::default()
@@ -3457,7 +3520,7 @@ fn verify_open_step(
                     store,
                     log,
                     step,
-                    "重启后回读到的云快照与任务冻结的摘要/大小不一致；未删除本地文件",
+                    "重启后回读到的云快照与任务冻结的摘要/大小不一致；未重发上传，本地存档未改动",
                     emit,
                 ),
                 Err(error)
@@ -3473,7 +3536,7 @@ fn verify_open_step(
                     let waiting = api_error(
                         &error.code,
                         format!(
-                            "重启后回读核对暂时无法完成：{}。不会重发上传，也不会删除本地文件；修复连接后可再次 resumeTask",
+                            "重启后只读回读核对暂时无法完成：{}。不会重发上传，也不会改动本地存档；修复连接后可再次 resumeTask",
                             error.message
                         ),
                         "RETRY_TASK",
@@ -3486,76 +3549,12 @@ fn verify_open_step(
                     log,
                     step,
                     format!(
-                        "重启后回读核对失败（{}）：{}；未删除本地文件",
+                        "重启后只读回读核对失败（{}）：{}；未重发上传，本地存档未改动",
                         error.code, error.message
                     ),
                     emit,
                 ),
             }
-        }
-        KIND_OFFLOAD_REMOVE => {
-            let Some((_binding_id, snapshot_id)) = offload_binding_ids(&log.accepted.options)
-            else {
-                return fail_open_step_unknown(
-                    store,
-                    log,
-                    step,
-                    "重启后 OFFLOAD 任务缺少有效的 bindingId/snapshotId",
-                    emit,
-                );
-            };
-            let stored = match read_stored_game(service, &game_id) {
-                Ok(stored) => stored,
-                Err(error) => {
-                    return fail_open_step_unknown(
-                        store,
-                        log,
-                        step,
-                        format!("重启后无法读取游戏登记：{}", error.message),
-                        emit,
-                    )
-                }
-            };
-            let package = load_offload_package(&data_dir, &task_id, &game_id, &snapshot_id).ok();
-            let remaining = scan_roots(&stored.roots, &SaveLimits::default());
-            let empty = match remaining {
-                Err(error) if error.code == save_codes::SAVE_EMPTY => true,
-                Ok(_) => false,
-                Err(error) => {
-                    let _ = persist_save_state(service, &game_id, SaveState::Unknown);
-                    return fail_open_step_unknown(
-                        store,
-                        log,
-                        step,
-                        format!("重启后无法核对本地存档是否已释放：{}", error.message),
-                        emit,
-                    );
-                }
-            };
-            if !empty {
-                let _ = persist_save_state(service, &game_id, SaveState::Unknown);
-                return fail_open_step_unknown(
-                    store,
-                    log,
-                    step,
-                    "重启后发现登记存档仍有文件；本步骤可能只完成了一部分。不会自动继续删除，云端完整快照保留，可重新恢复或核对",
-                    emit,
-                );
-            }
-            let removed_bytes = package.as_ref().map(|pkg| pkg.total_bytes).unwrap_or(0);
-            let outcome = StepOutcome {
-                removed_bytes,
-                retained_items: vec![snapshot_id.clone()],
-                detail: Some(json!({
-                    "snapshotId": snapshot_id,
-                    "removedBytes": removed_bytes,
-                    "verifiedAfterRestart": true,
-                })),
-                ..StepOutcome::default()
-            };
-            let event = store.complete_step(&task_id, &step.step_id, outcome, Utc::now())?;
-            emit(event);
-            Ok(())
         }
         other => fail_open_step_unknown(
             store,
@@ -4494,7 +4493,7 @@ mod tests {
     }
 
     #[test]
-    fn offload_and_uninstall_are_rejected_with_zero_side_effects() {
+    fn offload_is_removed_and_uninstall_is_rejected_with_zero_side_effects() {
         let fx = Fixture::new(&[("a.dat", b"one"), ("b.dat", b"two")]);
         let before: Vec<(PathBuf, Vec<u8>)> = vec![
             (
@@ -4509,8 +4508,12 @@ mod tests {
         let jobs_dir = fx.data_dir.join("jobs");
 
         let offload = fx.plan("OFFLOAD", None, None).unwrap_err();
-        assert_eq!(offload.code, ERR_CLOUD_NOT_CONNECTED);
-        assert_eq!(offload.next, "CONNECT_STORAGE");
+        assert_eq!(offload.code, ERR_OFFLOAD_REMOVED);
+        assert_eq!(offload.next, "REPLAN");
+        // 无绑定/未连接时 CLOUD_BACKUP 必须拒绝，且不留下计划、任务或文件副作用。
+        let cloud_backup = fx.plan("CLOUD_BACKUP", None, None).unwrap_err();
+        assert_eq!(cloud_backup.code, ERR_CLOUD_NOT_CONNECTED);
+        assert_eq!(cloud_backup.next, "CONNECT_STORAGE");
         let uninstall = fx
             .plan("UNINSTALL", None, Some(json!({ "mode": "PORTABLE" })))
             .unwrap_err();
@@ -4544,10 +4547,7 @@ mod tests {
                 })
                 .unwrap_err();
             let acceptable = match action {
-                JobAction::Offload => matches!(
-                    error.code.as_str(),
-                    ERR_CLOUD_NOT_CONNECTED | "PLAN_TARGET_CHANGED"
-                ),
+                JobAction::Offload => error.code == ERR_OFFLOAD_REMOVED,
                 JobAction::Uninstall => error.code == ERR_UNINSTALL_NOT_AUTHORIZED,
                 _ => false,
             };
@@ -4562,6 +4562,211 @@ mod tests {
         for (path, bytes) in &before {
             assert_eq!(&fs::read(path).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn legacy_offload_tasks_and_resume_never_delete_local_files() {
+        let fx = Fixture::new(&[("a.dat", b"one"), ("nested/b.dat", b"two")]);
+        let before: Vec<(PathBuf, Vec<u8>)> = vec![
+            (
+                fx.saves.join("a.dat"),
+                fs::read(fx.saves.join("a.dat")).unwrap(),
+            ),
+            (
+                fx.saves.join("nested").join("b.dat"),
+                fs::read(fx.saves.join("nested").join("b.dat")).unwrap(),
+            ),
+        ];
+        let assert_local_untouched = |fx: &Fixture, before: &[(PathBuf, Vec<u8>)]| {
+            for (path, bytes) in before {
+                assert_eq!(&fs::read(path).unwrap(), bytes);
+            }
+            assert_eq!(
+                list_summary(&fx.service, &fx.game_id).save_state,
+                SaveState::Local
+            );
+            assert!(fx.program.is_file());
+        };
+
+        // 1) 旧版本已受理但尚未执行的 OFFLOAD 任务（绕过新 planAction/acceptAction 直接
+        //    构造持久化记录）。直接 run_action_task 也绝不能调用删除。
+        let accepted_task = {
+            let store = fx.service.lock().unwrap().job_store().unwrap();
+            let plan = store
+                .create_plan(
+                    CreatePlanInput::new(&fx.game_id, JobAction::Offload),
+                    Utc::now(),
+                )
+                .unwrap();
+            store
+                .accept(
+                    &plan.plan_id,
+                    "req-legacy-accepted",
+                    &[] as &[&str],
+                    Utc::now(),
+                )
+                .unwrap()
+                .task
+                .task_id
+        };
+        let mut events = Vec::new();
+        run_action_task(&fx.service, &accepted_task, &mut |event| events.push(event));
+        let task = fx.view(&accepted_task);
+        assert_eq!(task.state, TaskState::Finished);
+        assert_eq!(
+            task.error.as_ref().expect("legacy task must fail").code,
+            ERR_OFFLOAD_REMOVED
+        );
+        assert!(task.result.unwrap().completed_steps.is_empty());
+        assert_local_untouched(&fx, &before);
+
+        // 2) 旧版本中断在“删除本地”步骤（Intent 已持久化）的 OFFLOAD 任务：模拟重启后
+        //    走 resume_action_task，仍然只安全失败，不继续删除。
+        let interrupted_task = {
+            let store = fx.service.lock().unwrap().job_store().unwrap();
+            let plan = store
+                .create_plan(
+                    CreatePlanInput::new(&fx.game_id, JobAction::Offload),
+                    Utc::now(),
+                )
+                .unwrap();
+            let task_id = store
+                .accept(
+                    &plan.plan_id,
+                    "req-legacy-interrupted",
+                    &[] as &[&str],
+                    Utc::now(),
+                )
+                .unwrap()
+                .task
+                .task_id;
+            store
+                .transition_state(&task_id, TaskState::Running, Utc::now())
+                .unwrap();
+            store
+                .begin_step(
+                    &task_id,
+                    "offload-remove-local-1",
+                    "OFFLOAD_REMOVE",
+                    Some(json!({ "gameId": fx.game_id, "source": "fresh-readback-evidence" })),
+                    Utc::now(),
+                )
+                .unwrap();
+            task_id
+        };
+        let reopened = fx.reopen();
+        let mut events = Vec::new();
+        resume_action_task(&reopened, &interrupted_task, &mut |event| {
+            events.push(event)
+        });
+        let task = get_task_view(&reopened, &interrupted_task);
+        assert_eq!(task.state, TaskState::Finished);
+        assert_eq!(
+            task.error.as_ref().expect("legacy resume must fail").code,
+            ERR_OFFLOAD_REMOVED
+        );
+        let log = reopened
+            .lock()
+            .unwrap()
+            .job_store()
+            .unwrap()
+            .get_task_log(&interrupted_task)
+            .unwrap();
+        assert!(
+            log.steps
+                .iter()
+                .any(|step| step.kind == "OFFLOAD_REMOVE" && step.status == StepStatus::Failed),
+            "旧删除步骤只能被标记为失败，不能完成或重放"
+        );
+        assert_local_untouched(&fx, &before);
+        // 再次 resume 已完成任务不会再执行任何步骤。
+        let steps_before = log.steps.len();
+        let mut events = Vec::new();
+        resume_action_task(&reopened, &interrupted_task, &mut |event| {
+            events.push(event)
+        });
+        let log = reopened
+            .lock()
+            .unwrap()
+            .job_store()
+            .unwrap()
+            .get_task_log(&interrupted_task)
+            .unwrap();
+        assert_eq!(log.steps.len(), steps_before);
+        assert_local_untouched(&fx, &before);
+    }
+
+    #[test]
+    fn cloud_backup_plan_has_no_confirmations_and_failed_upload_keeps_local() {
+        let fx = Fixture::new(&[("a.dat", b"one"), ("nested/b.dat", b"two")]);
+        // 隔离的可验证绑定记录：只指向回环地址，不读取/接触任何真实 OpenList。
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let binding_id = "binding-cloud-backup-test";
+        let stamp = "2026-12-25T12:00:00+08:00";
+        let binding = crate::cloud::StorageBindingRecord {
+            binding_id: binding_id.to_owned(),
+            provider: crate::cloud::BINDING_PROVIDER_ID.to_owned(),
+            base_url: format!("http://127.0.0.1:{port}/dav"),
+            test_prefix: "runs".to_owned(),
+            label: "回环测试绑定".to_owned(),
+            username: "gamehub-test".to_owned(),
+            credential_file: format!("{binding_id}.dpapi"),
+            created_at: stamp.to_owned(),
+            verified_at: Some(stamp.to_owned()),
+            last_checked_at: Some(stamp.to_owned()),
+            last_error: None,
+        };
+        crate::cloud::save_bindings(
+            &fx.data_dir,
+            &crate::cloud::StorageBindingsFile {
+                schema_version: crate::cloud::BINDINGS_SCHEMA_VERSION.to_owned(),
+                active_binding_id: Some(binding_id.to_owned()),
+                bindings: vec![binding],
+            },
+        )
+        .unwrap();
+
+        let policy = list_summary(&fx.service, &fx.game_id);
+        assert!(policy.allowed_actions.contains(&GameAction::CloudBackup));
+        assert!(!policy.allowed_actions.contains(&GameAction::Offload));
+
+        let plan = fx.plan("CLOUD_BACKUP", None, None).unwrap();
+        assert_eq!(plan.plan.action, JobAction::CloudBackup);
+        assert!(plan.plan.required_confirmations.is_empty());
+        assert_eq!(plan.plan.binding_id.as_deref(), Some(binding_id));
+        assert_eq!(plan.plan.options["localOnly"], json!(false));
+        assert!(plan.plan.options["snapshotId"].as_str().is_some());
+        let accepted = fx.accept(&plan, "req-cloud-backup-test", &[]).unwrap();
+        assert!(accepted.created);
+
+        // 没有隔离凭据文件时上传必须失败，不能把任务标成成功；本地文件/状态保持不变。
+        let mut events = Vec::new();
+        run_action_task(&fx.service, &accepted.task.task_id, &mut |event| {
+            events.push(event)
+        });
+        let task = fx.view(&accepted.task.task_id);
+        assert_eq!(task.state, TaskState::Finished);
+        assert!(
+            task.error.is_some(),
+            "未准备隔离凭据的上传不能成功: {:?}",
+            task.result
+        );
+        assert_eq!(
+            list_summary(&fx.service, &fx.game_id).save_state,
+            SaveState::Local
+        );
+        assert_eq!(fs::read(fx.saves.join("a.dat")).unwrap(), b"one");
+        assert_eq!(
+            fs::read(fx.saves.join("nested").join("b.dat")).unwrap(),
+            b"two"
+        );
+        let log = fx.log(&accepted.task.task_id);
+        assert!(
+            log.steps.iter().all(|step| !step.kind.contains("REMOVE")),
+            "CLOUD_BACKUP 执行链里不应存在任何 REMOVE 步骤"
+        );
     }
 
     #[test]

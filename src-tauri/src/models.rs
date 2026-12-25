@@ -112,6 +112,9 @@ pub enum GameAction {
     ChangeIcon,
     OpenLocation,
     Backup,
+    CloudBackup,
+    /// Legacy action retained only so old plans/tasks remain readable. It is never planned
+    /// or accepted again; see `actions::ERR_OFFLOAD_REMOVED`.
     Offload,
     Restore,
     ClearLocal,

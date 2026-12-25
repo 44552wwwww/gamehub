@@ -67,6 +67,9 @@ pub const RECOVERY_ROLLBACK_INTERRUPTED: &str = "ROLLBACK_INTERRUPTED";
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum JobAction {
     Backup,
+    CloudBackup,
+    /// Legacy action retained so persisted plans/tasks deserialize. New planning,
+    /// acceptance and execution are rejected by the action layer.
     Offload,
     Restore,
     #[serde(rename = "RESTORE_AND_LAUNCH")]
@@ -78,8 +81,9 @@ pub enum JobAction {
 }
 
 impl JobAction {
-    pub const ALL: [JobAction; 7] = [
+    pub const ALL: [JobAction; 8] = [
         JobAction::Backup,
+        JobAction::CloudBackup,
         JobAction::Offload,
         JobAction::Restore,
         JobAction::RestoreAndLaunch,
@@ -91,6 +95,7 @@ impl JobAction {
     pub fn as_str(self) -> &'static str {
         match self {
             JobAction::Backup => "BACKUP",
+            JobAction::CloudBackup => "CLOUD_BACKUP",
             JobAction::Offload => "OFFLOAD",
             JobAction::Restore => "RESTORE",
             JobAction::RestoreAndLaunch => "RESTORE_AND_LAUNCH",
@@ -103,6 +108,7 @@ impl JobAction {
     pub fn parse(value: &str) -> AppResult<Self> {
         match value.trim().to_ascii_uppercase().as_str() {
             "BACKUP" => Ok(JobAction::Backup),
+            "CLOUD_BACKUP" => Ok(JobAction::CloudBackup),
             "OFFLOAD" => Ok(JobAction::Offload),
             "RESTORE" => Ok(JobAction::Restore),
             "RESTORE_AND_LAUNCH" => Ok(JobAction::RestoreAndLaunch),
