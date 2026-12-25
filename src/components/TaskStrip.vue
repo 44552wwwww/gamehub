@@ -3,9 +3,16 @@ import { computed } from 'vue'
 import type { TaskView } from '../ipc/contracts'
 import { formatBytes, progressPercent } from '../utils/format'
 
+/** TaskView 不含事件独有字段；这里按可选字段读取，不修改共享契约。 */
+interface TaskStripTask extends TaskView {
+  recoverableErrorCode?: string | null
+}
+
 const props = defineProps<{
-  tasks: TaskView[]
+  tasks: TaskStripTask[]
 }>()
+
+type TaskOutcome = 'success' | 'partial' | 'failed' | 'unknown'
 
 const ACTION_TEXT: Record<string, string> = {
   BACKUP: '备份存档',
@@ -26,36 +33,286 @@ const STATE_TEXT: Record<string, string> = {
   FINISHED: '已结束',
 }
 
+const OUTCOME_TEXT: Record<TaskOutcome, string> = {
+  success: '成功',
+  partial: '部分完成',
+  failed: '失败',
+  unknown: '已结束，结果待核对',
+}
+
+const OUTCOME_ICON: Record<TaskOutcome, string> = {
+  success: '✓',
+  partial: '◐',
+  failed: '✕',
+  unknown: '?',
+}
+
+const STATE_ICON: Record<string, string> = {
+  ACCEPTED: '◷',
+  WAITING_USER: 'Ⅱ',
+}
+
+const PHASE_TEXT: Record<string, string> = {
+  READ: '读取',
+  READING: '读取',
+  SCAN: '扫描',
+  SCANNING: '扫描',
+  PREPARE: '准备',
+  PREPARING: '准备',
+  PLAN: '准备',
+  PLANNING: '准备',
+  PACK: '打包',
+  PACKING: '打包',
+  ARCHIVE: '打包',
+  ARCHIVING: '打包',
+  COMPRESS: '打包',
+  COMPRESSING: '打包',
+  UPLOAD: '上传',
+  UPLOADING: '上传',
+  DOWNLOAD: '下载',
+  DOWNLOADING: '下载',
+  EXTRACT: '解包',
+  EXTRACTING: '解包',
+  UNPACKING: '解包',
+  VERIFY: '核对',
+  VERIFYING: '核对',
+  CHECK: '核对',
+  CHECKING: '核对',
+  HASHING: '校验',
+  REPLACE: '替换',
+  REPLACING: '替换',
+  APPLY: '替换',
+  APPLYING: '替换',
+  RESTORE: '恢复',
+  RESTORING: '恢复',
+  CLEAN: '清理',
+  CLEANING: '清理',
+  CLEANUP: '清理',
+  REMOVE: '清理',
+  REMOVING: '清理',
+  UNINSTALL: '卸载',
+  UNINSTALLING: '卸载',
+  ROLLBACK: '回滚',
+  ROLLING_BACK: '回滚',
+  LAUNCH: '启动',
+  LAUNCHING: '启动',
+  FINALIZE: '收尾',
+  FINALIZING: '收尾',
+  SAVING: '保存',
+  WAITING: '等待确认',
+  WAITING_USER: '等待确认',
+}
+
+const SPINNING_STATES: ReadonlySet<string> = new Set(['RUNNING', 'CHECKING', 'ROLLING_BACK'])
+
+/**
+ * 终态不能只看 FINISHED：先看 error，再看 result 的失败项与已完成步骤。
+ * - error 且没有任何完成证据 => 失败；有完成证据（如恢复已成功但启动失败）=> 部分完成；
+ * - 无 error 但有 failedItems => 部分完成（即使 completedSteps 为空）；
+ * - 无 error、有 failedItems 为空且有完成步骤/文件证据 => 成功；
+ * - 没有 result 或结果中没有任何完成证据 => 结果待核对，不冒充成功。
+ */
+function resolveOutcome(task: TaskStripTask): TaskOutcome | null {
+  if (task.state !== 'FINISHED') return null
+  const result = task.result
+  const completed = result?.completedSteps.length ?? 0
+  const hasCompletionEvidence = completed > 0 || (result?.removedBytes ?? 0) > 0 || (result?.restoredFiles ?? 0) > 0
+
+  if (task.error != null) {
+    return hasCompletionEvidence ? 'partial' : 'failed'
+  }
+  if (!result) return 'unknown'
+  if (result.failedItems.length > 0) return 'partial'
+  return hasCompletionEvidence ? 'success' : 'unknown'
+}
+
 const rows = computed(() =>
   props.tasks.map((task) => {
-    const total = task.progress?.totalBytes ?? 0
-    const completed = task.progress?.completedBytes ?? 0
+    const progress = task.progress
+    const total = progress?.totalBytes ?? 0
+    const completed = progress?.completedBytes ?? 0
+    const percent = progressPercent(completed, total)
+    const phaseRaw = progress?.phase?.trim() ?? ''
+    const phaseText = phaseRaw ? (PHASE_TEXT[phaseRaw.toUpperCase()] ?? phaseRaw) : ''
+    const outcome = resolveOutcome(task)
+    const spinning = outcome === null && SPINNING_STATES.has(task.state)
+    const tone = outcome ?? (spinning ? 'active' : task.state === 'WAITING_USER' ? 'waiting' : 'active')
+
+    const details: string[] = []
+    const result = task.result
+    if (result) {
+      if (result.completedSteps.length > 0) details.push(`已完成步骤：${result.completedSteps.join('、')}`)
+      if (result.failedItems.length > 0) details.push(`未完成项：${result.failedItems.join('、')}`)
+      if (result.removedBytes > 0) details.push(`已移除 ${formatBytes(result.removedBytes)}`)
+      if (result.restoredFiles > 0) details.push(`已恢复 ${result.restoredFiles} 个文件`)
+      if (result.retainedItems.length > 0) details.push(`保留 ${result.retainedItems.length} 项`)
+      const launchState = result.launchState.trim()
+      if (launchState) details.push(`启动状态：${launchState}`)
+    }
+
+    const errorText = task.error?.message?.trim() ?? ''
+    const recoverable = typeof task.recoverableErrorCode === 'string' ? task.recoverableErrorCode.trim() : ''
+
     return {
       task,
       title: ACTION_TEXT[task.action] ?? task.action,
-      status: STATE_TEXT[task.state] ?? task.state,
-      percent: progressPercent(completed, total),
-      byteText: total > 0 ? `${formatBytes(completed)} / ${formatBytes(total)}` : '总量待确认',
+      status: outcome ? OUTCOME_TEXT[outcome] : (STATE_TEXT[task.state] ?? task.state),
+      phaseText,
+      percent,
+      // 只有已知总量才展示字节与百分比；未知总量不猜测、不显示 0/0。
+      byteText: percent === null ? '' : `${formatBytes(completed)} / ${formatBytes(total)}`,
+      icon: spinning ? '' : (outcome ? OUTCOME_ICON[outcome] : (STATE_ICON[task.state] ?? '•')),
+      spinning,
+      tone,
+      outcome,
+      details,
+      errorText,
+      recoverableText: recoverable ? `可恢复错误码：${recoverable}` : '',
     }
   }),
 )
 </script>
 
 <template>
-  <div class="task-strip" aria-label="进行中的任务">
-    <div v-for="row in rows" :key="row.task.taskId" class="task-strip-row">
-      <span class="task-spinner" aria-hidden="true"></span>
+  <div class="task-strip" aria-label="任务状态">
+    <div
+      v-for="row in rows"
+      :key="row.task.taskId"
+      class="task-strip-row"
+      :class="`is-${row.tone}`"
+      :data-state="row.task.state"
+      :data-outcome="row.outcome ?? undefined"
+    >
+      <span
+        class="task-icon"
+        :class="[row.spinning ? 'task-spinner' : `task-icon-${row.tone}`]"
+        aria-hidden="true"
+      >{{ row.icon }}</span>
       <div class="task-strip-main">
         <div class="task-strip-line">
-          <strong>{{ row.title }}</strong>
-          <span>{{ row.status }}<template v-if="row.task.progress?.phase"> · {{ row.task.progress.phase }}</template></span>
-          <span v-if="row.percent !== null" class="task-percent">{{ row.percent }}%</span>
+          <strong class="task-title">{{ row.title }}</strong>
+          <span v-if="row.phaseText" class="task-phase">{{ row.phaseText }}</span>
+          <span class="task-status">{{ row.status }}</span>
+          <span v-if="row.percent !== null" class="task-percent" :class="`is-${row.tone}`">{{ row.percent }}%</span>
         </div>
-        <div class="task-strip-line secondary">
-          <span>{{ row.byteText }}</span>
-          <span v-if="row.task.error" class="task-error">{{ row.task.error.message }}</span>
+        <div
+          v-if="row.percent !== null || row.errorText || row.recoverableText"
+          class="task-strip-line secondary"
+        >
+          <span v-if="row.percent !== null" class="task-bytes">{{ row.byteText }}</span>
+          <span v-if="row.errorText" class="task-error">{{ row.errorText }}</span>
+          <span v-if="row.recoverableText" class="task-recoverable">{{ row.recoverableText }}</span>
+        </div>
+        <div v-if="row.details.length" class="task-strip-line secondary task-result-details">
+          <span v-for="(detail, index) in row.details" :key="index" class="task-detail">{{ detail }}</span>
         </div>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.task-icon {
+  display: inline-flex;
+  flex: 0 0 18px;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.task-icon-success {
+  color: var(--green);
+}
+
+.task-icon-partial,
+.task-icon-waiting {
+  color: var(--amber);
+}
+
+.task-icon-failed {
+  color: var(--red);
+}
+
+.task-icon-unknown {
+  color: var(--muted);
+}
+
+.task-strip-row.is-success .task-status {
+  color: var(--green);
+}
+
+.task-strip-row.is-partial .task-status,
+.task-strip-row.is-waiting .task-status {
+  color: var(--amber);
+}
+
+.task-strip-row.is-failed .task-status {
+  color: #ff9aa6;
+}
+
+.task-strip-row.is-unknown .task-status {
+  color: var(--muted);
+}
+
+.task-title {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.task-phase {
+  padding: 1px 7px;
+  border: 1px solid rgba(102, 168, 255, 0.3);
+  border-radius: 999px;
+  color: #a9ceff;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.task-status {
+  color: #c6daf5;
+  font-weight: 600;
+}
+
+.task-percent.is-partial,
+.task-percent.is-waiting {
+  color: var(--amber);
+}
+
+.task-percent.is-failed {
+  color: #ff9aa6;
+}
+
+.task-percent.is-unknown {
+  color: var(--muted);
+}
+
+.task-bytes {
+  color: #a9c5e8;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-recoverable {
+  color: var(--amber);
+}
+
+.task-result-details {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.task-detail {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-spinner {
+    animation: none;
+  }
+}
+</style>
