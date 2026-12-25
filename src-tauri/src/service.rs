@@ -170,8 +170,10 @@ fn compute_policy(
     if has_recovery && matches!(save_state, SaveState::Local | SaveState::NewGame) {
         allowed.push(GameAction::UndoClear);
     }
+    // 已连接网盘且本地有可打包存档时，提供“上传云备份（保留本地）”。
+    // OFFLOAD（上传后删除本地）已下线，不再出现在任何策略里。
     if storage_connected && save_state == SaveState::Local {
-        allowed.push(GameAction::Offload);
+        allowed.push(GameAction::CloudBackup);
     }
     if primary == PrimaryAction::RestoreAndLaunch {
         allowed.push(GameAction::Restore);
@@ -2530,6 +2532,36 @@ mod tests {
         );
         assert_eq!(primary, PrimaryAction::Running);
         assert_eq!(allowed, vec![GameAction::Running]);
+    }
+
+    #[test]
+    fn connected_local_game_offers_cloud_backup_and_never_offload() {
+        let (primary, allowed) = compute_policy(
+            InstallState::Installed,
+            ProcessState::Stopped,
+            SaveState::Local,
+            CloudState::Available,
+            true,
+            false,
+            false,
+        );
+        assert_eq!(primary, PrimaryAction::Launch);
+        assert!(allowed.contains(&GameAction::CloudBackup));
+        assert!(allowed.contains(&GameAction::Backup));
+        assert!(allowed.contains(&GameAction::Launch));
+        assert!(!allowed.contains(&GameAction::Offload));
+
+        let (_, disconnected) = compute_policy(
+            InstallState::Installed,
+            ProcessState::Stopped,
+            SaveState::Local,
+            CloudState::Disconnected,
+            false,
+            false,
+            false,
+        );
+        assert!(!disconnected.contains(&GameAction::CloudBackup));
+        assert!(!disconnected.contains(&GameAction::Offload));
     }
 
     #[cfg(windows)]
