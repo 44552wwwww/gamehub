@@ -103,9 +103,8 @@ pub fn save_library(data_dir: &Path, library: &LibraryFile) -> AppResult<()> {
         return Err(newer_version_error(&version));
     }
 
-    let serialized = serde_json::to_vec_pretty(library).map_err(|_| {
-        ApiError::new("LIBRARY_IO", "无法序列化本地游戏库", "RETRY_OR_CHECK_DISK")
-    })?;
+    let serialized = serde_json::to_vec_pretty(library)
+        .map_err(|_| ApiError::new("LIBRARY_IO", "无法序列化本地游戏库", "RETRY_OR_CHECK_DISK"))?;
     let temp_path = data_dir.join(format!("library.json.tmp-{}", uuid::Uuid::new_v4()));
     let write_result = (|| -> std::io::Result<()> {
         let mut file = OpenOptions::new()
@@ -163,9 +162,7 @@ pub fn save_library(data_dir: &Path, library: &LibraryFile) -> AppResult<()> {
 mod tests {
     use super::*;
     use crate::models::StoredGame;
-    use crate::models::{
-        PosterFocus, SaveState, StoredAppearance,
-    };
+    use crate::models::{PosterFocus, SaveState, StoredAppearance};
 
     fn sample(name: &str) -> LibraryFile {
         LibraryFile {
@@ -208,10 +205,7 @@ mod tests {
 
         save_library(dir.path(), &sample("第二版")).unwrap();
         assert_eq!(load_library(dir.path()).unwrap().games[0].name, "第二版");
-        assert_eq!(
-            load_library(dir.path()).unwrap().schema_version,
-            "1.0"
-        );
+        assert_eq!(load_library(dir.path()).unwrap().schema_version, "1.0");
         let backup: LibraryFile =
             serde_json::from_slice(&fs::read(backup_path(dir.path())).unwrap()).unwrap();
         assert_eq!(backup.games[0].name, "第一版");
@@ -226,7 +220,10 @@ mod tests {
         let loaded = load_library(dir.path()).unwrap();
         assert_eq!(loaded.games[0].name, "v1");
         // 载入回退值不代表覆盖主库；主库仍保持原样，等待用户决策。
-        assert_eq!(fs::read(library_path(dir.path())).unwrap(), b"{ not json".to_vec());
+        assert_eq!(
+            fs::read(library_path(dir.path())).unwrap(),
+            b"{ not json".to_vec()
+        );
     }
 
     #[test]
@@ -239,7 +236,10 @@ mod tests {
         let error = load_library(dir.path()).unwrap_err();
         assert_eq!(error.code, "LIBRARY_CORRUPT");
         assert_eq!(error.next, "RESTORE_LIBRARY");
-        assert_eq!(fs::read(library_path(dir.path())).unwrap(), b"broken".to_vec());
+        assert_eq!(
+            fs::read(library_path(dir.path())).unwrap(),
+            b"broken".to_vec()
+        );
     }
 
     #[test]
@@ -253,7 +253,10 @@ mod tests {
         );
         let error = save_library(dir.path(), &sample("不应写入")).unwrap_err();
         assert_eq!(error.code, "LIBRARY_NEWER_VERSION");
-        assert_eq!(fs::read(library_path(dir.path())).unwrap(), original.to_vec());
+        assert_eq!(
+            fs::read(library_path(dir.path())).unwrap(),
+            original.to_vec()
+        );
     }
 
     #[test]
@@ -277,7 +280,8 @@ mod tests {
     fn schema_version_is_written_and_roundtrips_as_camel_case() {
         let dir = tempfile::tempdir().unwrap();
         save_library(dir.path(), &sample("雾谷纪行")).unwrap();
-        let value: Value = serde_json::from_slice(&fs::read(library_path(dir.path())).unwrap()).unwrap();
+        let value: Value =
+            serde_json::from_slice(&fs::read(library_path(dir.path())).unwrap()).unwrap();
         assert_eq!(value["schemaVersion"], "1.0");
         assert_eq!(value["games"][0]["programPath"], r"D:\Games\Demo\Demo.exe");
         assert_eq!(value["games"][0]["saveState"], "NOT_CONFIGURED");

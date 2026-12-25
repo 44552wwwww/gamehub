@@ -182,15 +182,13 @@ pub fn create_snapshot_with_observer(
                 // 每个条目都带 ZIP64 扩展字段；超过 4 GiB 的条目/总大小也能写入。
                 .large_file(true)
                 .unix_permissions(0o644);
-            writer
-                .start_file(archive_name, options)
-                .map_err(|error| {
-                    ApiError::new(
-                        codes::SNAPSHOT_ARCHIVE_FAILED,
-                        format!("无法写入归档: {error}"),
-                        "RETRY",
-                    )
-                })?;
+            writer.start_file(archive_name, options).map_err(|error| {
+                ApiError::new(
+                    codes::SNAPSHOT_ARCHIVE_FAILED,
+                    format!("无法写入归档: {error}"),
+                    "RETRY",
+                )
+            })?;
             let mut source = File::open(&scanned_file.source).map_err(|error| {
                 ApiError::new(
                     codes::SNAPSHOT_SOURCE_CHANGED,
@@ -208,10 +206,7 @@ pub fn create_snapshot_with_observer(
                 let read = source.read(&mut buf).map_err(|error| {
                     ApiError::new(
                         codes::SNAPSHOT_SOURCE_CHANGED,
-                        format!(
-                            "读取源文件 {} 失败: {error}",
-                            scanned_file.source.display()
-                        ),
+                        format!("读取源文件 {} 失败: {error}", scanned_file.source.display()),
                         "RETRY",
                     )
                 })?;
@@ -222,10 +217,7 @@ pub fn create_snapshot_with_observer(
                 if total > scanned_file.size {
                     return fail(
                         codes::SNAPSHOT_SOURCE_CHANGED,
-                        format!(
-                            "打包期间源文件增大: {}",
-                            scanned_file.source.display()
-                        ),
+                        format!("打包期间源文件增大: {}", scanned_file.source.display()),
                         "RETRY",
                     );
                 }
@@ -376,7 +368,9 @@ pub fn create_snapshot_with_observer(
 }
 
 fn same_scan(before: &ScannedSave, after: &ScannedSave) -> bool {
-    before.roots == after.roots && before.files == after.files && before.total_bytes == after.total_bytes
+    before.roots == after.roots
+        && before.files == after.files
+        && before.total_bytes == after.total_bytes
 }
 
 /// 只核对清单摘要 + 清单结构/上限，返回解析后的清单。
@@ -494,7 +488,11 @@ fn open_verified_archive(
     let (actual_size, actual_sha) = hash_file(archive_path).map_err(|error| {
         ApiError::new(
             codes::ARCHIVE_INVALID,
-            format!("读取归档 {} 失败: {}", archive_path.display(), error.message),
+            format!(
+                "读取归档 {} 失败: {}",
+                archive_path.display(),
+                error.message
+            ),
             "RESTORE_FROM_CLOUD",
         )
     })?;
@@ -555,9 +553,8 @@ fn read_stream_hashed<R: Read, W: Write>(
 fn raw_central_directory_names(archive_path: &Path) -> AppResult<Vec<Vec<u8>>> {
     use std::io::{Read, Seek, SeekFrom};
 
-    let invalid = |message: &str| {
-        ApiError::new(codes::ARCHIVE_INVALID, message, "RESTORE_FROM_CLOUD")
-    };
+    let invalid =
+        |message: &str| ApiError::new(codes::ARCHIVE_INVALID, message, "RESTORE_FROM_CLOUD");
     let mut file = File::open(archive_path).map_err(|error| {
         ApiError::new(
             codes::ARCHIVE_INVALID,
@@ -621,12 +618,17 @@ fn raw_central_directory_names(archive_path: &Path) -> AppResult<Vec<Vec<u8>>> {
     let mut names: Vec<Vec<u8>> = Vec::with_capacity(total_entries as usize);
     let mut position = 0usize;
     for _ in 0..total_entries {
-        if position + 46 > central.len() || central[position..position + 4] != [0x50, 0x4b, 0x01, 0x02] {
+        if position + 46 > central.len()
+            || central[position..position + 4] != [0x50, 0x4b, 0x01, 0x02]
+        {
             return Err(invalid("中央目录条目头损坏"));
         }
-        let name_len = u16::from_le_bytes([central[position + 28], central[position + 29]]) as usize;
-        let extra_len = u16::from_le_bytes([central[position + 30], central[position + 31]]) as usize;
-        let comment_len = u16::from_le_bytes([central[position + 32], central[position + 33]]) as usize;
+        let name_len =
+            u16::from_le_bytes([central[position + 28], central[position + 29]]) as usize;
+        let extra_len =
+            u16::from_le_bytes([central[position + 30], central[position + 31]]) as usize;
+        let comment_len =
+            u16::from_le_bytes([central[position + 32], central[position + 33]]) as usize;
         let name_start = position + 46;
         let name_end = name_start + name_len;
         let entry_end = name_end + extra_len + comment_len;
@@ -915,10 +917,7 @@ fn process_archive(
         if total > limits.max_total_bytes {
             return fail(
                 codes::ARCHIVE_EXPANSION_LIMIT,
-                format!(
-                    "归档实际展开量超过上限 {} 字节",
-                    limits.max_total_bytes
-                ),
+                format!("归档实际展开量超过上限 {} 字节", limits.max_total_bytes),
                 "RESTORE_FROM_CLOUD",
             );
         }

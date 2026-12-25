@@ -161,7 +161,10 @@ fn snapshot_roundtrip_two_files_totals_3072_bytes() {
     assert_eq!(outcome.restored_bytes, 3072);
     assert_eq!(read_file(&target.join("slot.dat")), first);
     assert_eq!(read_file(&target.join("sub").join("profile.bin")), second);
-    assert_targets_equal(&target, &[("slot.dat", &first), ("sub/profile.bin", &second)]);
+    assert_targets_equal(
+        &target,
+        &[("slot.dat", &first), ("sub/profile.bin", &second)],
+    );
 }
 
 #[test]
@@ -373,7 +376,10 @@ fn single_file_root_maps_to_content_and_only_replaces_registered_file() {
     )
     .unwrap();
     let plan2 = preview_restore(&staged2, &targets, DirectoryStrategy::Replace).unwrap();
-    assert_eq!(plan2.replace_files, 1, "file root mapped to exact path replaces 1");
+    assert_eq!(
+        plan2.replace_files, 1,
+        "file root mapped to exact path replaces 1"
+    );
     assert_eq!(plan2.delete_files, 0);
     execute_restore(&plan2, &staged2, &base.join("rb-file-2")).unwrap();
     assert_eq!(read_file(&target), bytes);
@@ -403,11 +409,15 @@ fn source_change_during_packing_discards_output() {
         path: file.clone(),
         replacement: b"after archive written".to_vec(),
     };
-    let result = create_snapshot_with_observer(&roots, &meta("snap-changed"), &out, &limits, &mut observer);
+    let result =
+        create_snapshot_with_observer(&roots, &meta("snap-changed"), &out, &limits, &mut observer);
     assert_eq!(error_code(result), codes::SNAPSHOT_SOURCE_CHANGED);
     assert!(!out.join("save.zip").exists(), "no published archive");
     assert!(!out.join("manifest.json").exists(), "no published manifest");
-    assert!(!out.join("save.zip.partial").exists(), "no leftover partial archive");
+    assert!(
+        !out.join("save.zip.partial").exists(),
+        "no leftover partial archive"
+    );
     assert!(!out.join("manifest.json.partial").exists());
     assert_eq!(read_file(&file), b"after archive written");
 }
@@ -613,19 +623,17 @@ fn zip_slip_absolute_backslash_and_duplicate_entries_are_rejected_without_touchi
         fs::write(&archive, raw_stored_zip(&[(name, b"payload")])).unwrap();
         let (bytes, digest) = resign_manifest(pkg.manifest.clone(), &archive);
         let staging = base.join(format!("stage-evil-{index}"));
-        let code = error_code(stage_package(
-            &bytes,
-            &archive,
-            &digest,
-            &staging,
-            &limits,
-        ));
+        let code = error_code(stage_package(&bytes, &archive, &digest, &staging, &limits));
         assert_eq!(code, codes::ARCHIVE_UNSAFE_PATH, "name {name}");
         assert!(!base.join("escape.txt").exists());
         assert!(!base.join("absolute.txt").exists());
         assert_eq!(read_file(&sentinel_target.join("keep.txt")), b"keep me");
         // staging 失败后被清空，不留下任何文件。
-        assert_eq!(fs::read_dir(&staging).unwrap().count(), 0, "staging cleaned for {name}");
+        assert_eq!(
+            fs::read_dir(&staging).unwrap().count(),
+            0,
+            "staging cleaned for {name}"
+        );
     }
 
     // 重复条目：清单有 2 个不同文件，归档却两次给同一个条目名。
@@ -643,7 +651,12 @@ fn zip_slip_absolute_backslash_and_duplicate_entries_are_rejected_without_touchi
     let staging = base.join("stage-duplicate");
     match stage_package(&bytes, &archive, &digest, &staging, &limits) {
         Ok(_) => panic!("duplicate entries must be rejected"),
-        Err(error) => assert_eq!(error.code, codes::ARCHIVE_DUPLICATE_ENTRY, "message: {}", error.message),
+        Err(error) => assert_eq!(
+            error.code,
+            codes::ARCHIVE_DUPLICATE_ENTRY,
+            "message: {}",
+            error.message
+        ),
     }
     if staging.exists() {
         assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
@@ -933,7 +946,9 @@ fn preview_shows_diff_and_execute_replaces_only_the_registered_root() {
         assert!(kept == case.old_a || kept == case.old_b || kept == b"obsolete local file");
     }
     assert_eq!(
-        inspect_restore_journal(&base.join("rollback")).unwrap().state,
+        inspect_restore_journal(&base.join("rollback"))
+            .unwrap()
+            .state,
         RestoreJournalState::Committed
     );
 }
@@ -985,20 +1000,31 @@ fn failure_midway_rolls_back_in_reverse_and_restores_original_bytes() {
     assert_eq!(read_file(&case.target.join("a.txt")), case.old_a);
     assert_eq!(read_file(&case.target.join("b.txt")), case.old_b);
     assert!(!case.target.join("c.txt").exists());
-    assert_eq!(read_file(&case.target.join("obsolete.txt")), b"obsolete local file");
+    assert_eq!(
+        read_file(&case.target.join("obsolete.txt")),
+        b"obsolete local file"
+    );
     let summary = inspect_restore_journal(&base.join("rb")).unwrap();
     assert_eq!(summary.state, RestoreJournalState::RolledBack);
     assert!(!summary.committed);
     // 旧内容副本保留在回滚区。
-    let backups = fs::read_dir(base.join("rb").join("backup")).unwrap().count();
-    assert!(backups >= 2, "backup copies kept for the two replaced originals");
+    let backups = fs::read_dir(base.join("rb").join("backup"))
+        .unwrap()
+        .count();
+    assert!(
+        backups >= 2,
+        "backup copies kept for the two replaced originals"
+    );
     // 无临时文件残留。
     let leftovers: Vec<String> = fs::read_dir(&case.target)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with(".ghr-"))
         .collect();
-    assert!(leftovers.is_empty(), "temporary files must be cleaned: {leftovers:?}");
+    assert!(
+        leftovers.is_empty(),
+        "temporary files must be cleaned: {leftovers:?}"
+    );
 }
 
 #[test]
@@ -1080,7 +1106,10 @@ fn interrupted_rollback_is_recoverable_and_recover_restores_original_bytes() {
     assert_eq!(read_file(&case.target.join("a.txt")), case.old_a);
     assert_eq!(read_file(&case.target.join("b.txt")), case.old_b);
     assert!(!case.target.join("c.txt").exists());
-    assert_eq!(read_file(&case.target.join("obsolete.txt")), b"obsolete local file");
+    assert_eq!(
+        read_file(&case.target.join("obsolete.txt")),
+        b"obsolete local file"
+    );
     assert_eq!(
         inspect_restore_journal(&rollback_dir).unwrap().state,
         RestoreJournalState::RolledBack
@@ -1122,22 +1151,27 @@ fn simulated_crash_after_apply_is_recovered_from_journal() {
     assert_eq!(read_file(&case.target.join("a.txt")), case.old_a);
     assert_eq!(read_file(&case.target.join("b.txt")), case.old_b);
     assert!(!case.target.join("c.txt").exists());
-    assert_eq!(read_file(&case.target.join("obsolete.txt")), b"obsolete local file");
+    assert_eq!(
+        read_file(&case.target.join("obsolete.txt")),
+        b"obsolete local file"
+    );
 }
 
 #[test]
 fn merge_strategy_leaves_unregistered_files_alone() {
     let case = restore_fixture("merge");
     let base = case.fixture.path();
-    let targets = vec![
-        RestoreTarget::new("root-a", &case.target).with_directory_strategy(DirectoryStrategy::Merge),
-    ];
+    let targets = vec![RestoreTarget::new("root-a", &case.target)
+        .with_directory_strategy(DirectoryStrategy::Merge)];
     let plan = preview_restore(&case.staged, &targets, DirectoryStrategy::Replace).unwrap();
     assert_eq!(plan.delete_files, 0, "merge never deletes extras");
     assert_eq!(plan.replace_files, 2);
     assert_eq!(plan.create_files, 1);
     execute_restore(&plan, &case.staged, &base.join("rb-merge")).unwrap();
-    assert_eq!(read_file(&case.target.join("obsolete.txt")), b"obsolete local file");
+    assert_eq!(
+        read_file(&case.target.join("obsolete.txt")),
+        b"obsolete local file"
+    );
     assert_eq!(read_file(&case.target.join("a.txt")), case.new_a);
     assert_eq!(read_file(&case.target.join("c.txt")), case.new_c);
 }
@@ -1202,10 +1236,7 @@ fn undo_clear_rejects_foreign_token_and_never_overwrites_new_progress() {
         error_code(undo_clear(&recovery_root, &foreign)),
         codes::RECOVERY_BUNDLE_NOT_FOUND
     );
-    assert!(matches!(
-        RecoveryToken::parse("ghrec-not-a-token"),
-        Err(_)
-    ));
+    assert!(matches!(RecoveryToken::parse("ghrec-not-a-token"), Err(_)));
     assert!(matches!(
         RecoveryToken::parse("../ghrec-00000000-0000-4000-8000-000000000000"),
         Err(_)
@@ -1216,7 +1247,10 @@ fn undo_clear_rejects_foreign_token_and_never_overwrites_new_progress() {
     let code = error_code(undo_clear(&recovery_root, &result.token));
     assert_eq!(code, codes::UNDO_CLEAR_TARGET_CHANGED);
     assert_eq!(read_file(&source.join("one.sav")), b"brand new progress");
-    assert!(!source.join("存档").join("二.dat").exists(), "prevalidation prevents partial undo");
+    assert!(
+        !source.join("存档").join("二.dat").exists(),
+        "prevalidation prevents partial undo"
+    );
 }
 
 #[test]
@@ -1225,13 +1259,8 @@ fn clear_local_keeps_originals_when_occupied() {
     let base = fixture.path();
     let recovery_root = base.join("recovery");
     let limits = SaveLimits::default();
-    let error = clear_local(
-        &roots,
-        &recovery_root,
-        &limits,
-        &mut DenyAllOccupancyProbe,
-    )
-    .unwrap_err();
+    let error =
+        clear_local(&roots, &recovery_root, &limits, &mut DenyAllOccupancyProbe).unwrap_err();
     assert_eq!(error.code, codes::CLEAR_FILE_OCCUPIED);
     assert_eq!(read_file(&source.join("one.sav")), b"first save bytes");
     assert_eq!(

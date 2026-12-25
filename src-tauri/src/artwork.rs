@@ -112,13 +112,8 @@ fn mime_for_asset(asset_id: &str) -> Option<&'static str> {
 
 /// 由后端重新解码并生成图标，不信任扩展名，也不把原路径保存进库。
 pub fn prepare_artwork(path: &Path, slot: ArtworkSlot) -> AppResult<PreparedArtwork> {
-    let metadata = fs::metadata(path).map_err(|_| {
-        artwork_error(
-            "ARTWORK_UNREADABLE",
-            "无法读取所选图片",
-            "CHOOSE_ANOTHER",
-        )
-    })?;
+    let metadata = fs::metadata(path)
+        .map_err(|_| artwork_error("ARTWORK_UNREADABLE", "无法读取所选图片", "CHOOSE_ANOTHER"))?;
     if !metadata.is_file() {
         return Err(artwork_error(
             "ARTWORK_INVALID",
@@ -133,13 +128,8 @@ pub fn prepare_artwork(path: &Path, slot: ArtworkSlot) -> AppResult<PreparedArtw
             "CHOOSE_SMALLER_IMAGE",
         ));
     }
-    let bytes = fs::read(path).map_err(|_| {
-        artwork_error(
-            "ARTWORK_UNREADABLE",
-            "无法读取所选图片",
-            "CHOOSE_ANOTHER",
-        )
-    })?;
+    let bytes = fs::read(path)
+        .map_err(|_| artwork_error("ARTWORK_UNREADABLE", "无法读取所选图片", "CHOOSE_ANOTHER"))?;
     if bytes.is_empty() {
         return Err(artwork_error(
             "ARTWORK_INVALID",
@@ -163,7 +153,10 @@ pub fn prepare_artwork(path: &Path, slot: ArtworkSlot) -> AppResult<PreparedArtw
         )
     })?;
     let allowed = match slot {
-        ArtworkSlot::Poster => matches!(format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP),
+        ArtworkSlot::Poster => matches!(
+            format,
+            ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+        ),
         ArtworkSlot::Icon => matches!(
             format,
             ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Ico
@@ -264,13 +257,7 @@ pub fn prepare_artwork(path: &Path, slot: ArtworkSlot) -> AppResult<PreparedArtw
     let mut output = Cursor::new(Vec::new());
     DynamicImage::ImageRgba8(canvas)
         .write_to(&mut output, ImageFormat::Png)
-        .map_err(|_| {
-            artwork_error(
-                "ARTWORK_INVALID",
-                "无法生成图标透明画布",
-                "CHOOSE_ANOTHER",
-            )
-        })?;
+        .map_err(|_| artwork_error("ARTWORK_INVALID", "无法生成图标透明画布", "CHOOSE_ANOTHER"))?;
     let icon_bytes = output.into_inner();
     Ok(PreparedArtwork {
         bytes: icon_bytes,
@@ -329,7 +316,11 @@ pub fn persist_asset(
     };
     let asset_id = format!("{prefix}-{}.{}", uuid::Uuid::new_v4(), prepared.extension);
     let final_path = dir.join(&asset_id);
-    let temp_path = dir.join(format!(".tmp-{}.{}", uuid::Uuid::new_v4(), prepared.extension));
+    let temp_path = dir.join(format!(
+        ".tmp-{}.{}",
+        uuid::Uuid::new_v4(),
+        prepared.extension
+    ));
     let write_result = (|| -> std::io::Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
@@ -452,13 +443,17 @@ mod tests {
         let fake = dir.path().join("fake.png");
         fs::write(&fake, b"<html>not an image</html>").unwrap();
         assert_eq!(
-            prepare_artwork(&fake, ArtworkSlot::Poster).unwrap_err().code,
+            prepare_artwork(&fake, ArtworkSlot::Poster)
+                .unwrap_err()
+                .code,
             "ARTWORK_UNSUPPORTED_FORMAT"
         );
         let huge = dir.path().join("huge.png");
         fs::write(&huge, vec![0u8; (MAX_ARTWORK_FILE_BYTES + 1) as usize]).unwrap();
         assert_eq!(
-            prepare_artwork(&huge, ArtworkSlot::Poster).unwrap_err().code,
+            prepare_artwork(&huge, ArtworkSlot::Poster)
+                .unwrap_err()
+                .code,
             "ARTWORK_TOO_LARGE"
         );
     }

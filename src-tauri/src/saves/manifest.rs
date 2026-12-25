@@ -109,7 +109,9 @@ impl SnapshotManifest {
 
     /// 已校验清单的总展开字节数（溢出时返回 `None`）。
     pub fn total_bytes(&self) -> Option<u64> {
-        self.files.iter().try_fold(0u64, |sum, file| sum.checked_add(file.size))
+        self.files
+            .iter()
+            .try_fold(0u64, |sum, file| sum.checked_add(file.size))
     }
 
     pub fn root(&self, root_id: &str) -> Option<&ManifestRoot> {
@@ -194,7 +196,10 @@ impl SnapshotManifest {
                 )));
             };
             if !is_safe_relative_path(&file.path) {
-                return Err(invalid(format!("文件路径不安全: {}/{}", file.root_id, file.path)));
+                return Err(invalid(format!(
+                    "文件路径不安全: {}/{}",
+                    file.root_id, file.path
+                )));
             }
             if kind == ManifestRootKind::File && file.path != FILE_ROOT_CONTENT_PATH {
                 return Err(invalid(format!(
@@ -222,10 +227,7 @@ impl SnapshotManifest {
             if total > limits.max_total_bytes {
                 return fail(
                     codes::MANIFEST_LIMIT_EXCEEDED,
-                    format!(
-                        "清单总展开量超过上限 {} 字节",
-                        limits.max_total_bytes
-                    ),
+                    format!("清单总展开量超过上限 {} 字节", limits.max_total_bytes),
                     "RESTORE_FROM_CLOUD",
                 );
             }
@@ -235,7 +237,11 @@ impl SnapshotManifest {
         }
         for root in &self.roots {
             if root.kind == ManifestRootKind::File
-                && file_root_counts.get(root.root_id.as_str()).copied().unwrap_or(0) != 1
+                && file_root_counts
+                    .get(root.root_id.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    != 1
             {
                 return Err(invalid(format!(
                     "单文件根 {} 必须且只能有 content 一条文件记录",

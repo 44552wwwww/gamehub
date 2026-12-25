@@ -108,10 +108,7 @@ impl OccupancyProbe for ExclusiveOpenProbe {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            let opened = fs::OpenOptions::new()
-                .read(true)
-                .share_mode(0)
-                .open(path);
+            let opened = fs::OpenOptions::new().read(true).share_mode(0).open(path);
             Ok(opened.is_ok())
         }
         #[cfg(not(windows))]
@@ -209,9 +206,8 @@ fn read_clear_record(bundle_dir: &Path) -> AppResult<ClearBundleRecord> {
 }
 
 fn validate_clear_record(record: &ClearBundleRecord, token: &RecoveryToken) -> AppResult<()> {
-    let invalid = |message: &str| {
-        ApiError::new(codes::RECOVERY_BUNDLE_INVALID, message, "CHECK_RECOVERY")
-    };
+    let invalid =
+        |message: &str| ApiError::new(codes::RECOVERY_BUNDLE_INVALID, message, "CHECK_RECOVERY");
     if record.schema_version != CLEAR_RECORD_SCHEMA_VERSION {
         return Err(invalid("不支持的恢复记录版本"));
     }
@@ -265,7 +261,11 @@ fn validate_clear_record(record: &ClearBundleRecord, token: &RecoveryToken) -> A
     }
     for root in &record.roots {
         if root.kind == RootKind::File
-            && file_root_counts.get(root.root_id.as_str()).copied().unwrap_or(0) != 1
+            && file_root_counts
+                .get(root.root_id.as_str())
+                .copied()
+                .unwrap_or(0)
+                != 1
         {
             return Err(invalid("单文件根必须且只能有一条文件记录"));
         }
@@ -379,12 +379,9 @@ pub fn clear_local(
                     )
                 })?;
             }
-            if let Err(message) = copy_regular_file_verified(
-                &source_file,
-                &destination,
-                file.size,
-                &file.sha256,
-            ) {
+            if let Err(message) =
+                copy_regular_file_verified(&source_file, &destination, file.size, &file.sha256)
+            {
                 let _ = fs::remove_file(&destination);
                 return fail(
                     codes::CLEAR_SOURCE_CHANGED,
@@ -441,7 +438,10 @@ pub fn clear_local(
                 Ok(false) => {
                     return fail(
                         codes::CLEAR_FILE_OCCUPIED,
-                        format!("文件正被占用或无法确认未占用，已保留原件: {}", file.source.display()),
+                        format!(
+                            "文件正被占用或无法确认未占用，已保留原件: {}",
+                            file.source.display()
+                        ),
                         "WAIT_OR_EXIT",
                     )
                 }
@@ -484,7 +484,10 @@ pub fn clear_local(
             if size != file.size || sha != file.sha256 {
                 return fail(
                     codes::CLEAR_SOURCE_CHANGED,
-                    format!("清空时源文件内容发生变化，已停止: {}", file.source.display()),
+                    format!(
+                        "清空时源文件内容发生变化，已停止: {}",
+                        file.source.display()
+                    ),
                     "KEEP_LOCAL",
                 );
             }
@@ -530,9 +533,8 @@ pub fn clear_local(
             }
             let temp = parent.join(format!(".ghr-clear-{}.tmp", Uuid::new_v4().simple()));
             match copy_regular_file_verified(&destination, &temp, file.size, &file.sha256)
-                .and_then(|_| {
-                    fs::rename(&temp, &file.source).map_err(|error| error.to_string())
-                }) {
+                .and_then(|_| fs::rename(&temp, &file.source).map_err(|error| error.to_string()))
+            {
                 Ok(()) => {}
                 Err(message) => {
                     let _ = fs::remove_file(&temp);
@@ -616,11 +618,7 @@ fn check_undo_ancestors(base: &Path, relative: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn create_dirs_tracked(
-    dir: &Path,
-    created: &mut Vec<PathBuf>,
-    code: &str,
-) -> AppResult<()> {
+fn create_dirs_tracked(dir: &Path, created: &mut Vec<PathBuf>, code: &str) -> AppResult<()> {
     let mut chain: Vec<PathBuf> = Vec::new();
     let mut current = dir.to_path_buf();
     loop {
@@ -677,10 +675,7 @@ pub fn undo_clear(recovery_root: &Path, token: &RecoveryToken) -> AppResult<Undo
     let root = normalize_absolute_path(recovery_root).map_err(|_| {
         ApiError::new(
             codes::RECOVERY_BUNDLE_NOT_FOUND,
-            format!(
-                "恢复根目录无效或不存在: {}",
-                recovery_root.display()
-            ),
+            format!("恢复根目录无效或不存在: {}", recovery_root.display()),
             "CHECK_RECOVERY",
         )
     })?;
@@ -784,10 +779,7 @@ pub fn undo_clear(recovery_root: &Path, token: &RecoveryToken) -> AppResult<Undo
                 if is_link_like(&meta) || !meta.is_file() {
                     return fail(
                         codes::UNDO_CLEAR_TARGET_CHANGED,
-                        format!(
-                            "撤销目标位置出现非普通文件，拒绝覆盖: {}",
-                            target.display()
-                        ),
+                        format!("撤销目标位置出现非普通文件，拒绝覆盖: {}", target.display()),
                         "KEEP_LOCAL",
                     );
                 }
@@ -848,11 +840,7 @@ pub fn undo_clear(recovery_root: &Path, token: &RecoveryToken) -> AppResult<Undo
         }
         let step = (|| -> AppResult<()> {
             let parent = entry.target.parent().ok_or_else(|| {
-                ApiError::new(
-                    codes::UNDO_CLEAR_FAILED,
-                    "目标没有父目录",
-                    "KEEP_LOCAL",
-                )
+                ApiError::new(codes::UNDO_CLEAR_FAILED, "目标没有父目录", "KEEP_LOCAL")
             })?;
             create_dirs_tracked(parent, &mut created_dirs, codes::UNDO_CLEAR_FAILED)?;
             let temp = parent.join(format!(".ghr-undo-{}.tmp", Uuid::new_v4().simple()));
@@ -976,9 +964,8 @@ impl VerifiedRemoteEvidence {
     }
 
     pub fn validate(&self) -> AppResult<()> {
-        let invalid = |message: &str| {
-            ApiError::new(codes::REMOVE_EVIDENCE_MISMATCH, message, "KEEP_LOCAL")
-        };
+        let invalid =
+            |message: &str| ApiError::new(codes::REMOVE_EVIDENCE_MISMATCH, message, "KEEP_LOCAL");
         if self.snapshot_id.trim().is_empty() {
             return Err(invalid("证据缺少 snapshotId"));
         }
@@ -1111,7 +1098,11 @@ pub fn remove_local_after_verified(
         }
     }
     // 所有本地文件都能在证据中找到且数量相等，则集合完全一致；仍检查证据根集合与登记根一致。
-    let root_ids: HashSet<&str> = scanned.roots.iter().map(|root| root.root_id.as_str()).collect();
+    let root_ids: HashSet<&str> = scanned
+        .roots
+        .iter()
+        .map(|root| root.root_id.as_str())
+        .collect();
     for file in &evidence.files {
         if !root_ids.contains(file.root_id.as_str()) {
             return fail(

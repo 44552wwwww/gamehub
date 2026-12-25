@@ -52,9 +52,7 @@ pub use restore::{
     RestoreJournalState, RestoreJournalSummary, RestoreOutcome, RestorePlan, RestoreRecovery,
     RestoreTarget, RollbackBackup,
 };
-pub use scan::{
-    canonicalize_roots, scan_roots, ScannedFile, ScannedRoot, ScannedSave,
-};
+pub use scan::{canonicalize_roots, scan_roots, ScannedFile, ScannedRoot, ScannedSave};
 pub use util::{
     is_sha256_hex, sha256_bytes, SaveLimits, DEFAULT_MAX_FILES, DEFAULT_MAX_MANIFEST_BYTES,
     DEFAULT_MAX_TOTAL_BYTES,

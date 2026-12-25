@@ -6,8 +6,8 @@ use crate::error::{ApiError, AppResult};
 use crate::models::{RootKind, SaveRoot};
 use crate::saves::codes;
 use crate::saves::util::{
-    fail, hash_reader, is_link_like, is_safe_relative_path, is_valid_root_id, path_relative_to_slash,
-    walk_regular_files, SaveLimits, WalkCodes,
+    fail, hash_reader, is_link_like, is_safe_relative_path, is_valid_root_id,
+    path_relative_to_slash, walk_regular_files, SaveLimits, WalkCodes,
 };
 use std::collections::HashSet;
 use std::fs::{self, File};

@@ -38,17 +38,26 @@ pub fn get_game(state: State<'_, AppState>, input: GetGameInput) -> ApiResponse<
 }
 
 #[tauri::command]
-pub fn begin_edit(state: State<'_, AppState>, input: BeginEditInput) -> ApiResponse<BeginEditResult> {
+pub fn begin_edit(
+    state: State<'_, AppState>,
+    input: BeginEditInput,
+) -> ApiResponse<BeginEditResult> {
     with_service(state, |service| service.begin_edit(input))
 }
 
 #[tauri::command]
-pub fn cancel_edit(state: State<'_, AppState>, input: CancelEditInput) -> ApiResponse<CancelEditResult> {
+pub fn cancel_edit(
+    state: State<'_, AppState>,
+    input: CancelEditInput,
+) -> ApiResponse<CancelEditResult> {
     with_service(state, |service| service.cancel_edit(input))
 }
 
 #[tauri::command]
-pub fn pick_local(state: State<'_, AppState>, input: PickLocalInput) -> ApiResponse<PickLocalResult> {
+pub fn pick_local(
+    state: State<'_, AppState>,
+    input: PickLocalInput,
+) -> ApiResponse<PickLocalResult> {
     with_service(state, |service| service.pick_local(input))
 }
 
@@ -66,12 +75,18 @@ pub fn save_game(state: State<'_, AppState>, input: SaveGameInput) -> ApiRespons
 }
 
 #[tauri::command]
-pub fn unlink_game(state: State<'_, AppState>, input: RequestInput) -> ApiResponse<UnlinkGameResult> {
+pub fn unlink_game(
+    state: State<'_, AppState>,
+    input: RequestInput,
+) -> ApiResponse<UnlinkGameResult> {
     with_service(state, |service| service.unlink_game(input))
 }
 
 #[tauri::command]
-pub fn launch_game(state: State<'_, AppState>, input: RequestInput) -> ApiResponse<LaunchGameResult> {
+pub fn launch_game(
+    state: State<'_, AppState>,
+    input: RequestInput,
+) -> ApiResponse<LaunchGameResult> {
     with_service(state, |service| service.launch_game(input))
 }
 

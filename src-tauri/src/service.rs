@@ -25,7 +25,7 @@ struct Selection {
 struct DraftPreview {
     slot: ArtworkSlot,
     prepared: PreparedArtwork,
-    file_name: String,
+    _file_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -173,12 +173,8 @@ fn pick_dialog(purpose: PickPurpose) -> Option<PathBuf> {
             .set_title("选择可在 Windows 独立运行的游戏程序")
             .add_filter("Windows 程序", &["exe"])
             .pick_file(),
-        PickPurpose::SaveDirectory => dialog
-            .set_title("选择这个游戏专用的存档目录")
-            .pick_folder(),
-        PickPurpose::SaveFile => dialog
-            .set_title("选择单个存档文件")
-            .pick_file(),
+        PickPurpose::SaveDirectory => dialog.set_title("选择这个游戏专用的存档目录").pick_folder(),
+        PickPurpose::SaveFile => dialog.set_title("选择单个存档文件").pick_file(),
         PickPurpose::Poster => dialog
             .set_title("选择详情海报（PNG / JPEG / 静态 WebP）")
             .add_filter("海报图片", &["png", "jpg", "jpeg", "webp"])
@@ -266,11 +262,7 @@ impl AppService {
     fn jobs(&self) -> AppResult<&JobStore> {
         self.jobs.as_ref().ok_or_else(|| {
             self.startup_error.clone().unwrap_or_else(|| {
-                error(
-                    "JOBS_UNAVAILABLE",
-                    "任务日志当前不可用",
-                    "RETRY_OR_RESTORE",
-                )
+                error("JOBS_UNAVAILABLE", "任务日志当前不可用", "RETRY_OR_RESTORE")
             })
         })
     }
@@ -300,7 +292,10 @@ impl AppService {
     }
 
     fn find_game_index(library: &LibraryFile, game_id: &str) -> Option<usize> {
-        library.games.iter().position(|game| game.game_id == game_id)
+        library
+            .games
+            .iter()
+            .position(|game| game.game_id == game_id)
     }
 
     fn summary_from_stored(&self, stored: &StoredGame) -> GameSummary {
@@ -520,16 +515,13 @@ impl AppService {
             .get(&input.edit_id)
             .cloned()
             .ok_or_else(Self::draft_expired)?;
-        let selection = session
-            .selections
-            .get(&input.selection_id)
-            .ok_or_else(|| {
-                error(
-                    "SELECTION_INVALID",
-                    "这张配图的选择凭据无效或已经失效，请重新选择",
-                    "REPICK",
-                )
-            })?;
+        let selection = session.selections.get(&input.selection_id).ok_or_else(|| {
+            error(
+                "SELECTION_INVALID",
+                "这张配图的选择凭据无效或已经失效，请重新选择",
+                "REPICK",
+            )
+        })?;
         let slot = selection.purpose.artwork_slot().ok_or_else(|| {
             error(
                 "ARTWORK_SELECTION_INVALID",
@@ -560,7 +552,7 @@ impl AppService {
             DraftPreview {
                 slot,
                 prepared,
-                file_name: selection.file_name.clone(),
+                _file_name: selection.file_name.clone(),
             },
         );
         Ok(preview)
@@ -803,11 +795,7 @@ impl AppService {
             ));
         }
 
-        let library_before = self
-            .library
-            .as_ref()
-            .expect("checked ready")
-            .clone();
+        let library_before = self.library.as_ref().expect("checked ready").clone();
         let existing_index = match &input.game_id {
             Some(game_id) => Some(Self::find_game_index(&library_before, game_id).ok_or_else(
                 || {
@@ -952,7 +940,12 @@ impl AppService {
             AssetPlan::Replace(_) => None,
         };
         if let AssetPlan::Replace(preview) = &poster_plan {
-            match artwork::persist_asset(&self.data_dir, &game_id, ArtworkSlot::Poster, &preview.prepared) {
+            match artwork::persist_asset(
+                &self.data_dir,
+                &game_id,
+                ArtworkSlot::Poster,
+                &preview.prepared,
+            ) {
                 Ok(asset) => {
                     new_asset_ids.push(asset.clone());
                     poster_id = Some(asset);
@@ -968,7 +961,12 @@ impl AppService {
             AssetPlan::Replace(_) => None,
         };
         if let AssetPlan::Replace(preview) = &icon_plan {
-            match artwork::persist_asset(&self.data_dir, &game_id, ArtworkSlot::Icon, &preview.prepared) {
+            match artwork::persist_asset(
+                &self.data_dir,
+                &game_id,
+                ArtworkSlot::Icon,
+                &preview.prepared,
+            ) {
                 Ok(asset) => {
                     new_asset_ids.push(asset.clone());
                     icon_id = Some(asset);
@@ -993,7 +991,9 @@ impl AppService {
         };
         let stored_game = StoredGame {
             game_id: game_id.clone(),
-            revision: existing.map(|game| game.revision.saturating_add(1)).unwrap_or(1),
+            revision: existing
+                .map(|game| game.revision.saturating_add(1))
+                .unwrap_or(1),
             name: trimmed_name.to_owned(),
             program_path: program_path.to_string_lossy().into_owned(),
             roots,
@@ -1048,11 +1048,7 @@ impl AppService {
     pub fn unlink_game(&mut self, input: RequestInput) -> AppResult<UnlinkGameResult> {
         self.reap_processes();
         self.check_ready()?;
-        let library_before = self
-            .library
-            .as_ref()
-            .expect("checked ready")
-            .clone();
+        let library_before = self.library.as_ref().expect("checked ready").clone();
         let index = Self::find_game_index(&library_before, &input.game_id).ok_or_else(|| {
             error(
                 "GAME_NOT_FOUND",
@@ -1100,11 +1096,7 @@ impl AppService {
                 )
             })?;
         if self.running.contains_key(&stored.game_id) {
-            return Err(error(
-                "GAME_RUNNING",
-                "游戏已经在运行中",
-                "WAIT_OR_EXIT",
-            ));
+            return Err(error("GAME_RUNNING", "游戏已经在运行中", "WAIT_OR_EXIT"));
         }
         match stored.save_state {
             SaveState::Offloaded | SaveState::Missing => {
@@ -1269,7 +1261,12 @@ mod tests {
         }
     }
 
-    fn select(service: &mut AppService, edit_id: &str, purpose: PickPurpose, path: &Path) -> String {
+    fn select(
+        service: &mut AppService,
+        edit_id: &str,
+        purpose: PickPurpose,
+        path: &Path,
+    ) -> String {
         service
             .record_selection(edit_id, purpose, path.to_path_buf())
             .unwrap()
@@ -1302,9 +1299,20 @@ mod tests {
     }
 
     fn add_game(fx: &mut Fixture, name: &str, with_saves: bool) -> GameDetail {
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: None }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
         let program = select(&mut fx.service, &edit, PickPurpose::Program, &fx.program);
-        let saves = with_saves.then(|| select(&mut fx.service, &edit, PickPurpose::SaveDirectory, &fx.saves));
+        let saves = with_saves.then(|| {
+            select(
+                &mut fx.service,
+                &edit,
+                PickPurpose::SaveDirectory,
+                &fx.saves,
+            )
+        });
         fx.service
             .save_game(input_for(&edit, Some(program), saves, name))
             .unwrap()
@@ -1392,7 +1400,11 @@ mod tests {
         assert_eq!(game.save_state, SaveState::NotConfigured);
         assert_eq!(game.primary_action, PrimaryAction::LaunchOnly);
 
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: None }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
         let program = select(&mut fx.service, &edit, PickPurpose::Program, &fx.program);
         let failed = fx
             .service
@@ -1406,7 +1418,11 @@ mod tests {
     fn same_exe_cannot_be_registered_twice() {
         let mut fx = fixture();
         let first = add_game(&mut fx, "第一款", false);
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: None }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
         let program = select(&mut fx.service, &edit, PickPurpose::Program, &fx.program);
         let failed = fx
             .service
@@ -1423,19 +1439,40 @@ mod tests {
         let mut fx = fixture();
 
         // 安装/混合目录
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: None }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
         let program = select(&mut fx.service, &edit, PickPurpose::Program, &fx.program);
-        let mixed = select(&mut fx.service, &edit, PickPurpose::SaveDirectory, &fx.root.join("Game"));
-        let failed = fx.service.save_game(input_for(&edit, Some(program), Some(mixed), "混合目录")).unwrap_err();
+        let mixed = select(
+            &mut fx.service,
+            &edit,
+            PickPurpose::SaveDirectory,
+            &fx.root.join("Game"),
+        );
+        let failed = fx
+            .service
+            .save_game(input_for(&edit, Some(program), Some(mixed), "混合目录"))
+            .unwrap_err();
         assert_eq!(failed.code, "ROOT_MIXED_DIRECTORY");
         assert_eq!(failed.next, "CHOOSE_SAVE_SUBDIR");
 
         // 同一次提交的两个目录重叠
         let nested = fx.root.join("Saves").join("Slot1");
         fs::create_dir_all(&nested).unwrap();
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: None }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
         let program = select(&mut fx.service, &edit, PickPurpose::Program, &fx.program);
-        let parent = select(&mut fx.service, &edit, PickPurpose::SaveDirectory, &fx.saves);
+        let parent = select(
+            &mut fx.service,
+            &edit,
+            PickPurpose::SaveDirectory,
+            &fx.saves,
+        );
         let child = select(&mut fx.service, &edit, PickPurpose::SaveDirectory, &nested);
         let mut input = input_for(&edit, Some(program), Some(parent), "重叠目录");
         input.roots.push(RootInput {
@@ -1443,12 +1480,24 @@ mod tests {
             kind: RootKind::Directory,
             selection_id: Some(child),
         });
-        assert_eq!(fx.service.save_game(input).unwrap_err().code, "ROOT_OVERLAP");
+        assert_eq!(
+            fx.service.save_game(input).unwrap_err().code,
+            "ROOT_OVERLAP"
+        );
 
         // GameHub 自己的数据目录
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: None }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
         let program = select(&mut fx.service, &edit, PickPurpose::Program, &fx.program);
-        let data_root = select(&mut fx.service, &edit, PickPurpose::SaveDirectory, &fx.data_dir);
+        let data_root = select(
+            &mut fx.service,
+            &edit,
+            PickPurpose::SaveDirectory,
+            &fx.data_dir,
+        );
         assert_eq!(
             fx.service
                 .save_game(input_for(&edit, Some(program), Some(data_root), "应用目录"))
@@ -1464,9 +1513,23 @@ mod tests {
         let mut fx = fixture();
         add_game(&mut fx, "第一款", true);
         let second_program = create_fake_exe(&fx.root.join("Game2"), "Second.exe");
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: None }).unwrap().edit_id;
-        let program = select(&mut fx.service, &edit, PickPurpose::Program, &second_program);
-        let saves = select(&mut fx.service, &edit, PickPurpose::SaveDirectory, &fx.saves);
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
+        let program = select(
+            &mut fx.service,
+            &edit,
+            PickPurpose::Program,
+            &second_program,
+        );
+        let saves = select(
+            &mut fx.service,
+            &edit,
+            PickPurpose::SaveDirectory,
+            &fx.saves,
+        );
         let failed = fx
             .service
             .save_game(input_for(&edit, Some(program), Some(saves), "第二款"))
@@ -1482,7 +1545,13 @@ mod tests {
         let first = add_game(&mut fx, "原名称", true);
         assert_eq!(first.rules_version, 1);
 
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: Some(first.game_id.clone()) }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput {
+                game_id: Some(first.game_id.clone()),
+            })
+            .unwrap()
+            .edit_id;
         let mut rename = edit_input(&first, &edit, "新名称");
         rename.appearance.expected_revision = first.revision;
         let renamed = fx.service.save_game(rename).unwrap().game;
@@ -1493,8 +1562,19 @@ mod tests {
 
         let extra_dir = fx.root.join("SavesExtra");
         fs::create_dir_all(&extra_dir).unwrap();
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: Some(first.game_id.clone()) }).unwrap().edit_id;
-        let selection = select(&mut fx.service, &edit, PickPurpose::SaveDirectory, &extra_dir);
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput {
+                game_id: Some(first.game_id.clone()),
+            })
+            .unwrap()
+            .edit_id;
+        let selection = select(
+            &mut fx.service,
+            &edit,
+            PickPurpose::SaveDirectory,
+            &extra_dir,
+        );
         let mut add_root = edit_input(&renamed, &edit, "新名称");
         add_root.roots.push(RootInput {
             root_id: None,
@@ -1511,13 +1591,28 @@ mod tests {
     fn stale_revision_and_reused_consumed_draft_are_rejected() {
         let mut fx = fixture();
         let first = add_game(&mut fx, "雾谷纪行", true);
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: Some(first.game_id.clone()) }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput {
+                game_id: Some(first.game_id.clone()),
+            })
+            .unwrap()
+            .edit_id;
         let mut stale = edit_input(&first, &edit, "旧版本提交");
         stale.expected_revision = first.revision.saturating_sub(1);
         stale.appearance.expected_revision = stale.expected_revision;
         let failed = fx.service.save_game(stale).unwrap_err();
         assert_eq!(failed.code, "REVISION_CONFLICT");
-        assert_eq!(fx.service.get_game(GetGameInput { game_id: first.game_id.clone() }).unwrap().game.name, "雾谷纪行");
+        assert_eq!(
+            fx.service
+                .get_game(GetGameInput {
+                    game_id: first.game_id.clone()
+                })
+                .unwrap()
+                .game
+                .name,
+            "雾谷纪行"
+        );
 
         // 草稿在成功后失效；不能复用同一个 editId 再次写入。
         let mut ok = edit_input(&first, &edit, "新名字");
@@ -1525,10 +1620,13 @@ mod tests {
         ok.appearance.expected_revision = first.revision;
         fx.service.save_game(ok).unwrap();
         let replay = edit_input(&first, &edit, "重放");
-        let failed = fx.service.save_game(SaveGameInput {
-            expected_revision: first.revision + 1,
-            ..replay
-        }).unwrap_err();
+        let failed = fx
+            .service
+            .save_game(SaveGameInput {
+                expected_revision: first.revision + 1,
+                ..replay
+            })
+            .unwrap_err();
         assert_eq!(failed.code, "DRAFT_EXPIRED");
     }
 
@@ -1537,7 +1635,11 @@ mod tests {
         let mut fx = fixture();
         let poster_source = fx.root.join("poster.png");
         write_png(&poster_source, 320, 180);
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: None }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
         let program = select(&mut fx.service, &edit, PickPurpose::Program, &fx.program);
         let picked = select(&mut fx.service, &edit, PickPurpose::Poster, &poster_source);
         let preview = fx
@@ -1558,21 +1660,55 @@ mod tests {
         };
         let saved = fx.service.save_game(input).unwrap().game;
         let asset_id = saved.poster_id.clone().expect("poster asset id");
-        assert!(fx.data_dir.join("artwork").join(&saved.game_id).join(&asset_id).exists());
-        assert!(saved.poster_url.as_deref().is_some_and(|url| url.starts_with("data:image/png;base64,")));
+        assert!(fx
+            .data_dir
+            .join("artwork")
+            .join(&saved.game_id)
+            .join(&asset_id)
+            .exists());
+        assert!(saved
+            .poster_url
+            .as_deref()
+            .is_some_and(|url| url.starts_with("data:image/png;base64,")));
 
         fs::remove_file(&poster_source).unwrap();
-        let reloaded = fx.service.get_game(GetGameInput { game_id: saved.game_id.clone() }).unwrap().game;
+        let reloaded = fx
+            .service
+            .get_game(GetGameInput {
+                game_id: saved.game_id.clone(),
+            })
+            .unwrap()
+            .game;
         assert!(reloaded.poster_url.is_some());
 
         // 取消编辑不修改已保存海报。
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: Some(saved.game_id.clone()) }).unwrap().edit_id;
-        fx.service.cancel_edit(CancelEditInput { edit_id: edit }).unwrap();
-        let unchanged = fx.service.get_game(GetGameInput { game_id: saved.game_id.clone() }).unwrap().game;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput {
+                game_id: Some(saved.game_id.clone()),
+            })
+            .unwrap()
+            .edit_id;
+        fx.service
+            .cancel_edit(CancelEditInput { edit_id: edit })
+            .unwrap();
+        let unchanged = fx
+            .service
+            .get_game(GetGameInput {
+                game_id: saved.game_id.clone(),
+            })
+            .unwrap()
+            .game;
         assert_eq!(unchanged.poster_id, saved.poster_id);
 
         // 恢复默认后照片引用清空，旧文件在保存成功后才移除。
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: Some(saved.game_id.clone()) }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput {
+                game_id: Some(saved.game_id.clone()),
+            })
+            .unwrap()
+            .edit_id;
         let mut reset = edit_input(&saved, &edit, &saved.name);
         reset.appearance.poster = ArtworkChoice {
             mode: ArtworkMode::Reset,
@@ -1581,7 +1717,12 @@ mod tests {
         let cleared = fx.service.save_game(reset).unwrap().game;
         assert!(cleared.poster_id.is_none());
         assert!(cleared.poster_url.is_none());
-        assert!(!fx.data_dir.join("artwork").join(&saved.game_id).join(&asset_id).exists());
+        assert!(!fx
+            .data_dir
+            .join("artwork")
+            .join(&saved.game_id)
+            .join(&asset_id)
+            .exists());
     }
 
     #[test]
@@ -1591,17 +1732,36 @@ mod tests {
         let bad = fx.root.join("bad.png");
         write_png(&good, 64, 64);
         fs::write(&bad, b"not an image").unwrap();
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: None }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
         let picked = select(&mut fx.service, &edit, PickPurpose::Poster, &good);
-        let preview = fx.service.preview_artwork(PreviewArtworkInput { edit_id: edit.clone(), selection_id: picked }).unwrap();
+        let preview = fx
+            .service
+            .preview_artwork(PreviewArtworkInput {
+                edit_id: edit.clone(),
+                selection_id: picked,
+            })
+            .unwrap();
         let bad_pick = select(&mut fx.service, &edit, PickPurpose::Poster, &bad);
-        let failure = fx.service.preview_artwork(PreviewArtworkInput { edit_id: edit.clone(), selection_id: bad_pick }).unwrap_err();
+        let failure = fx
+            .service
+            .preview_artwork(PreviewArtworkInput {
+                edit_id: edit.clone(),
+                selection_id: bad_pick,
+            })
+            .unwrap_err();
         assert_eq!(failure.code, "ARTWORK_UNSUPPORTED_FORMAT");
 
         // 失败预览已被拒绝；原预览凭据仍可保存，不会写入损坏图片。
         let program = select(&mut fx.service, &edit, PickPurpose::Program, &fx.program);
         let mut input = input_for(&edit, Some(program), None, "失败不改旧图");
-        input.appearance.poster = ArtworkChoice { mode: ArtworkMode::Replace, preview_id: Some(preview.preview_id) };
+        input.appearance.poster = ArtworkChoice {
+            mode: ArtworkMode::Replace,
+            preview_id: Some(preview.preview_id),
+        };
         let saved = fx.service.save_game(input).unwrap().game;
         assert_eq!(saved.poster_url, Some(preview.data_url));
     }
@@ -1611,26 +1771,62 @@ mod tests {
         let mut fx = fixture();
         let poster_source = fx.root.join("poster.png");
         write_png(&poster_source, 40, 40);
-        let edit = fx.service.begin_edit(BeginEditInput { game_id: None }).unwrap().edit_id;
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
         let program = select(&mut fx.service, &edit, PickPurpose::Program, &fx.program);
-        let saves = select(&mut fx.service, &edit, PickPurpose::SaveDirectory, &fx.saves);
+        let saves = select(
+            &mut fx.service,
+            &edit,
+            PickPurpose::SaveDirectory,
+            &fx.saves,
+        );
         let poster = select(&mut fx.service, &edit, PickPurpose::Poster, &poster_source);
-        let preview = fx.service.preview_artwork(PreviewArtworkInput { edit_id: edit.clone(), selection_id: poster }).unwrap();
+        let preview = fx
+            .service
+            .preview_artwork(PreviewArtworkInput {
+                edit_id: edit.clone(),
+                selection_id: poster,
+            })
+            .unwrap();
         let mut input = input_for(&edit, Some(program), Some(saves), "移出测试");
-        input.appearance.poster = ArtworkChoice { mode: ArtworkMode::Replace, preview_id: Some(preview.preview_id) };
+        input.appearance.poster = ArtworkChoice {
+            mode: ArtworkMode::Replace,
+            preview_id: Some(preview.preview_id),
+        };
         let saved = fx.service.save_game(input).unwrap().game;
         let asset = saved.poster_id.clone().unwrap();
-        let asset_path = fx.data_dir.join("artwork").join(&saved.game_id).join(&asset);
+        let asset_path = fx
+            .data_dir
+            .join("artwork")
+            .join(&saved.game_id)
+            .join(&asset);
         let save_file = fx.saves.join("slot.dat");
         fs::write(&save_file, b"precious save").unwrap();
 
-        let result = fx.service.unlink_game(RequestInput { game_id: saved.game_id.clone(), request_id: "request-1".to_owned() }).unwrap();
+        let result = fx
+            .service
+            .unlink_game(RequestInput {
+                game_id: saved.game_id.clone(),
+                request_id: "request-1".to_owned(),
+            })
+            .unwrap();
         assert!(result.unlinked);
         assert!(fx.service.get_bootstrap().unwrap().games.is_empty());
         assert!(fx.program.exists());
         assert!(save_file.exists());
         assert!(asset_path.exists());
-        assert!(fx.service.get_game(GetGameInput { game_id: saved.game_id }).unwrap_err().code == "GAME_NOT_FOUND");
+        assert!(
+            fx.service
+                .get_game(GetGameInput {
+                    game_id: saved.game_id
+                })
+                .unwrap_err()
+                .code
+                == "GAME_NOT_FOUND"
+        );
     }
 
     #[test]
@@ -1639,11 +1835,23 @@ mod tests {
         let saved = add_game(&mut fx, "失踪程序", true);
         let moved = fx.root.join("Moved.exe");
         fs::rename(&fx.program, &moved).unwrap();
-        let detail = fx.service.get_game(GetGameInput { game_id: saved.game_id.clone() }).unwrap().game;
+        let detail = fx
+            .service
+            .get_game(GetGameInput {
+                game_id: saved.game_id.clone(),
+            })
+            .unwrap()
+            .game;
         assert_eq!(detail.install_state, InstallState::Missing);
         assert_eq!(detail.primary_action, PrimaryAction::Relink);
         assert!(!detail.allowed_actions.contains(&GameAction::Launch));
-        let failed = fx.service.launch_game(RequestInput { game_id: saved.game_id, request_id: "r".to_owned() }).unwrap_err();
+        let failed = fx
+            .service
+            .launch_game(RequestInput {
+                game_id: saved.game_id,
+                request_id: "r".to_owned(),
+            })
+            .unwrap_err();
         assert_eq!(failed.code, "GAME_MISSING");
         assert_eq!(failed.next, "RELINK_PROGRAM");
     }
@@ -1691,6 +1899,9 @@ mod tests {
         let mut service = AppService::open_at(tmp.path().to_path_buf());
         let failure = service.get_bootstrap().unwrap_err();
         assert_eq!(failure.code, "LIBRARY_CORRUPT");
-        assert_eq!(fs::read(tmp.path().join("library.json")).unwrap(), b"{ broken".to_vec());
+        assert_eq!(
+            fs::read(tmp.path().join("library.json")).unwrap(),
+            b"{ broken".to_vec()
+        );
     }
 }

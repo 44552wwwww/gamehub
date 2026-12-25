@@ -516,10 +516,22 @@ mod tests {
 
     #[test]
     fn enum_contracts_use_expected_wire_values() {
-        assert_eq!(serde_json::to_string(&RootKind::Directory).unwrap(), "\"DIRECTORY\"");
-        assert_eq!(serde_json::to_string(&ArtworkMode::Replace).unwrap(), "\"REPLACE\"");
-        assert_eq!(serde_json::to_string(&SaveState::NewGame).unwrap(), "\"NEW_GAME\"");
-        assert_eq!(serde_json::to_string(&TaskState::RollingBack).unwrap(), "\"ROLLING_BACK\"");
+        assert_eq!(
+            serde_json::to_string(&RootKind::Directory).unwrap(),
+            "\"DIRECTORY\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ArtworkMode::Replace).unwrap(),
+            "\"REPLACE\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveState::NewGame).unwrap(),
+            "\"NEW_GAME\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TaskState::RollingBack).unwrap(),
+            "\"ROLLING_BACK\""
+        );
     }
 
     #[test]

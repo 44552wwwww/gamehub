@@ -6,14 +6,12 @@
 
 use crate::error::{ApiError, AppResult};
 use crate::saves::codes;
-use crate::saves::manifest::{
-    ManifestRootKind, SnapshotFile, SnapshotManifest,
-};
+use crate::saves::manifest::{ManifestRootKind, SnapshotFile, SnapshotManifest};
 use crate::saves::package::{verify_staged, StagedSnapshot};
 use crate::saves::util::{
-    copy_regular_file_verified, fail, hash_file, is_link_like,
-    join_relative_path, normalize_absolute_path, path_relative_to_slash, prepare_empty_dir,
-    walk_regular_files, PathNormError, WalkCodes,
+    copy_regular_file_verified, fail, hash_file, is_link_like, join_relative_path,
+    normalize_absolute_path, path_relative_to_slash, prepare_empty_dir, walk_regular_files,
+    PathNormError, WalkCodes,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -129,7 +127,9 @@ impl RestorePlan {
 fn normalize_target(path: &Path) -> AppResult<PathBuf> {
     normalize_absolute_path(path).map_err(|error| {
         let (code, message) = match error {
-            PathNormError::NotAbsolute | PathNormError::NotUtf8 | PathNormError::ParentComponent => (
+            PathNormError::NotAbsolute
+            | PathNormError::NotUtf8
+            | PathNormError::ParentComponent => (
                 codes::RESTORE_TARGET_INVALID,
                 "恢复目标必须是本机绝对路径（UTF-8、不含 ..）",
             ),
@@ -141,10 +141,7 @@ fn normalize_target(path: &Path) -> AppResult<PathBuf> {
                 codes::RESTORE_TARGET_INVALID,
                 "恢复目标的上级路径不存在或无法解析",
             ),
-            PathNormError::Io => (
-                codes::RESTORE_TARGET_INVALID,
-                "无法解析恢复目标路径",
-            ),
+            PathNormError::Io => (codes::RESTORE_TARGET_INVALID, "无法解析恢复目标路径"),
         };
         ApiError::new(code, message, "CHOOSE_ANOTHER")
     })
@@ -258,14 +255,7 @@ fn walk_target_files(root: &Path) -> AppResult<BTreeMap<String, TargetFile>> {
             )
         })?;
         let _ = meta;
-        result.insert(
-            rel.to_lowercase(),
-            TargetFile {
-                rel,
-                size,
-                sha256,
-            },
-        );
+        result.insert(rel.to_lowercase(), TargetFile { rel, size, sha256 });
         Ok(())
     })?;
     Ok(result)
@@ -382,8 +372,16 @@ pub fn preview_restore(
 
 fn restore_item_sort(items: &mut [RestoreItem]) {
     items.sort_by(|left, right| {
-        (left.path.to_lowercase(), left.path.clone(), left.action as u8)
-            .cmp(&(right.path.to_lowercase(), right.path.clone(), right.action as u8))
+        (
+            left.path.to_lowercase(),
+            left.path.clone(),
+            left.action as u8,
+        )
+            .cmp(&(
+                right.path.to_lowercase(),
+                right.path.clone(),
+                right.action as u8,
+            ))
     });
 }
 
@@ -892,9 +890,8 @@ fn journal_path(rollback_dir: &Path) -> PathBuf {
 
 fn append_record(rollback_dir: &Path, record: &JournalRecord) -> AppResult<()> {
     let path = journal_path(rollback_dir);
-    let journal_error = |message: String| {
-        ApiError::new(codes::RESTORE_JOURNAL_FAILED, message, "RETRY_OR_RESTORE")
-    };
+    let journal_error =
+        |message: String| ApiError::new(codes::RESTORE_JOURNAL_FAILED, message, "RETRY_OR_RESTORE");
     // 若上一次写入留下未以换行结尾的残片（崩溃），先截断到最后一条完整记录，避免粘行。
     let len = match fs::metadata(&path) {
         Ok(meta) => meta.len(),
@@ -1171,8 +1168,11 @@ fn rollback_item(intent: &IntentData, prepared: bool) -> Result<(), String> {
     }
 
     let state = rollback_file_state(&intent.target)?;
-    let previous_matches =
-        fingerprint_matches(&state, intent.previous_size, intent.previous_sha256.as_deref());
+    let previous_matches = fingerprint_matches(
+        &state,
+        intent.previous_size,
+        intent.previous_sha256.as_deref(),
+    );
 
     match intent.action {
         RestoreAction::Create => match &state {
@@ -1183,7 +1183,10 @@ fn rollback_item(intent: &IntentData, prepared: bool) -> Result<(), String> {
                     && intent.new_sha256.as_deref() == Some(sha.as_str())
                 {
                     fs::remove_file(&intent.target).map_err(|error| {
-                        format!("无法移除本次创建的文件 {}: {error}", intent.target.display())
+                        format!(
+                            "无法移除本次创建的文件 {}: {error}",
+                            intent.target.display()
+                        )
                     })
                 } else {
                     Err(format!(
@@ -1340,7 +1343,10 @@ fn rollback_pending(
                     if is_link_like(&meta) || !meta.is_dir() {
                         failed.push(RollbackFailure {
                             index: None,
-                            message: format!("创建的目录 {} 已被替换为其它类型，保留", dir.display()),
+                            message: format!(
+                                "创建的目录 {} 已被替换为其它类型，保留",
+                                dir.display()
+                            ),
                         });
                         continue;
                     }
@@ -1595,10 +1601,7 @@ fn apply_item(
     }
 
     hooks.checkpoint(RestoreCheckpoint::AfterApplied, item)?;
-    append_record(
-        rollback_dir,
-        &JournalRecord::Applied { index: item.index },
-    )?;
+    append_record(rollback_dir, &JournalRecord::Applied { index: item.index })?;
 
     Ok(backup_path.map(|backup| RollbackBackup {
         index: item.index,
@@ -1621,7 +1624,10 @@ fn collect_missing_dirs(parent: &Path, missing: &mut Vec<PathBuf>) -> AppResult<
                 if is_link_like(&meta) {
                     return fail(
                         codes::RESTORE_TARGET_LINK_NOT_ALLOWED,
-                        format!("目标上级目录 {} 是符号链接或重解析点，已拒绝", current.display()),
+                        format!(
+                            "目标上级目录 {} 是符号链接或重解析点，已拒绝",
+                            current.display()
+                        ),
                         "CHOOSE_ANOTHER",
                     );
                 }
@@ -1706,9 +1712,7 @@ fn verify_restored_targets(plan: &RestorePlan, manifest: &SnapshotManifest) -> A
                     .iter()
                     .filter(|file| file.root_id == root.root_id)
                     .collect();
-                let strategy = target
-                    .directory_strategy
-                    .unwrap_or(plan.default_strategy);
+                let strategy = target.directory_strategy.unwrap_or(plan.default_strategy);
                 match strategy {
                     DirectoryStrategy::Replace => {
                         let current = match fs::symlink_metadata(&target.path) {
@@ -1941,8 +1945,7 @@ pub fn execute_restore_with_hooks(
     })?;
 
     let restore_id = Uuid::new_v4().to_string();
-    let created_at = chrono::Local::now()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, false);
+    let created_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false);
     append_record(
         &rollback_root,
         &JournalRecord::Begin {
@@ -1981,10 +1984,7 @@ pub fn execute_restore_with_hooks(
     let mut missing_dirs: Vec<PathBuf> = Vec::new();
     let mkdir_prepare = (|| -> AppResult<()> {
         for item in &plan.items {
-            if matches!(
-                item.action,
-                RestoreAction::Create | RestoreAction::Replace
-            ) {
+            if matches!(item.action, RestoreAction::Create | RestoreAction::Replace) {
                 let parent = item.target.parent().ok_or_else(|| {
                     ApiError::new(
                         codes::RESTORE_TARGET_INVALID,

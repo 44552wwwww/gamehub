@@ -100,7 +100,10 @@ mod tests {
     #[test]
     fn maps_result_to_both_branches() {
         let ok: ApiResponse<u32> = ApiResponse::from_result(Ok(3));
-        assert_eq!(serde_json::to_value(ok).unwrap(), json!({ "ok": true, "data": 3 }));
+        assert_eq!(
+            serde_json::to_value(ok).unwrap(),
+            json!({ "ok": true, "data": 3 })
+        );
 
         let err: ApiResponse<u32> = ApiResponse::from_result(Err(ApiError::new("E", "m", "N")));
         let value = serde_json::to_value(err).unwrap();

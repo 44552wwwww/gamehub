@@ -63,7 +63,10 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
 
 /// 是否为 64 位小写十六进制 SHA-256。
 pub fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub(crate) fn hash_reader<R: Read>(reader: &mut R) -> io::Result<(u64, String)> {
@@ -458,13 +461,10 @@ pub(crate) fn copy_regular_file_verified(
 
 /// 原子写入一个全新的小文件：写临时文件 → sync → rename。目标不存在时才成功。
 pub(crate) fn write_new_file_atomic(destination: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = destination.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "目标没有父目录")
-    })?;
-    let temp = parent.join(format!(
-        ".gh-write-{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let parent = destination
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "目标没有父目录"))?;
+    let temp = parent.join(format!(".gh-write-{}.tmp", uuid::Uuid::new_v4().simple()));
     let result = (|| -> io::Result<()> {
         let mut file = OpenOptions::new()
             .write(true)

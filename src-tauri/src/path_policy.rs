@@ -112,7 +112,8 @@ pub fn is_forbidden_save_root(candidate: &Path) -> bool {
     // 公共目录及其下位置都不应被某个游戏独占登记。
     if let Some(public) = env_path("PUBLIC") {
         let public = canonical_for_compare(&public);
-        if is_same_or_descendant(&public, &candidate) || is_same_or_descendant(&candidate, &public) {
+        if is_same_or_descendant(&public, &candidate) || is_same_or_descendant(&candidate, &public)
+        {
             return true;
         }
     }
@@ -160,15 +161,15 @@ pub fn canonical_program(path: &Path) -> AppResult<PathBuf> {
         if error.code == "PATH_LINK_NOT_ALLOWED" {
             error
         } else {
-            ApiError::new(
-                "INVALID_PROGRAM",
-                "找不到所选的游戏程序",
-                "CHOOSE_PROGRAM",
-            )
+            ApiError::new("INVALID_PROGRAM", "找不到所选的游戏程序", "CHOOSE_PROGRAM")
         }
     })?;
     let metadata = fs::metadata(&canonical).map_err(|_| {
-        ApiError::new("INVALID_PROGRAM", "无法读取所选的游戏程序", "CHOOSE_PROGRAM")
+        ApiError::new(
+            "INVALID_PROGRAM",
+            "无法读取所选的游戏程序",
+            "CHOOSE_PROGRAM",
+        )
     })?;
     let extension_ok = canonical
         .extension()
@@ -200,9 +201,8 @@ pub fn canonical_save_root(path: &Path, kind: RootKind) -> AppResult<PathBuf> {
             )
         }
     })?;
-    let metadata = fs::metadata(&canonical).map_err(|_| {
-        ApiError::new("ROOT_NOT_FOUND", "无法读取所选的存档位置", "CHOOSE_ANOTHER")
-    })?;
+    let metadata = fs::metadata(&canonical)
+        .map_err(|_| ApiError::new("ROOT_NOT_FOUND", "无法读取所选的存档位置", "CHOOSE_ANOTHER"))?;
     let kind_matches = match kind {
         RootKind::Directory => metadata.is_dir(),
         RootKind::File => metadata.is_file(),
@@ -248,10 +248,22 @@ mod tests {
 
     #[test]
     fn prefix_check_uses_path_components() {
-        assert!(is_same_or_descendant(Path::new(r"D:\Saves"), Path::new(r"D:\Saves\Game")));
-        assert!(!is_same_or_descendant(Path::new(r"D:\Saves"), Path::new(r"D:\Saves2\Game")));
-        assert!(paths_overlap(Path::new(r"D:\Saves"), Path::new(r"D:\Saves\Game")));
-        assert!(!paths_overlap(Path::new(r"D:\Saves"), Path::new(r"D:\Other")));
+        assert!(is_same_or_descendant(
+            Path::new(r"D:\Saves"),
+            Path::new(r"D:\Saves\Game")
+        ));
+        assert!(!is_same_or_descendant(
+            Path::new(r"D:\Saves"),
+            Path::new(r"D:\Saves2\Game")
+        ));
+        assert!(paths_overlap(
+            Path::new(r"D:\Saves"),
+            Path::new(r"D:\Saves\Game")
+        ));
+        assert!(!paths_overlap(
+            Path::new(r"D:\Saves"),
+            Path::new(r"D:\Other")
+        ));
     }
 
     #[test]
@@ -273,9 +285,14 @@ mod tests {
         assert!(canonical_program(&program).is_ok());
         let text = dir.path().join("Game.txt");
         fs::write(&text, b"not an exe").unwrap();
-        assert_eq!(canonical_program(&text).unwrap_err().code, "INVALID_PROGRAM");
         assert_eq!(
-            canonical_program(&dir.path().join("missing.exe")).unwrap_err().code,
+            canonical_program(&text).unwrap_err().code,
+            "INVALID_PROGRAM"
+        );
+        assert_eq!(
+            canonical_program(&dir.path().join("missing.exe"))
+                .unwrap_err()
+                .code,
             "INVALID_PROGRAM"
         );
     }
@@ -287,7 +304,9 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         assert!(canonical_save_root(&folder, RootKind::Directory).is_ok());
         assert_eq!(
-            canonical_save_root(&folder, RootKind::File).unwrap_err().code,
+            canonical_save_root(&folder, RootKind::File)
+                .unwrap_err()
+                .code,
             "ROOT_KIND_MISMATCH"
         );
         let file = folder.join("slot.dat");
