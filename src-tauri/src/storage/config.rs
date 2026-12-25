@@ -1,0 +1,673 @@
+use crate::storage::crypto::account_ref;
+use crate::storage::error::{StorageError, StorageResult};
+use crate::storage::layout::{ScopedSnapshotPaths, SnapshotLayout};
+use crate::storage::provider::{IdentityEvidence, StorageIdentity};
+use std::fmt;
+
+pub const PROVIDER_ID: &str = "quark-webdav-loopback";
+pub const ACCOUNTS_NAMESPACE: &str = "accounts";
+pub const MAX_SAFE_SEGMENT_LEN: usize = 128;
+pub const MAX_CLOUD_PATH_LEN: usize = 2048;
+pub const MAX_ACCOUNT_ID_LEN: usize = 1024;
+
+fn invalid_base_url() -> StorageError {
+    StorageError::non_retryable(
+        "INVALID_BASE_URL",
+        "base URL 只能是 http://127.0.0.1:<port> 或 http://[::1]:<port>，不能带 userinfo、路径、query 或 fragment",
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum LoopbackHost {
+    V4,
+    V6,
+}
+
+/// 严格解析的 WebDAV 回环端点。只接受字面 IPv4 `127.0.0.1` 或 IPv6 `[::1]`，
+/// 必须显式带端口，scheme 必须是 http。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LoopbackEndpoint {
+    host: LoopbackHost,
+    port: u16,
+}
+
+impl LoopbackEndpoint {
+    pub fn parse(input: &str) -> StorageResult<Self> {
+        let invalid = invalid_base_url;
+        let (scheme, rest) = input.split_once("://").ok_or_else(invalid)?;
+        if !scheme.eq_ignore_ascii_case("http") || scheme.is_empty() {
+            return Err(invalid());
+        }
+
+        // 只容忍一个结尾斜杠并把它规范化掉；任何其他路径成分都拒绝。
+        let authority = rest.strip_suffix('/').unwrap_or(rest);
+        if authority.is_empty()
+            || authority.contains('/')
+            || authority.contains('@')
+            || authority.contains('?')
+            || authority.contains('#')
+            || authority.contains('\\')
+            || authority
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(invalid());
+        }
+
+        let (host, port_text) = if let Some(port) = authority.strip_prefix("127.0.0.1:") {
+            (LoopbackHost::V4, port)
+        } else if let Some(port) = authority.strip_prefix("[::1]:") {
+            (LoopbackHost::V6, port)
+        } else {
+            return Err(invalid());
+        };
+
+        // 端口必须是规范的十进制 u16，不允许前导零、符号、空值或 0。
+        if port_text.is_empty()
+            || port_text.starts_with('0')
+            || !port_text.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(invalid());
+        }
+        let port = port_text.parse::<u16>().map_err(|_| invalid())?;
+        if port == 0 {
+            return Err(invalid());
+        }
+        Ok(Self { host, port })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn is_ipv6(&self) -> bool {
+        self.host == LoopbackHost::V6
+    }
+
+    /// 不含结尾斜杠的规范 origin，例如 `http://127.0.0.1:5244`。
+    pub fn as_origin(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl fmt::Display for LoopbackEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.host {
+            LoopbackHost::V4 => write!(f, "http://127.0.0.1:{}", self.port),
+            LoopbackHost::V6 => write!(f, "http://[::1]:{}", self.port),
+        }
+    }
+}
+
+fn is_safe_segment(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_SAFE_SEGMENT_LEN {
+        return false;
+    }
+    let first = bytes[0];
+    let last = bytes[bytes.len() - 1];
+    if !first.is_ascii_alphanumeric() || last == b'.' {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~'))
+}
+
+/// 规范路径段：ASCII 字母数字开头，之后只允许 `-_.~`；不含 `/`、`\`、`%`、
+/// `.`、`..`、空白或非 ASCII 字符。因此 encoded traversal 根本无法进入类型系统。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct SafeSegment {
+    value: String,
+}
+
+impl SafeSegment {
+    pub fn parse(value: &str) -> StorageResult<Self> {
+        Self::parse_with(
+            value,
+            "INVALID_SAFE_SEGMENT",
+            "路径段只能以 ASCII 字母数字开头，且只含字母数字和 - _ . ~，不能是 . 或 ..",
+        )
+    }
+
+    pub(crate) fn parse_with(
+        value: &str,
+        code: &'static str,
+        message: &'static str,
+    ) -> StorageResult<Self> {
+        if !is_safe_segment(value) {
+            return Err(StorageError::non_retryable(code, message));
+        }
+        Ok(Self {
+            value: value.to_owned(),
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.value
+    }
+}
+
+impl fmt::Debug for SafeSegment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SafeSegment({:?})", self.value)
+    }
+}
+
+impl fmt::Display for SafeSegment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.value)
+    }
+}
+
+/// 规范、相对、正斜杠分隔的云端路径（无前导/结尾斜杠）。空路径不是合法值。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct CloudPath {
+    value: String,
+}
+
+impl CloudPath {
+    pub fn parse(relative: &str) -> StorageResult<Self> {
+        Self::parse_with(
+            relative,
+            "INVALID_CLOUD_PATH",
+            "云端路径必须是规范的相对路径：不能为空、不能以 / 开头或结尾、不能有空段、..、反斜杠或百分号编码",
+        )
+    }
+
+    pub(crate) fn parse_with(
+        relative: &str,
+        code: &'static str,
+        message: &'static str,
+    ) -> StorageResult<Self> {
+        if relative.is_empty()
+            || relative.len() > MAX_CLOUD_PATH_LEN
+            || relative.starts_with('/')
+            || relative.ends_with('/')
+            || relative.contains('\\')
+            || relative.contains('%')
+        {
+            return Err(StorageError::non_retryable(code, message));
+        }
+        if relative.split('/').any(|segment| !is_safe_segment(segment)) {
+            return Err(StorageError::non_retryable(code, message));
+        }
+        Ok(Self {
+            value: relative.to_owned(),
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.value
+    }
+
+    pub fn segments(&self) -> impl Iterator<Item = &str> {
+        self.value.split('/')
+    }
+
+    pub fn segment_count(&self) -> usize {
+        self.value.split('/').count()
+    }
+
+    pub fn file_name(&self) -> &str {
+        self.value.rsplit('/').next().unwrap_or(&self.value)
+    }
+
+    pub fn parent(&self) -> Option<CloudPath> {
+        self.value.rsplit_once('/').map(|(parent, _)| CloudPath {
+            value: parent.to_owned(),
+        })
+    }
+
+    /// 返回前 `count` 段组成的前缀路径；`count` 为 0 或超过段数时返回 None。
+    pub fn ancestor(&self, count: usize) -> Option<CloudPath> {
+        if count == 0 {
+            return None;
+        }
+        let parts: Vec<&str> = self.value.split('/').take(count).collect();
+        if parts.len() != count {
+            return None;
+        }
+        Some(CloudPath {
+            value: parts.join("/"),
+        })
+    }
+
+    pub fn starts_with(&self, ancestor: &CloudPath) -> bool {
+        self.value == ancestor.value
+            || (self.value.len() > ancestor.value.len()
+                && self.value.starts_with(&ancestor.value)
+                && self.value.as_bytes()[ancestor.value.len()] == b'/')
+    }
+
+    pub fn join(&self, child: &CloudPath) -> CloudPath {
+        CloudPath {
+            value: format!("{}/{}", self.value, child.value),
+        }
+    }
+
+    pub fn push_segment(&self, segment: &SafeSegment) -> CloudPath {
+        CloudPath {
+            value: format!("{}/{}", self.value, segment.value),
+        }
+    }
+}
+
+impl fmt::Debug for CloudPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CloudPath({:?})", self.value)
+    }
+}
+
+impl fmt::Display for CloudPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.value)
+    }
+}
+
+/// 已绑定到某账号根的路径。字段私有；只能由 `WebDavScope::resolve` 或
+/// `WebDavScope::from_full`（crate 内部解析 PROPFIND href 后）构造。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ScopedPath {
+    scope_root: CloudPath,
+    full: CloudPath,
+}
+
+impl ScopedPath {
+    pub fn full_path(&self) -> &CloudPath {
+        &self.full
+    }
+
+    pub fn scope_root(&self) -> &CloudPath {
+        &self.scope_root
+    }
+
+    pub fn file_name(&self) -> &str {
+        self.full.file_name()
+    }
+
+    pub fn relative_path(&self) -> &str {
+        let root_len = self.scope_root.as_str().len();
+        self.full.as_str()[root_len..]
+            .strip_prefix('/')
+            .unwrap_or("")
+    }
+
+    pub(crate) fn belongs_to(&self, scope: &WebDavScope) -> bool {
+        self.scope_root == scope.account_root
+            && self.full.starts_with(&scope.account_root)
+            && self.full.as_str().len() >= scope.account_root.as_str().len()
+    }
+}
+
+/// 账号目录绑定：`{test_prefix}/accounts/{account_ref}`。
+///
+/// 测试前缀本身由用户预先创建并确认，模块不会触碰它；所有请求路径都等于
+/// `scope.root().join(relative)`，且仍位于 `test_prefix` 之下。不同账号的
+/// `account_ref` 不同，因此不会共享目录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebDavScope {
+    test_prefix: CloudPath,
+    account_root: CloudPath,
+}
+
+impl WebDavScope {
+    fn new(test_prefix: CloudPath, account_root: CloudPath) -> Self {
+        Self {
+            test_prefix,
+            account_root,
+        }
+    }
+
+    pub fn test_prefix(&self) -> &CloudPath {
+        &self.test_prefix
+    }
+
+    /// 当前账号独占的目录根：`{test_prefix}/accounts/{account_ref}`。
+    pub fn root(&self) -> &CloudPath {
+        &self.account_root
+    }
+
+    /// 把一个规范相对路径 canonical join 到绑定根。任何绝对路径、空段、`..`、
+    /// 反斜杠、百分号编码、查询/片段符号都会在这里被拒绝。
+    pub fn resolve(&self, relative: &str) -> StorageResult<ScopedPath> {
+        let relative = CloudPath::parse_with(
+            relative,
+            "INVALID_OPERATION_PATH",
+            "操作路径必须是当前绑定目录下的规范相对路径；不允许绝对路径、空段、..、反斜杠或编码字符",
+        )?;
+        Ok(ScopedPath {
+            scope_root: self.account_root.clone(),
+            full: self.account_root.join(&relative),
+        })
+    }
+
+    pub(crate) fn scoped_from_full(&self, full: &CloudPath) -> Option<ScopedPath> {
+        if full.starts_with(&self.account_root) {
+            Some(ScopedPath {
+                scope_root: self.account_root.clone(),
+                full: full.clone(),
+            })
+        } else {
+            None
+        }
+    }
+
+    /// 固定快照布局解析成当前账号根下的两个具体对象路径。
+    pub fn snapshot_paths(&self, layout: &SnapshotLayout) -> StorageResult<ScopedSnapshotPaths> {
+        let archive = self.resolve(layout.archive_relative().as_str())?;
+        let manifest = self.resolve(layout.manifest_relative().as_str())?;
+        Ok(ScopedSnapshotPaths::new(archive, manifest))
+    }
+}
+
+/// 回环 WebDAV 配置：端点、测试前缀、账号绑定。**没有凭证字段**；凭据只在
+/// 调用方实现的 `CredentialSource` 中，发送时通过授权回调使用。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuarkWebDavConfig {
+    endpoint: LoopbackEndpoint,
+    test_prefix: CloudPath,
+    account_root: CloudPath,
+    identity: StorageIdentity,
+    scope: WebDavScope,
+}
+
+impl QuarkWebDavConfig {
+    pub fn new(base_url: &str, test_prefix: &str, account_id: &str) -> StorageResult<Self> {
+        let endpoint = LoopbackEndpoint::parse(base_url)?;
+        let test_prefix = CloudPath::parse_with(
+            test_prefix,
+            "INVALID_TEST_PREFIX",
+            "测试前缀必须是规范的相对路径，不能为空、以 / 开头或结尾、包含空段、..、反斜杠或百分号编码",
+        )?;
+        if account_id.is_empty() || account_id.len() > MAX_ACCOUNT_ID_LEN {
+            return Err(StorageError::non_retryable(
+                "INVALID_ACCOUNT_ID",
+                "账号标识不能为空且长度必须在允许范围内",
+            ));
+        }
+
+        let reference = account_ref(account_id);
+        let account_root_text =
+            format!("{}/{ACCOUNTS_NAMESPACE}/{reference}", test_prefix.as_str());
+        let account_root = CloudPath::parse_with(
+            &account_root_text,
+            "INVALID_TEST_PREFIX",
+            "测试前缀过长，无法容纳账号隔离目录",
+        )?;
+        let label = format!("webdav-{}", &reference[..8]);
+        let identity = StorageIdentity::new(
+            PROVIDER_ID,
+            reference,
+            label,
+            IdentityEvidence::CallerDeclared,
+        );
+        let scope = WebDavScope::new(test_prefix.clone(), account_root.clone());
+        Ok(Self {
+            endpoint,
+            test_prefix,
+            account_root,
+            identity,
+            scope,
+        })
+    }
+
+    /// 覆盖已脱敏的展示标签。不要传原始账号、邮箱、token 或密码。
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        let label: String = label.into().chars().take(64).collect();
+        let reference = self.identity.account_ref().to_owned();
+        self.identity = StorageIdentity::new(
+            PROVIDER_ID,
+            reference,
+            label,
+            IdentityEvidence::CallerDeclared,
+        );
+        self
+    }
+
+    pub fn endpoint(&self) -> &LoopbackEndpoint {
+        &self.endpoint
+    }
+
+    pub fn base_url(&self) -> String {
+        self.endpoint.as_origin()
+    }
+
+    pub fn test_prefix(&self) -> &CloudPath {
+        &self.test_prefix
+    }
+
+    pub fn account_root(&self) -> &CloudPath {
+        &self.account_root
+    }
+
+    pub fn identity(&self) -> &StorageIdentity {
+        &self.identity
+    }
+
+    pub fn scope(&self) -> &WebDavScope {
+        &self.scope
+    }
+
+    /// 安全的配置展示：仅端点、测试前缀和脱敏身份；不含任何凭证。
+    pub fn display(&self) -> String {
+        format!(
+            "{} | testPrefix={} | account={}",
+            self.endpoint,
+            self.test_prefix,
+            self.identity.label()
+        )
+    }
+}
+
+impl fmt::Display for QuarkWebDavConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.display())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_url_only_accepts_exact_loopback_http_with_explicit_port() {
+        assert_eq!(
+            LoopbackEndpoint::parse("http://127.0.0.1:5244")
+                .unwrap()
+                .as_origin(),
+            "http://127.0.0.1:5244"
+        );
+        assert_eq!(
+            LoopbackEndpoint::parse("http://[::1]:8080/")
+                .unwrap()
+                .as_origin(),
+            "http://[::1]:8080"
+        );
+        assert!(LoopbackEndpoint::parse("HTTP://127.0.0.1:80").is_ok());
+        assert!(LoopbackEndpoint::parse("http://127.0.0.1:65535").is_ok());
+
+        for bad in [
+            "https://127.0.0.1:5244",
+            "ftp://127.0.0.1:5244",
+            "http://localhost:5244",
+            "http://127.0.0.2:5244",
+            "http://0.0.0.0:5244",
+            "http://127.1:5244",
+            "http://2130706433:5244",
+            "http://127.0.0.1",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1:080",
+            "http://127.0.0.1:+80",
+            "http://127.0.0.1:80/path",
+            "http://127.0.0.1:80//",
+            "http://127.0.0.1:80?x=1",
+            "http://127.0.0.1:80#frag",
+            "http://user:pass@127.0.0.1:80",
+            "http://127.0.0.1:80@evil.test",
+            "http://[::1]:80/x",
+            "http://[0:0:0:0:0:0:0:1]:80",
+            "http://127.0.0.1:80\\evil",
+            " http://127.0.0.1:80",
+            "http://127.0.0.1:80 ",
+            "127.0.0.1:80",
+        ] {
+            assert_eq!(
+                LoopbackEndpoint::parse(bad).unwrap_err().code(),
+                "INVALID_BASE_URL",
+                "must reject {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_prefix_is_a_canonical_relative_path() {
+        assert_eq!(
+            CloudPath::parse("GameHubTests/t01-run_1").unwrap().as_str(),
+            "GameHubTests/t01-run_1"
+        );
+        assert!(CloudPath::parse("GameHub/v1").is_ok());
+        assert!(CloudPath::parse("a~1/b.c-d_e").is_ok());
+
+        for bad in [
+            "",
+            "/GameHub",
+            "GameHub/",
+            "GameHub//x",
+            "GameHub/../x",
+            "GameHub/./x",
+            "../x",
+            "GameHub\\x",
+            "GameHub/%2e%2e/x",
+            "GameHub/..%2fescape",
+            "GameHub/x%41",
+            "GameHub/a b",
+            "GameHub/é",
+            "GameHub/a?b",
+            "GameHub/a#b",
+            "GameHub/.hidden",
+            "GameHub/a.",
+            "GameHub/a:b",
+            "GameHub/",
+        ] {
+            assert!(
+                CloudPath::parse(bad).is_err(),
+                "must reject non-canonical path {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_rejects_bad_prefix_and_bad_endpoint() {
+        assert_eq!(
+            QuarkWebDavConfig::new("http://127.0.0.1:5244", "../escape", "acct-1")
+                .unwrap_err()
+                .code(),
+            "INVALID_TEST_PREFIX"
+        );
+        assert_eq!(
+            QuarkWebDavConfig::new("http://127.0.0.1:5244", "GameHub/%2e%2e/x", "acct-1")
+                .unwrap_err()
+                .code(),
+            "INVALID_TEST_PREFIX"
+        );
+        assert_eq!(
+            QuarkWebDavConfig::new("https://127.0.0.1:5244", "GameHubTests", "acct-1")
+                .unwrap_err()
+                .code(),
+            "INVALID_BASE_URL"
+        );
+        assert_eq!(
+            QuarkWebDavConfig::new("http://127.0.0.1:5244", "GameHubTests", "")
+                .unwrap_err()
+                .code(),
+            "INVALID_ACCOUNT_ID"
+        );
+    }
+
+    #[test]
+    fn account_identity_is_redacted_and_directory_isolated() {
+        let first = QuarkWebDavConfig::new(
+            "http://127.0.0.1:5244",
+            "GameHubTests/t01",
+            "alice@example.test",
+        )
+        .unwrap();
+        let first_again = QuarkWebDavConfig::new(
+            "http://127.0.0.1:5244",
+            "GameHubTests/t01",
+            "alice@example.test",
+        )
+        .unwrap();
+        let second = QuarkWebDavConfig::new(
+            "http://127.0.0.1:5244",
+            "GameHubTests/t01",
+            "bob@example.test",
+        )
+        .unwrap();
+
+        assert_eq!(first.account_root(), first_again.account_root());
+        assert_ne!(first.account_root(), second.account_root());
+        assert!(first.account_root().starts_with(first.test_prefix()));
+        assert_ne!(
+            first.identity().account_ref(),
+            second.identity().account_ref()
+        );
+        assert_eq!(first.identity().account_ref().len(), 32);
+        assert_eq!(
+            first.identity().evidence(),
+            IdentityEvidence::CallerDeclared
+        );
+
+        let debug = format!("{first:?}");
+        let display = first.display();
+        for text in [debug, display, first.to_string()] {
+            assert!(!text.contains("alice@example.test"));
+            assert!(!text.contains("token"));
+        }
+    }
+
+    #[test]
+    fn scope_canonical_join_is_confined_to_the_bound_account_root() {
+        let config =
+            QuarkWebDavConfig::new("http://[::1]:5244", "GameHubTests/t01", "account-1").unwrap();
+        let scope = config.scope();
+        let path = scope
+            .resolve("GameHub/v1/games/game-1/snapshots/snap-1/save.zip")
+            .unwrap();
+        assert_eq!(
+            path.full_path().as_str(),
+            format!(
+                "{}/GameHub/v1/games/game-1/snapshots/snap-1/save.zip",
+                scope.root().as_str()
+            )
+        );
+        // 根路径与任意后代都必须仍在测试前缀内。
+        assert!(path.full_path().starts_with(scope.root()));
+        assert!(path.full_path().starts_with(scope.test_prefix()));
+        assert_eq!(path.scope_root(), scope.root());
+
+        for bad in [
+            "",
+            "/GameHub/v1",
+            "GameHub//v1",
+            "GameHub/../escape",
+            "../escape",
+            "GameHub\\v1",
+            "GameHub/%2e%2e/escape",
+            "GameHub/..%2fescape",
+            "GameHub/v1/",
+            "GameHub/v1?x=1",
+            "GameHub/v1#frag",
+            "GameHub/.hidden",
+        ] {
+            assert_eq!(
+                scope.resolve(bad).unwrap_err().code(),
+                "INVALID_OPERATION_PATH",
+                "must reject scoped path {bad:?}"
+            );
+        }
+    }
+}

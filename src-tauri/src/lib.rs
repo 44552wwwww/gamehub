@@ -7,6 +7,7 @@ mod path_policy;
 mod persistence;
 pub mod platform;
 mod service;
+pub mod storage;
 
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
