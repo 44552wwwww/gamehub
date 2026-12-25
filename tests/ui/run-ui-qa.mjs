@@ -440,6 +440,17 @@ async function scenarioMainJourney(browser) {
       const topbarText = await page.locator('.topbar').innerText()
       check(topbarText.includes('添加游戏') && topbarText.includes('从网盘找回'), '顶栏显示“添加游戏 / 从网盘找回”')
       check((await page.locator('.storage-chip').innerText()).includes('网盘：未连接'), '顶栏网盘状态为“网盘：未连接”')
+      check((await page.locator('.window-controls button').count()) === 3, '无边框顶栏提供最小化/最大化/关闭三个自绘窗口按钮')
+      await page.locator('[data-testid="theme-toggle"]').click()
+      await page.waitForTimeout(120)
+      checkEqual(await page.locator('html').getAttribute('data-theme'), 'light', '主题按钮可切换到浅色主题')
+      checkEqual(await page.evaluate(() => localStorage.getItem('gamehub.theme')), 'light', '浅色主题写入本机偏好')
+      const lightTopbarBg = await page.locator('.topbar').evaluate((el) => getComputedStyle(el).backgroundColor)
+      check(lightTopbarBg.includes('250, 253, 255'), `浅色主题顶栏变为浅色背景 (actual ${lightTopbarBg})`)
+      await shot(page, '10a-light-theme-1120x720.png', VIEW_1120)
+      await page.locator('[data-testid="theme-toggle"]').click()
+      checkEqual(await page.locator('html').getAttribute('data-theme'), 'dark', '主题按钮可切回深色主题')
+      checkEqual(await page.evaluate(() => localStorage.getItem('gamehub.theme')), 'dark', '深色主题写入本机偏好')
       check((await page.locator('.empty-library .empty-card button').count()) === 1, '空库主区域只有 1 个按钮')
       check((await page.locator('.empty-library .empty-card button').innerText()).includes('添加游戏'), '空库主区域的唯一按钮是“添加游戏”')
       check((await page.locator('.game-list, .game-detail').count()) === 0, '空库不渲染游戏列表或详情')
@@ -946,7 +957,7 @@ async function scenarioMinWindow(browser) {
           return { x: rect.x, right: rect.right, y: rect.y, bottom: rect.bottom, text: (el.innerText || '').replace(/\s+/g, ' ').trim() }
         }),
       )
-      checkEqual(topbarItems.length, 4, '顶栏含品牌 + 添加游戏 + 从网盘找回 + 网盘状态')
+      checkEqual(topbarItems.length, 5, '顶栏含品牌 + 添加游戏 + 从网盘找回 + 网盘状态 + 主题切换')
       for (const item of topbarItems) {
         check(
           item.x >= 0 && item.right <= 900 && item.y >= 0 && item.bottom <= 64.5,

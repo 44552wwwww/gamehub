@@ -3,5 +3,11 @@
   "identifier": "default",
   "description": "主窗口最小权限：只允许 Tauri 核心 IPC 默认能力，不开放 fs、shell、http、dialog 插件权限。",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging"
+  ]
 }

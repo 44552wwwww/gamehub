@@ -22,9 +22,27 @@ import type {
 import { actionErrorInfo, cancelErrorMessage, shouldReplanAfterError } from './state/actions'
 import { createLibraryStore } from './state/library'
 import { createTaskStore } from './state/tasks'
+import { applyTheme, persistTheme, readTheme, type AppTheme } from './state/theme'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 
 const store = createLibraryStore()
 const { state } = store
+const theme = ref<AppTheme>(readTheme())
+applyTheme(theme.value)
+function toggleTheme(): void {
+  theme.value = theme.value === 'dark' ? 'light' : 'dark'
+  applyTheme(theme.value)
+  persistTheme(theme.value)
+}
+async function minimizeWindow(): Promise<void> {
+  await getCurrentWindow().minimize()
+}
+async function toggleMaximizeWindow(): Promise<void> {
+  await getCurrentWindow().toggleMaximize()
+}
+async function closeWindow(): Promise<void> {
+  await getCurrentWindow().close()
+}
 const taskStore = createTaskStore({ getTask: (taskId) => ipc.getTask({ taskId }) })
 
 const editor = ref<{ key: number; gameId: string | null; game: GameDetailModel | null } | null>(null)
@@ -494,7 +512,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
 
 <template>
   <div class="app-shell">
-    <header class="topbar">
+    <header class="topbar" data-tauri-drag-region>
       <button class="brand" type="button" aria-label="GameHub 首页" @click="store.selectGame(state.gameOrder[0] ?? null)">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none">
@@ -505,7 +523,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
         <span>Game<span class="brand-accent">Hub</span></span>
       </button>
 
-      <div class="top-actions">
+      <div class="top-actions" data-tauri-drag-region>
         <button class="btn btn-quiet" type="button" data-testid="add-game" @click="openAdd">
           <span aria-hidden="true">＋</span> 添加游戏
         </button>
@@ -520,6 +538,28 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           @click="storageOpen = true"
         >
           <span class="status-dot" aria-hidden="true"></span>{{ storageLabel }}
+        </button>
+        <button
+          class="btn btn-quiet theme-toggle"
+          type="button"
+          :aria-label="theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'"
+          :title="theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'"
+          data-testid="theme-toggle"
+          @click="toggleTheme"
+        >
+          <span aria-hidden="true">{{ theme === 'dark' ? '☀' : '☾' }}</span>
+          {{ theme === 'dark' ? '浅色' : '深色' }}
+        </button>
+      </div>
+      <div class="window-controls" role="group" aria-label="窗口控制">
+        <button class="window-control" type="button" aria-label="最小化窗口" title="最小化" @click="minimizeWindow">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5h10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" /></svg>
+        </button>
+        <button class="window-control" type="button" aria-label="最大化或还原窗口" title="最大化 / 还原" @click="toggleMaximizeWindow">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="3.2" y="3.2" width="9.6" height="9.6" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>
+        </button>
+        <button class="window-control window-control-close" type="button" aria-label="关闭 GameHub" title="关闭" @click="closeWindow">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" /></svg>
         </button>
       </div>
     </header>
