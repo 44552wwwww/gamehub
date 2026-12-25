@@ -29,6 +29,7 @@ const emit = defineEmits<{
   resume: [taskId: string]
   cancel: [taskId: string]
   retryLaunch: [taskId: string, gameId: string]
+  dismiss: [taskId: string]
 }>()
 
 type TaskOutcome = 'success' | 'partial' | 'failed' | 'cancelled' | 'unknown'
@@ -275,6 +276,17 @@ const rows = computed(() =>
           </button>
         </template>
       </div>
+      <button
+        v-if="row.task.state === 'FINISHED'"
+        class="task-dismiss"
+        type="button"
+        :aria-label="`关闭任务提示：${row.title}`"
+        title="关闭这条已结束任务提示（任务记录仍保留，不会改动任何文件）"
+        data-testid="task-dismiss"
+        @click="emit('dismiss', row.task.taskId)"
+      >
+        ×
+      </button>
     </div>
   </div>
 </template>
@@ -312,6 +324,29 @@ const rows = computed(() =>
 
 .task-icon-unknown {
   color: var(--muted);
+}
+
+.task-dismiss {
+  display: grid;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.task-dismiss:hover {
+  background: rgba(128, 155, 197, 0.14);
+  color: var(--text);
 }
 
 .task-strip-row.is-success .task-status {

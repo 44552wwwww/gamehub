@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T14:50:03.195Z",
+  "generatedAt": "2026-12-25T15:04:27.070Z",
   "node": "v24.16.0",
   "browser": "Microsoft Edge headless via playwright-core",
   "edgeExecutable": "msedge.exe",
@@ -219,7 +219,7 @@
       "file": "docs/evidence/ui/21-running-game-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 389223,
+      "bytes": 389222,
       "viewport": "1120x720"
     },
     {
@@ -247,14 +247,14 @@
       "file": "docs/evidence/ui/25-restore-preview-confirm-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 191361,
+      "bytes": 191358,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/26-clear-local-confirm-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 163494,
+      "bytes": 163492,
       "viewport": "1120x720"
     },
     {
@@ -275,28 +275,28 @@
       "file": "docs/evidence/ui/29-task-failure-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 408542,
+      "bytes": 409221,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/30-launch-failed-retry-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 397409,
+      "bytes": 402132,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/31-launch-retry-done-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 391579,
+      "bytes": 391688,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/32-recovered-task-cannot-cancel-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 395027,
+      "bytes": 394994,
       "viewport": "1120x720"
     },
     {

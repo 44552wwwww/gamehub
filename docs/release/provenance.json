@@ -1,13 +1,12 @@
 {
-    "schemaVersion":  "1.2",
-    "generatedAt":  "2026-12-25T22:39:31.3650410+08:00",
+    "schemaVersion":  "1.3",
+    "generatedAt":  "2026-12-25T23:03:07.4779117+08:00",
     "delivery":  "final",
-    "version":  "0.3.0",
+    "version":  "0.3.2",
     "repository":  "https://github.com/44552wwwww/gamehub",
     "branch":  "master",
-    "codeCheckpointCommit":  "78658f017818247c6f91dd4404a4c5fce826d9a6",
-    "buildLog":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3-build.log",
-    "worktreeCleanBeforeBuild":  true,
+    "codeCheckpointCommit":  "3b3420bac32b21eef46d47ff4fe9958d00f04057",
+    "buildLog":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3.2-build.log",
     "commands":  [
                      "pnpm tauri build",
                      "pnpm typecheck",
@@ -17,108 +16,93 @@
                      "cargo test --lib --locked"
                  ],
     "bundledThirdParty":  {
-                              "version":  "v4.2.10",
-                              "name":  "OpenList",
+                              "license":  "AGPL-3.0",
                               "exeSha256":  "23578aabc8e04770fc75b705e7ad50f7391b03f6ec7f68957fa89b7b03b3761d",
-                              "source":  "https://github.com/OpenListTeam/OpenList/tree/v4.2.10",
-                              "resources":  "final/openlist/",
-                              "notice":  "src-tauri/openlist/THIRD_PARTY_NOTICES.md",
-                              "license":  "AGPL-3.0"
+                              "name":  "OpenList",
+                              "version":  "v4.2.10",
+                              "resources":  "final/openlist/"
                           },
     "testResults":  {
-                        "features":  [
-                                         "CLOUD_BACKUP upload cloud backup keeps local files",
-                                         "OFFLOAD removed: new plan/accept rejected OFFLOAD_REMOVED; legacy tasks fail safely without delete",
-                                         "DELETE_GAME PORTABLE/OFFICIAL with read-only deletePreview/confirmations/failure keeps card",
-                                         "Readable cloud paths with legacy compatibility",
-                                         "Frameless custom titlebar, full-bleed game icons, light/dark theme",
-                                         "Bundled OpenList v4.2.10 one-click connector"
-                                     ],
                         "rustLib":  {
-                                        "passed":  239,
-                                        "failed":  0
+                                        "newTests":  [
+                                                         "manifest_rate_limit_is_retried_create_only_without_resending_archive",
+                                                         "interrupted_upload_repairs_only_missing_manifest_after_archive_verification",
+                                                         "interrupted_upload_repair_never_resends_archive_when_missing_or_mismatched"
+                                                     ],
+                                        "failed":  0,
+                                        "passed":  242
                                     },
-                        "realCloudBackup":  {
-                                                "readablePath":  "GameHub/v1/games/云备份验收夹具__game-cloud-backup-live-1798208976/snapshots/2026-12-25_22-29-36__snap-f5299341-b70f-4a80-bbec-173b8f479454/save.zip",
-                                                "cloudSnapshots":  1,
-                                                "saveState":  "LOCAL",
-                                                "offloadPlan":  "OFFLOAD_REMOVED/REPLAN",
-                                                "gameId":  "game-cloud-backup-live-1798208976",
-                                                "completedSteps":  [
-                                                                       "cloud-backup-package-1",
-                                                                       "cloud-backup-upload-1",
-                                                                       "cloud-backup-readback-1"
-                                                                   ],
-                                                "kind":  "GameHub in-app Rust backend against real loopback OpenList/WebDAV, synthetic fixture only",
-                                                "cloudState":  "AVAILABLE",
-                                                "error":  null,
-                                                "evidence":  "docs/evidence/in-app-cloud-e2e/05-cloud-backup-readable-real.log",
-                                                "removedBytes":  0,
-                                                "primaryAction":  "LAUNCH",
-                                                "snapshotId":  "snap-f5299341-b70f-4a80-bbec-173b8f479454",
-                                                "taskState":  "FINISHED",
-                                                "localFilesUnchanged":  2
-                                            },
                         "uiSubstitute":  {
                                              "screenshots":  36,
                                              "scenarios":  10,
-                                             "engine":  "Edge headless + in-memory IPC mock",
-                                             "note":  "new cloud-backup/delete-game UI covered by Vitest component tests",
                                              "checks":  386
                                          },
                         "vitest":  {
                                        "tests":  82,
-                                       "files":  12,
-                                       "passed":  82
+                                       "files":  12
                                    }
                     },
+    "features":  [
+                     "0.3.1 removed overlay poster change button, bottom button kept",
+                     "0.3.2 manifest create-only retry after rate-limit/500 with backoff, never resends archive",
+                     "0.3.2 interrupted CLOUD_BACKUP recovery verifies archive then repairs only missing manifest",
+                     "0.3.2 removed fixed post-archive sleep: normal success path not slowed"
+                 ],
+    "rateLimitResearch":  {
+                              "archivePutSecondsApprox":  6.59,
+                              "evidenceTask":  "task-cf54444c-d1b2-4dbe-9385-dbc9af8289fc",
+                              "failedAtLocal":  "2026-12-25T22:41:38+08:00",
+                              "findings":  "Quark API JSON error_info=限流 returned as ordinary error -\u003e WebDAV 500, no Retry-After; only upload parts have explicit retry; no configurable API rate limit found",
+                              "archivePutBytes":  1410003,
+                              "failedSnapshot":  "snap-7d65a838-fa00-4e15-beab-94ab578b4728",
+                              "upstream":  "OpenList v4.2.10 QuarkOpen driver"
+                          },
+    "speedNote":  {
+                      "appNormalPathNoFixedExtraWait":  true,
+                      "has2GiBRecord":  false,
+                      "has500MBRecord":  false,
+                      "note":  "500MB upload time not measured; 10s requires ~400 Mbps sustained upload plus readback verification; no guarantee"
+                  },
     "artifacts":  [
                       {
                           "name":  "gamehub.exe",
                           "path":  "D:\\GameHub-env\\release\\final\\gamehub.exe",
-                          "bytes":  14932992,
-                          "sha256":  "be95f1d5b1fa8515acfcc0e1cf7fb095ee5fc63b518317f3a94ea0d73446e3ac",
+                          "bytes":  14935040,
+                          "sha256":  "20e78b2dd335c1b5d87ae3946155bc9ad9c995b0f9df90720a383fc715686b3a",
                           "authenticode":  "NotSigned"
                       },
                       {
-                          "name":  "GameHub_0.3.0_x64_en-US.msi",
-                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.0_x64_en-US.msi",
-                          "bytes":  65306624,
-                          "sha256":  "894a1b930e55051a7a5ae383ea10ae98b686bb7770d330961eeafda0e67ab263",
+                          "name":  "GameHub_0.3.2_x64_en-US.msi",
+                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.2_x64_en-US.msi",
+                          "bytes":  65302528,
+                          "sha256":  "89d761c3e1e6e81f8944300a965cc4ac616d6626ff4b43c52d9c6c49a1326ca7",
                           "authenticode":  "NotSigned"
                       },
                       {
-                          "name":  "GameHub_0.3.0_x64-setup.exe",
-                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.0_x64-setup.exe",
-                          "bytes":  45248597,
-                          "sha256":  "574f9931acdb310ae49471487bb07ec74afcb82e5fa18a51db6201dc811d49ae",
+                          "name":  "GameHub_0.3.2_x64-setup.exe",
+                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.2_x64-setup.exe",
+                          "bytes":  45245840,
+                          "sha256":  "29a132692288fbf1268a437c36d1ec1d2a850e28910cc1890b00871ab4f5eab2",
                           "authenticode":  "NotSigned"
                       }
                   ],
     "smokeTest":  {
-                      "pid":  35644,
-                      "aliveAfterSeconds":  5,
-                      "isolatedDataEntries":  0,
-                      "testedAt":  "2026-12-25T22:39:21.2725730+08:00",
-                      "isolatedDataDir":  "D:\\\\GameHub-env\\\\release\\\\smoke-data\\\\cloud-0.3.0",
                       "mainWindowTitle":  "GameHub",
-                      "report":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\05-smoke-0.3.0.json",
-                      "remainingProcesses":  0
+                      "dataEntries":  0,
+                      "isolatedDataDir":  "D:\\\\GameHub-env\\\\release\\\\smoke-data\\\\cloud-0.3.2-overall",
+                      "pid":  41280,
+                      "remainingGameHubProcesses":  0,
+                      "aliveAfterSeconds":  5
                   },
     "limitations":  [
-                        "2 GiB long test skipped by user decision; not claimed passed",
-                        "All real-cloud/delete tests use synthetic/temp fixtures, not user personal games/saves",
-                        "DELETE_GAME OFFICIAL production runner not auto-tested against real GUI uninstaller; fake runner tests only",
-                        "PORTABLE partial failure keeps card and does not auto-resume deletion",
-                        "No file-level symlink test (junction tested); non-Windows untested",
-                        "Quark/OpenList rate limiting may happen; writes with unknown outcome never automatically resent",
-                        "Native WebView2 click UI not CUA-tested"
+                        "No 500MB or 2GiB real upload measurement; 10s target not guaranteed",
+                        "Rate-limit retry tested via loopback TestDavServer fault injection, not another real OpenList upload after incident",
+                        "User task task-cf54444c... already FINISHED failed; repair code applies to future uploads and interrupted recoverable attempts, not to retroactively resume finished task",
+                        "OFFICIAL delete-game real GUI uninstaller untested; other 0.3.0 boundaries remain"
                     ],
     "logs":  {
-                 "rustTests":  "D:\\\\GameHub-env\\\\logs\\\\master-0.3-rust-tests.log",
-                 "realCloudBackup":  "docs/evidence/in-app-cloud-e2e/05-cloud-backup-readable-real.log",
-                 "build":  "D:\\\\GameHub-env\\\\logs\\\\final-0.3-build.log",
-                 "smoke":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\05-smoke-0.3.0.json",
-                 "unit":  "D:\\\\GameHub-env\\\\logs\\\\ui-0.3-final.log"
+                 "cloudRetryTests":  "D:\\\\GameHub-env\\\\logs\\\\manifest-retry-cloud-tests.log",
+                 "rust":  "D:\\\\GameHub-env\\\\logs\\\\master-0.3.2-rust-locked.log",
+                 "build":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3.2-build.log"
              }
 }

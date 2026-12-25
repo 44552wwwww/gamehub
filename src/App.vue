@@ -24,12 +24,14 @@ import { actionErrorInfo, cancelErrorMessage, shouldReplanAfterError } from './s
 import { createLibraryStore } from './state/library'
 import { createTaskStore } from './state/tasks'
 import { applyTheme, persistTheme, readTheme, type AppTheme } from './state/theme'
+import { persistDismissedTaskIds, readDismissedTaskIds } from './state/dismissedTasks'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 const store = createLibraryStore()
 const { state } = store
 const theme = ref<AppTheme>(readTheme())
 applyTheme(theme.value)
+const dismissedTaskIds = ref<Set<string>>(readDismissedTaskIds())
 function toggleTheme(): void {
   theme.value = theme.value === 'dark' ? 'light' : 'dark'
   applyTheme(theme.value)
@@ -85,7 +87,11 @@ const selectedGame = computed<GameSummary | null>(() =>
 const selectedDetail = computed<GameDetailModel | null>(() =>
   state.selectedGameId ? (state.detailsById[state.selectedGameId] ?? null) : null,
 )
-const allTasks = computed<TaskView[]>(() => Object.values(taskStore.state.tasksById))
+const allTasks = computed<TaskView[]>(() =>
+  Object.values(taskStore.state.tasksById).filter(
+    (task) => task.state !== 'FINISHED' || !dismissedTaskIds.value.has(task.taskId),
+  ),
+)
 const activeTasks = computed<TaskView[]>(() =>
   allTasks.value.filter((task) => task.state !== 'FINISHED'),
 )
@@ -310,6 +316,20 @@ function onDeleteTaskStarted(task: TaskView): void {
   taskStore.replaceTask(task)
   deleteGameId.value = null
   if (task.state === 'FINISHED') void refreshAfterTask(task)
+}
+
+function dismissTask(taskId: string): void {
+  const task = taskStore.getTask(taskId)
+  if (!task || task.state !== 'FINISHED') return
+  const next = new Set(dismissedTaskIds.value)
+  next.add(taskId)
+  while (next.size > 200) {
+    const oldest = next.values().next().value
+    if (typeof oldest !== 'string') break
+    next.delete(oldest)
+  }
+  dismissedTaskIds.value = next
+  persistDismissedTaskIds(next)
 }
 
 function closeLocalSaves(): void {
@@ -653,6 +673,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           @resume="onResumeTask"
           @cancel="onCancelTask"
           @retry-launch="onRetryLaunch"
+          @dismiss="dismissTask"
         />
         <div v-if="state.detailLoadingId === state.selectedGameId && !selectedDetail" class="detail-loading">
           <div class="skeleton skeleton-hero"></div>
