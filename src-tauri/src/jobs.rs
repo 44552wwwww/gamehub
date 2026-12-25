@@ -78,10 +78,11 @@ pub enum JobAction {
     #[serde(rename = "UNDO_CLEAR")]
     UndoClear,
     Uninstall,
+    DeleteGame,
 }
 
 impl JobAction {
-    pub const ALL: [JobAction; 8] = [
+    pub const ALL: [JobAction; 9] = [
         JobAction::Backup,
         JobAction::CloudBackup,
         JobAction::Offload,
@@ -90,6 +91,7 @@ impl JobAction {
         JobAction::ClearLocal,
         JobAction::UndoClear,
         JobAction::Uninstall,
+        JobAction::DeleteGame,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -102,6 +104,7 @@ impl JobAction {
             JobAction::ClearLocal => "CLEAR_LOCAL",
             JobAction::UndoClear => "UNDO_CLEAR",
             JobAction::Uninstall => "UNINSTALL",
+            JobAction::DeleteGame => "DELETE_GAME",
         }
     }
 
@@ -115,6 +118,7 @@ impl JobAction {
             "CLEAR_LOCAL" => Ok(JobAction::ClearLocal),
             "UNDO_CLEAR" => Ok(JobAction::UndoClear),
             "UNINSTALL" => Ok(JobAction::Uninstall),
+            "DELETE_GAME" => Ok(JobAction::DeleteGame),
             _ => Err(invalid_input(format!("不支持的 task action: {value}"))),
         }
     }

@@ -4,6 +4,7 @@ pub mod cloud;
 mod commands;
 pub mod embedded_openlist;
 mod error;
+pub mod game_delete;
 pub mod jobs;
 mod models;
 mod path_policy;
