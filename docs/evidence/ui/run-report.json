@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T14:25:36.567Z",
+  "generatedAt": "2026-12-25T14:35:20.286Z",
   "node": "v24.16.0",
   "browser": "Microsoft Edge headless via playwright-core",
   "edgeExecutable": "msedge.exe",
@@ -72,7 +72,7 @@
       "file": "docs/evidence/ui/01-detail-fallback-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 423114,
+      "bytes": 423116,
       "viewport": "1120x720"
     },
     {
@@ -100,7 +100,7 @@
       "file": "docs/evidence/ui/04-editor-add-filled-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 190860,
+      "bytes": 190857,
       "viewport": "1120x720"
     },
     {
@@ -128,7 +128,7 @@
       "file": "docs/evidence/ui/08-editor-edit-draft-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 220541,
+      "bytes": 220554,
       "viewport": "1120x720"
     },
     {
