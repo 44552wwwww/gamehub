@@ -153,4 +153,36 @@ describe('library 状态容器', () => {
     expect(store.state.gamesById.g1?.name).toBe('新名字')
     expect(store.state.gamesById.g1?.revision).toBe(2)
   })
+
+  it('重新加载时摘要版本前进会淘汰旧详情，并重新拉取保存后的内容', async () => {
+    let revision = 1
+    const getBootstrap = vi.fn(async () =>
+      bootstrap([
+        {
+          ...summary('g1', revision === 1 ? '旧名字' : '新名字'),
+          revision,
+        },
+      ]),
+    )
+    const getGame = vi.fn(async () => ({
+      game: {
+        ...detail('g1', revision === 1 ? '旧名字' : '新名字'),
+        revision,
+      },
+    }))
+    const store = createLibraryStore({ getBootstrap, getGame })
+    await store.load()
+    await vi.waitFor(() => expect(store.state.detailsById.g1?.revision).toBe(1))
+    expect(store.state.detailsById.g1?.name).toBe('旧名字')
+    expect(getGame).toHaveBeenCalledTimes(1)
+
+    // 模拟编辑器保存成功：后端 revision/摘要已变化，组件随后执行 store.load()。
+    revision = 2
+    await store.load()
+    await vi.waitFor(() => expect(store.state.detailsById.g1?.revision).toBe(2))
+    expect(store.state.detailsById.g1?.name).toBe('新名字')
+    expect(store.state.gamesById.g1?.revision).toBe(2)
+    expect(store.state.gamesById.g1?.name).toBe('新名字')
+    expect(getGame).toHaveBeenCalledTimes(2)
+  })
 })

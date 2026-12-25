@@ -39,6 +39,7 @@ Rust / MSVC / Windows SDK 由用户另开的窗口安装。本仓库代码不自
 ```text
 library.json
 library.json.bak
+processes.json          # 运行中游戏的 PID 与 Windows 进程创建时间
 artwork/{gameId}/...
 jobs/...
 ```

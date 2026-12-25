@@ -86,8 +86,6 @@ async function openEdit(gameId: string): Promise<void> {
 async function onSaved(gameId: string): Promise<void> {
   editor.value = null
   await reloadLibrary()
-  // 编辑已有游戏时 detailsById 里可能还是旧详情；保存后强制取一次，避免标题、海报、存档根停留在旧值。
-  await store.refreshGame(gameId)
   await store.selectGame(gameId)
   store.setNotice('游戏已保存到本地库')
 }

@@ -6,6 +6,7 @@ mod models;
 mod path_policy;
 mod persistence;
 pub mod platform;
+mod process;
 pub mod saves;
 mod service;
 pub mod storage;

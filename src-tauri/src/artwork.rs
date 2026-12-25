@@ -11,6 +11,9 @@ pub const MAX_ARTWORK_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_IMAGE_EDGE: u32 = 16_384;
 const MAX_STORED_ASSET_BYTES: u64 = 32 * 1024 * 1024;
+/// Normal icons are expanded to RGBA before resizing. 4096×4096 is already far larger
+/// than the 512 px output and bounds the derived RGBA copy to 64 MiB.
+const MAX_ICON_SOURCE_PIXELS: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct PreparedArtwork {
@@ -108,6 +111,26 @@ fn mime_for_asset(asset_id: &str) -> Option<&'static str> {
         "ico" => Some("image/x-icon"),
         _ => None,
     }
+}
+
+fn ensure_icon_pixel_budget(width: u32, height: u32) -> AppResult<()> {
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or_else(|| {
+            artwork_error(
+                "ARTWORK_TOO_LARGE",
+                "图标解码后的像素数超过安全上限，请选择更小的图片",
+                "CHOOSE_SMALLER_IMAGE",
+            )
+        })?;
+    if pixels > MAX_ICON_SOURCE_PIXELS {
+        return Err(artwork_error(
+            "ARTWORK_TOO_LARGE",
+            "图标解码后的像素数超过安全上限，请选择更小的图片",
+            "CHOOSE_SMALLER_IMAGE",
+        ));
+    }
+    Ok(())
 }
 
 /// 由后端重新解码并生成图标，不信任扩展名，也不把原路径保存进库。
@@ -216,6 +239,9 @@ pub fn prepare_artwork(path: &Path, slot: ArtworkSlot) -> AppResult<PreparedArtw
             "图片尺寸无效",
             "CHOOSE_ANOTHER",
         ));
+    }
+    if slot == ArtworkSlot::Icon && format != ImageFormat::Ico {
+        ensure_icon_pixel_budget(width, height)?;
     }
     let (extension, mime) = format_definition(format).ok_or_else(|| {
         artwork_error(
@@ -456,6 +482,30 @@ mod tests {
                 .code,
             "ARTWORK_TOO_LARGE"
         );
+    }
+
+    #[test]
+    fn oversized_gray_icon_is_rejected_before_rgba_expansion() {
+        assert!(ensure_icon_pixel_budget(4096, 4096).is_ok());
+        assert_eq!(
+            ensure_icon_pixel_budget(4096, 4096 + 1).unwrap_err().code,
+            "ARTWORK_TOO_LARGE"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("large-gray-icon.png");
+        // The old path accepted this and allocated ~67 MiB again through to_rgba8().
+        // It is highly compressible and far below 20 MiB on disk.
+        image::GrayImage::from_pixel(4097, 4097, image::Luma([127]))
+            .save_with_format(&source, ImageFormat::Png)
+            .unwrap();
+        assert!(
+            fs::metadata(&source).unwrap().len() <= MAX_ARTWORK_FILE_BYTES,
+            "fixture must exercise the decoded budget, not the file-size check"
+        );
+        let failure = prepare_artwork(&source, ArtworkSlot::Icon).unwrap_err();
+        assert_eq!(failure.code, "ARTWORK_TOO_LARGE");
+        assert_eq!(failure.next, "CHOOSE_SMALLER_IMAGE");
     }
 
     #[test]

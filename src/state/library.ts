@@ -126,7 +126,12 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
       state.storage = boot.storage
 
       for (const gameId of Object.keys(state.detailsById)) {
-        if (!nextGames[gameId]) delete state.detailsById[gameId]
+        const summary = nextGames[gameId]
+        const cachedDetail = state.detailsById[gameId]
+        // 保存会递增 revision：旧详情即使还存在于内存，也已经被后端的新版本取代。
+        if (!summary || !cachedDetail || cachedDetail.revision !== summary.revision) {
+          delete state.detailsById[gameId]
+        }
       }
       if (!state.selectedGameId || !nextGames[state.selectedGameId]) {
         state.selectedGameId = nextOrder[0] ?? null

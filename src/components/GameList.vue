@@ -90,6 +90,7 @@ onBeforeUnmount(() => {
         <span class="game-item-copy">
           <span class="game-item-name">{{ game.name }}</span>
           <span v-if="game.processState === 'RUNNING'" class="run-note"><i></i>运行中</span>
+          <span v-else-if="game.processState === 'UNKNOWN'" class="run-note warn">运行状态待确认</span>
           <span v-else-if="game.installState === 'MISSING'" class="run-note warn">程序缺失</span>
         </span>
         <span v-if="hasTask(game.gameId)" class="task-pulse" title="该游戏有进行中的任务" aria-label="有进行中的任务"></span>

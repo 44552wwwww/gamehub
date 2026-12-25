@@ -7,12 +7,16 @@ use crate::path_policy::{
     paths_overlap,
 };
 use crate::persistence;
+use crate::process::{
+    self, ManagedChild, ProcessObservation, ProcessRecord, ProcessService, SpawnedProcess,
+    SystemProcessService,
+};
 use chrono::{Local, SecondsFormat};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 
 #[derive(Debug, Clone)]
 struct Selection {
@@ -36,8 +40,10 @@ struct EditSession {
     previews: HashMap<String, DraftPreview>,
 }
 
-struct RunningProcess {
-    child: Child,
+struct TrackedProcess {
+    record: ProcessRecord,
+    child: Option<Box<dyn ManagedChild>>,
+    uncertain: bool,
 }
 
 enum AssetPlan {
@@ -50,8 +56,11 @@ pub struct AppService {
     library: Option<LibraryFile>,
     startup_error: Option<ApiError>,
     sessions: HashMap<String, EditSession>,
-    running: HashMap<String, RunningProcess>,
     jobs: Option<JobStore>,
+    processes: Box<dyn ProcessService>,
+    tracked: HashMap<String, TrackedProcess>,
+    process_store_error: Option<ApiError>,
+    tracking_dirty: bool,
 }
 
 fn now_rfc3339() -> String {
@@ -112,7 +121,7 @@ fn compute_policy(
     cloud_state: CloudState,
     storage_connected: bool,
 ) -> (PrimaryAction, Vec<GameAction>) {
-    if process_state == ProcessState::Running {
+    if matches!(process_state, ProcessState::Running | ProcessState::Unknown) {
         return (PrimaryAction::Running, vec![GameAction::Running]);
     }
 
@@ -209,20 +218,54 @@ impl AppService {
 
     /// 打开指定数据目录。读取失败保存在 startup_error 中，仍允许窗口启动并显示只读错误。
     pub fn open_at(data_dir: PathBuf) -> Self {
+        Self::open_at_with_process_service(data_dir, Box::new(SystemProcessService))
+    }
+
+    fn open_at_with_process_service(
+        mut data_dir: PathBuf,
+        processes: Box<dyn ProcessService>,
+    ) -> Self {
         let mut library = None;
         let mut startup_error = None;
-        match fs::create_dir_all(&data_dir) {
+        let mut process_store_error = None;
+        let mut tracked = HashMap::new();
+        let directory_ready = match fs::create_dir_all(&data_dir) {
             Err(_) => {
                 startup_error = Some(error(
                     "LIBRARY_IO",
                     "无法创建 GameHub 本地数据目录，请检查磁盘写权限",
                     "RETRY_OR_CHECK_DISK",
                 ));
+                false
             }
-            Ok(()) => match persistence::load_library(&data_dir) {
+            Ok(()) => true,
+        };
+        if directory_ready {
+            data_dir = match dunce::canonicalize(&data_dir) {
+                Ok(canonical) => canonical,
+                Err(_) => data_dir,
+            };
+            match persistence::load_library(&data_dir) {
                 Ok(loaded) => library = Some(loaded),
                 Err(failure) => startup_error = Some(failure),
-            },
+            }
+        }
+        if startup_error.is_none() {
+            match process::load_records(&data_dir) {
+                Ok(records) => {
+                    for record in records {
+                        tracked.insert(
+                            record.game_id.clone(),
+                            TrackedProcess {
+                                record,
+                                child: None,
+                                uncertain: true,
+                            },
+                        );
+                    }
+                }
+                Err(failure) => process_store_error = Some(failure),
+            }
         }
         let jobs = if startup_error.is_none() {
             match JobStore::open(&data_dir) {
@@ -235,14 +278,19 @@ impl AppService {
         } else {
             None
         };
-        Self {
+        let mut service = Self {
             data_dir,
             library,
             startup_error,
             sessions: HashMap::new(),
-            running: HashMap::new(),
             jobs,
-        }
+            processes,
+            tracked,
+            process_store_error,
+            tracking_dirty: false,
+        };
+        service.reap_processes();
+        service
     }
 
     fn check_ready(&self) -> AppResult<()> {
@@ -276,18 +324,93 @@ impl AppService {
     }
 
     fn reap_processes(&mut self) {
+        if self.process_store_error.is_some() {
+            return;
+        }
         let mut exited = Vec::new();
-        for (game_id, running) in self.running.iter_mut() {
-            match running.child.try_wait() {
-                Ok(Some(_)) => exited.push(game_id.clone()),
-                Ok(None) => {}
-                Err(_) => {
-                    // 无法核对子进程时不能宣称它已退出，保留“运行中”。
+        for (game_id, tracked) in self.tracked.iter_mut() {
+            if let Some(child) = tracked.child.as_mut() {
+                match child.try_wait() {
+                    Ok(Some(())) => exited.push(game_id.clone()),
+                    Ok(None) => tracked.uncertain = false,
+                    Err(_) => {
+                        // A failed identity check must stay conservative, not become “stopped”.
+                        tracked.uncertain = true;
+                    }
                 }
+            } else if let (Some(pid), Some(created_at)) =
+                (tracked.record.pid, tracked.record.created_at)
+            {
+                match self.processes.observe(pid, created_at) {
+                    ProcessObservation::Running => tracked.uncertain = false,
+                    ProcessObservation::Exited => exited.push(game_id.clone()),
+                    ProcessObservation::Uncertain => tracked.uncertain = true,
+                }
+            } else {
+                // An intent record without a complete process identity cannot be proven dead.
+                tracked.uncertain = true;
             }
         }
-        for game_id in exited {
-            self.running.remove(&game_id);
+        if !exited.is_empty() {
+            for game_id in exited {
+                self.tracked.remove(&game_id);
+            }
+            self.tracking_dirty = true;
+        }
+        if self.tracking_dirty {
+            let _ = self.persist_tracking();
+        }
+    }
+
+    fn persist_tracking(&mut self) -> AppResult<()> {
+        if let Some(failure) = &self.process_store_error {
+            return Err(failure.clone());
+        }
+        let mut records: Vec<ProcessRecord> = self
+            .tracked
+            .values()
+            .map(|tracked| tracked.record.clone())
+            .collect();
+        records.sort_by(|left, right| left.game_id.cmp(&right.game_id));
+        match process::save_records(&self.data_dir, &records) {
+            Ok(()) => {
+                self.tracking_dirty = false;
+                Ok(())
+            }
+            Err(failure) => {
+                self.tracking_dirty = true;
+                Err(failure)
+            }
+        }
+    }
+
+    fn process_state_for(&self, game_id: &str) -> ProcessState {
+        if self.process_store_error.is_some() {
+            return ProcessState::Unknown;
+        }
+        match self.tracked.get(game_id) {
+            None => ProcessState::Stopped,
+            Some(tracked) if tracked.uncertain => ProcessState::Unknown,
+            Some(_) => ProcessState::Running,
+        }
+    }
+
+    fn ensure_process_available(&self, game_id: &str) -> AppResult<()> {
+        if let Some(failure) = &self.process_store_error {
+            return Err(failure.clone());
+        }
+        match self.process_state_for(game_id) {
+            ProcessState::Stopped => Ok(()),
+            ProcessState::Running => Err(error(
+                "GAME_RUNNING",
+                "游戏已经在运行中，退出后才能继续",
+                "WAIT_OR_EXIT",
+            )),
+            ProcessState::Unknown => Err(error(
+                "PROCESS_STATE_UNKNOWN",
+                "无法确认游戏是否已退出；请先核对运行状态，GameHub 不会自动结束进程",
+                "CHECK_RUNNING_STATE",
+            )),
         }
     }
 
@@ -304,11 +427,7 @@ impl AppService {
         } else {
             InstallState::Missing
         };
-        let process_state = if self.running.contains_key(&stored.game_id) {
-            ProcessState::Running
-        } else {
-            ProcessState::Stopped
-        };
+        let process_state = self.process_state_for(&stored.game_id);
         let storage_connected = false;
         let cloud_state = CloudState::Disconnected;
         let (primary_action, allowed_actions) = compute_policy(
@@ -410,6 +529,7 @@ impl AppService {
 
     pub fn begin_edit(&mut self, input: BeginEditInput) -> AppResult<BeginEditResult> {
         self.check_ready()?;
+        self.reap_processes();
         if let Some(game_id) = &input.game_id {
             let exists = self
                 .library
@@ -422,6 +542,7 @@ impl AppService {
                     "REFRESH_LIBRARY",
                 ));
             }
+            self.ensure_process_available(game_id)?;
         }
         if self.sessions.len() >= 32 {
             return Err(error(
@@ -699,42 +820,35 @@ impl AppService {
     fn validate_root_set(
         &self,
         roots: &[SaveRoot],
-        existing_roots: &[SaveRoot],
         program: &Path,
         existing_index: Option<usize>,
     ) -> AppResult<()> {
-        let mut canonical_roots: Vec<PathBuf> = roots
-            .iter()
-            .map(|root| canonical_or_stored(Path::new(&root.path)))
-            .collect();
-        for (index, root) in roots.iter().enumerate() {
-            let candidate: &PathBuf = &canonical_roots[index];
-            // 已登记根被重新提交时仍必须满足当前规则（例如程序换到同一目录）。
-            if paths_overlap(candidate, &self.data_dir) {
+        let mut canonical_roots = Vec::with_capacity(roots.len());
+        for root in roots {
+            // 新根和保留根走同一个入口：存在、每级无重解析点、类型、只读与禁止目录。
+            let candidate = canonical_save_root(Path::new(&root.path), root.kind)?;
+            if paths_overlap(&candidate, &self.data_dir) {
                 return Err(error(
                     "ROOT_APP_DATA",
                     "存档位置与 GameHub 自己的数据目录重叠",
                     "CHOOSE_ANOTHER",
                 ));
             }
-            if root.kind == RootKind::Directory && is_mixed_install_directory(candidate, program) {
+            if root.kind == RootKind::Directory && is_mixed_install_directory(&candidate, program) {
                 return Err(error(
                     "ROOT_MIXED_DIRECTORY",
                     "存档目录包含游戏程序，属于安装或混合目录；请改选专用存档子目录",
                     "CHOOSE_SAVE_SUBDIR",
                 ));
             }
-            if root.kind == RootKind::File && same_path(candidate, program) {
+            if root.kind == RootKind::File && same_path(&candidate, program) {
                 return Err(error(
                     "ROOT_INVALID",
                     "不能把游戏程序本身登记成存档文件",
                     "CHOOSE_ANOTHER",
                 ));
             }
-        }
-        // 保留已登记根时以重新解析后的路径作为后续跨游戏比较基准。
-        for index in 0..roots.len() {
-            canonical_roots[index] = canonical_or_stored(Path::new(&roots[index].path));
+            canonical_roots.push(candidate);
         }
         for left in 0..roots.len() {
             for right in (left + 1)..roots.len() {
@@ -769,13 +883,15 @@ impl AppService {
                 }
             }
         }
-        let _ = existing_roots;
         Ok(())
     }
 
     pub fn save_game(&mut self, input: SaveGameInput) -> AppResult<SaveGameResult> {
         self.reap_processes();
         self.check_ready()?;
+        if let Some(failure) = &self.process_store_error {
+            return Err(failure.clone());
+        }
         let session = self
             .sessions
             .get(&input.edit_id)
@@ -810,13 +926,7 @@ impl AppService {
         };
         let existing = existing_index.map(|index| &library_before.games[index]);
         if let Some(previous) = existing {
-            if self.running.contains_key(&previous.game_id) {
-                return Err(error(
-                    "GAME_RUNNING",
-                    "游戏正在运行，退出游戏后再编辑登记",
-                    "WAIT_OR_EXIT",
-                ));
-            }
+            self.ensure_process_available(&previous.game_id)?;
             if previous.revision != input.expected_revision
                 || input.appearance.expected_revision != input.expected_revision
             {
@@ -852,7 +962,31 @@ impl AppService {
             }
             canonical_program(&selection.path)?
         } else if let Some(previous) = existing {
-            canonical_or_stored(Path::new(&previous.program_path))
+            let stored_path = Path::new(&previous.program_path);
+            match fs::symlink_metadata(stored_path) {
+                Ok(_) => {
+                    let validated = canonical_program(stored_path)?;
+                    if !same_path(&validated, stored_path) {
+                        return Err(error(
+                            "PROGRAM_PATH_CHANGED",
+                            "已登记程序的真实位置发生变化，请重新选择本机程序",
+                            "RELINK_PROGRAM",
+                        ));
+                    }
+                    validated
+                }
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+                    // 程序缺失是可见状态；保留缺失路径以便后续重新关联，不能借此解析链接。
+                    stored_path.to_path_buf()
+                }
+                Err(_) => {
+                    return Err(error(
+                        "INVALID_PROGRAM",
+                        "无法读取已登记的游戏程序，请重新选择本机程序",
+                        "CHOOSE_PROGRAM",
+                    ))
+                }
+            }
         } else {
             return Err(error(
                 "INVALID_PROGRAM",
@@ -879,12 +1013,7 @@ impl AppService {
         }
 
         let roots = self.resolve_new_roots(&input, &session, existing, &program_path)?;
-        self.validate_root_set(
-            &roots,
-            existing.map(|game| game.roots.as_slice()).unwrap_or(&[]),
-            &program_path,
-            existing_index,
-        )?;
+        self.validate_root_set(&roots, &program_path, existing_index)?;
 
         let rules_changed = match existing {
             Some(previous) => root_signature(&previous.roots) != root_signature(&roots),
@@ -896,16 +1025,17 @@ impl AppService {
             None if roots.is_empty() => 0,
             None => 1,
         };
-        let save_state = if roots.is_empty() {
-            SaveState::NotConfigured
-        } else {
-            match existing.map(|game| game.save_state) {
-                None => SaveState::Local,
-                Some(SaveState::NotConfigured | SaveState::Unknown | SaveState::Missing) => {
-                    SaveState::Local
-                }
-                Some(previous) => previous,
-            }
+        let save_state = match existing.map(|game| game.save_state) {
+            Some(
+                previous @ (SaveState::Offloaded
+                | SaveState::NewGame
+                | SaveState::Missing
+                | SaveState::Unknown),
+            ) => previous,
+            _ if roots.is_empty() => SaveState::NotConfigured,
+            None => SaveState::Local,
+            Some(SaveState::NotConfigured) => SaveState::Local,
+            Some(SaveState::Local) => SaveState::Local,
         };
 
         let old_appearance = existing
@@ -1056,13 +1186,7 @@ impl AppService {
                 "REFRESH_LIBRARY",
             )
         })?;
-        if self.running.contains_key(&input.game_id) {
-            return Err(error(
-                "GAME_RUNNING",
-                "游戏正在运行，退出后才能把登记移出列表",
-                "WAIT_OR_EXIT",
-            ));
-        }
+        self.ensure_process_available(&input.game_id)?;
         let mut next_library = library_before;
         next_library.games.remove(index);
         persistence::save_library(&self.data_dir, &next_library)?;
@@ -1095,9 +1219,7 @@ impl AppService {
                     "REFRESH_LIBRARY",
                 )
             })?;
-        if self.running.contains_key(&stored.game_id) {
-            return Err(error("GAME_RUNNING", "游戏已经在运行中", "WAIT_OR_EXIT"));
-        }
+        self.ensure_process_available(&stored.game_id)?;
         match stored.save_state {
             SaveState::Offloaded | SaveState::Missing => {
                 return Err(error(
@@ -1126,20 +1248,54 @@ impl AppService {
                 )
             }
         })?;
-        let mut command = Command::new(&program);
-        if let Some(parent) = program.parent() {
-            command.current_dir(parent);
+        // Record an intent before the side effect. A crash in the small spawn-to-update
+        // window then yields UNKNOWN instead of forgetting a possibly running game.
+        let game_id = stored.game_id.clone();
+        self.tracked.insert(
+            game_id.clone(),
+            TrackedProcess {
+                record: ProcessRecord {
+                    game_id: game_id.clone(),
+                    pid: None,
+                    created_at: None,
+                },
+                child: None,
+                uncertain: true,
+            },
+        );
+        if let Err(failure) = self.persist_tracking() {
+            self.tracked.remove(&game_id);
+            let _ = self.persist_tracking();
+            return Err(failure);
         }
-        let child = command.spawn().map_err(|_| {
-            error(
-                "LAUNCH_FAILED",
-                "Windows 未能启动这个游戏程序，请确认文件完整且可以运行",
-                "CHECK_PROGRAM",
-            )
-        })?;
-        let pid = child.id();
-        self.running
-            .insert(stored.game_id.clone(), RunningProcess { child });
+        let spawned = match self.processes.spawn(&program) {
+            Ok(spawned) => spawned,
+            Err(_) => {
+                self.tracked.remove(&game_id);
+                let _ = self.persist_tracking();
+                return Err(error(
+                    "LAUNCH_FAILED",
+                    "Windows 未能启动这个游戏程序，请确认文件完整且可以运行",
+                    "CHECK_PROGRAM",
+                ));
+            }
+        };
+        let pid = spawned.pid;
+        self.tracked.insert(
+            game_id.clone(),
+            TrackedProcess {
+                record: ProcessRecord {
+                    game_id,
+                    pid: Some(pid),
+                    created_at: spawned.created_at,
+                },
+                child: Some(spawned.child),
+                uncertain: false,
+            },
+        );
+        // The pending record is already durable. If this update cannot be saved, the
+        // current session still tracks the child and the next restart stays conservative.
+        let _ = self.persist_tracking();
         let _request_id = input.request_id;
         Ok(LaunchGameResult {
             game_id: stored.game_id,
@@ -1210,7 +1366,103 @@ impl AppService {
 mod tests {
     use super::*;
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
+
+    struct FakeProcessState {
+        next_pid: u32,
+        next_created: u64,
+        observations: HashMap<(u32, u64), ProcessObservation>,
+        spawned: Vec<PathBuf>,
+    }
+
+    impl FakeProcessState {
+        fn new() -> Self {
+            Self {
+                next_pid: 40_000,
+                next_created: 1_000,
+                observations: HashMap::new(),
+                spawned: Vec::new(),
+            }
+        }
+    }
+
+    struct FakeChild {
+        state: Arc<Mutex<FakeProcessState>>,
+        pid: u32,
+        created_at: u64,
+    }
+
+    impl ManagedChild for FakeChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<()>> {
+            match self
+                .state
+                .lock()
+                .unwrap()
+                .observations
+                .get(&(self.pid, self.created_at))
+            {
+                Some(ProcessObservation::Running) => Ok(None),
+                Some(ProcessObservation::Exited) => Ok(Some(())),
+                Some(ProcessObservation::Uncertain) | None => {
+                    Err(std::io::Error::other("fake process identity unavailable"))
+                }
+            }
+        }
+    }
+
+    struct FakeProcessService {
+        state: Arc<Mutex<FakeProcessState>>,
+    }
+
+    impl FakeProcessService {
+        fn new() -> (Self, Arc<Mutex<FakeProcessState>>) {
+            let state = Arc::new(Mutex::new(FakeProcessState::new()));
+            (
+                Self {
+                    state: state.clone(),
+                },
+                state,
+            )
+        }
+
+        fn from_state(state: Arc<Mutex<FakeProcessState>>) -> Self {
+            Self { state }
+        }
+    }
+
+    impl ProcessService for FakeProcessService {
+        fn spawn(&mut self, program: &Path) -> std::io::Result<SpawnedProcess> {
+            let mut state = self.state.lock().unwrap();
+            let pid = state.next_pid;
+            let created_at = state.next_created;
+            state.next_pid += 1;
+            state.next_created += 1;
+            state.spawned.push(program.to_path_buf());
+            state
+                .observations
+                .insert((pid, created_at), ProcessObservation::Running);
+            Ok(SpawnedProcess {
+                pid,
+                created_at: Some(created_at),
+                child: Box::new(FakeChild {
+                    state: self.state.clone(),
+                    pid,
+                    created_at,
+                }),
+            })
+        }
+
+        fn observe(&mut self, pid: u32, created_at: u64) -> ProcessObservation {
+            self.state
+                .lock()
+                .unwrap()
+                .observations
+                .get(&(pid, created_at))
+                .copied()
+                .unwrap_or(ProcessObservation::Exited)
+        }
+    }
 
     struct Fixture {
         _tmp: TempDir,
@@ -1319,6 +1571,29 @@ mod tests {
             .game
     }
 
+    fn add_game_to(
+        service: &mut AppService,
+        program: &Path,
+        saves: &Path,
+        name: &str,
+    ) -> GameDetail {
+        let edit = service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
+        let selected_program = select(service, &edit, PickPurpose::Program, program);
+        let selected_saves = select(service, &edit, PickPurpose::SaveDirectory, saves);
+        service
+            .save_game(input_for(
+                &edit,
+                Some(selected_program),
+                Some(selected_saves),
+                name,
+            ))
+            .unwrap()
+            .game
+    }
+
     fn edit_input(detail: &GameDetail, edit_id: &str, name: &str) -> SaveGameInput {
         SaveGameInput {
             edit_id: edit_id.to_owned(),
@@ -1357,6 +1632,28 @@ mod tests {
         DynamicImage::ImageRgba8(image)
             .save_with_format(path, ImageFormat::Png)
             .unwrap();
+    }
+
+    #[cfg(windows)]
+    fn make_test_junction(link: &Path, target: &Path) {
+        let output = Command::new("cmd.exe")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("run mklink for a temporary junction");
+        assert!(
+            output.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        use std::os::windows::fs::MetadataExt;
+        assert_ne!(
+            fs::symlink_metadata(link).unwrap().file_attributes() & 0x400,
+            0
+        );
     }
 
     #[test]
@@ -1889,6 +2186,503 @@ mod tests {
         );
         assert_eq!(primary, PrimaryAction::Running);
         assert_eq!(allowed, vec![GameAction::Running]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retained_root_revalidates_reparse_points() {
+        let mut fx = fixture();
+        let game = add_game(&mut fx, "保留根检查", true);
+        let replacement = fx.root.join("ReplacementSaves");
+        fs::create_dir_all(&replacement).unwrap();
+        fs::remove_dir(&fx.saves).unwrap();
+        make_test_junction(&fx.saves, &replacement);
+
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput {
+                game_id: Some(game.game_id.clone()),
+            })
+            .unwrap()
+            .edit_id;
+        let failure = fx
+            .service
+            .save_game(edit_input(&game, &edit, "只改名称"))
+            .unwrap_err();
+        assert_eq!(failure.code, "ROOT_LINK_NOT_ALLOWED");
+        assert_eq!(failure.next, "CHOOSE_ANOTHER");
+        let unchanged = fx
+            .service
+            .get_game(GetGameInput {
+                game_id: game.game_id.clone(),
+            })
+            .unwrap()
+            .game;
+        assert_eq!(unchanged.name, game.name);
+        assert_eq!(unchanged.revision, game.revision);
+        assert_eq!(unchanged.roots, game.roots);
+        fs::remove_dir(&fx.saves).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retained_program_does_not_follow_a_reparse_point() {
+        let mut fx = fixture();
+        let game = add_game(&mut fx, "原程序", false);
+        let original_dir = fx.root.join("Game");
+        let moved_dir = fx.root.join("MovedOriginal");
+        fs::rename(&original_dir, &moved_dir).unwrap();
+        let replacement_dir = fx.root.join("ReplacementProgram");
+        fs::create_dir_all(&replacement_dir).unwrap();
+        fs::rename(moved_dir.join("Demo.exe"), replacement_dir.join("Demo.exe")).unwrap();
+        make_test_junction(&original_dir, &replacement_dir);
+
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput {
+                game_id: Some(game.game_id.clone()),
+            })
+            .unwrap()
+            .edit_id;
+        let failure = fx
+            .service
+            .save_game(edit_input(&game, &edit, "不应保存"))
+            .unwrap_err();
+        assert_eq!(failure.code, "PATH_LINK_NOT_ALLOWED");
+        let unchanged = fx
+            .service
+            .get_game(GetGameInput {
+                game_id: game.game_id.clone(),
+            })
+            .unwrap()
+            .game;
+        assert_eq!(unchanged.name, game.name);
+        assert_eq!(unchanged.program_path, game.program_path);
+        assert_eq!(unchanged.revision, game.revision);
+        fs::remove_dir(&original_dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonicalized_data_dir_overlap_cannot_be_bypassed_by_a_junction_alias() {
+        let tmp = tempfile::tempdir().unwrap();
+        let actual_data = tmp.path().join("actual-data");
+        fs::create_dir_all(&actual_data).unwrap();
+        let alias = tmp.path().join("data-link");
+        make_test_junction(&alias, &actual_data);
+        let program = create_fake_exe(&tmp.path().join("Game"), "Demo.exe");
+        let mut service = AppService::open_at(alias.clone());
+        let edit = service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
+        let program_selection = select(&mut service, &edit, PickPurpose::Program, &program);
+        let data_selection = select(
+            &mut service,
+            &edit,
+            PickPurpose::SaveDirectory,
+            &actual_data,
+        );
+        let failure = service
+            .save_game(input_for(
+                &edit,
+                Some(program_selection),
+                Some(data_selection),
+                "应用目录别名",
+            ))
+            .unwrap_err();
+        assert_eq!(failure.code, "ROOT_APP_DATA");
+        assert!(service.get_bootstrap().unwrap().games.is_empty());
+        fs::remove_dir(&alias).unwrap();
+    }
+
+    #[test]
+    fn missing_retained_program_can_still_be_renamed() {
+        let mut fx = fixture();
+        let game = add_game(&mut fx, "程序缺失", false);
+        fs::remove_file(&fx.program).unwrap();
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput {
+                game_id: Some(game.game_id.clone()),
+            })
+            .unwrap()
+            .edit_id;
+        let renamed = fx
+            .service
+            .save_game(edit_input(&game, &edit, "仍可改名"))
+            .unwrap()
+            .game;
+        assert_eq!(renamed.name, "仍可改名");
+        assert_eq!(renamed.program_path, game.program_path);
+        assert_eq!(renamed.install_state, InstallState::Missing);
+    }
+
+    #[test]
+    fn editing_never_downgrades_protected_save_state() {
+        for state in [
+            SaveState::Offloaded,
+            SaveState::NewGame,
+            SaveState::Missing,
+            SaveState::Unknown,
+        ] {
+            let mut fx = fixture();
+            let game = add_game(&mut fx, "受保护状态", true);
+            fx.service.library.as_mut().unwrap().games[0].save_state = state;
+            persistence::save_library(&fx.data_dir, fx.service.library.as_ref().unwrap()).unwrap();
+            let detail = fx
+                .service
+                .get_game(GetGameInput {
+                    game_id: game.game_id.clone(),
+                })
+                .unwrap()
+                .game;
+            assert_eq!(detail.save_state, state);
+
+            let edit = fx
+                .service
+                .begin_edit(BeginEditInput {
+                    game_id: Some(game.game_id.clone()),
+                })
+                .unwrap()
+                .edit_id;
+            let renamed = fx
+                .service
+                .save_game(edit_input(&detail, &edit, "只改名称"))
+                .unwrap()
+                .game;
+            assert_eq!(renamed.roots.len(), 1);
+            assert_eq!(renamed.save_state, state);
+
+            let edit = fx
+                .service
+                .begin_edit(BeginEditInput {
+                    game_id: Some(game.game_id.clone()),
+                })
+                .unwrap()
+                .edit_id;
+            let mut remove_all_roots = edit_input(&renamed, &edit, "移除全部根");
+            remove_all_roots.roots.clear();
+            let without_roots = fx.service.save_game(remove_all_roots).unwrap().game;
+            assert!(without_roots.roots.is_empty());
+            assert_eq!(without_roots.save_state, state);
+
+            let (primary, _) = compute_policy(
+                without_roots.install_state,
+                ProcessState::Stopped,
+                without_roots.save_state,
+                without_roots.cloud_state,
+                false,
+            );
+            match state {
+                SaveState::Offloaded | SaveState::Missing => {
+                    assert_eq!(primary, PrimaryAction::ConnectStorage);
+                    assert_eq!(
+                        fx.service
+                            .launch_game(RequestInput {
+                                game_id: game.game_id,
+                                request_id: "request-launch".to_owned(),
+                            })
+                            .unwrap_err()
+                            .code,
+                        "OFFLOADED"
+                    );
+                }
+                SaveState::NewGame => assert_eq!(primary, PrimaryAction::StartNew),
+                SaveState::Unknown => {
+                    assert_eq!(primary, PrimaryAction::CheckPath);
+                    assert_eq!(
+                        fx.service
+                            .launch_game(RequestInput {
+                                game_id: game.game_id,
+                                request_id: "request-launch".to_owned(),
+                            })
+                            .unwrap_err()
+                            .code,
+                        "SAVE_STATE_UNKNOWN"
+                    );
+                }
+                _ => unreachable!("only protected states are tested"),
+            }
+        }
+    }
+
+    #[test]
+    fn running_process_identity_survives_restart_and_blocks_mutations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = create_fake_exe(&tmp.path().join("Game"), "Demo.exe");
+        let saves = tmp.path().join("Saves");
+        fs::create_dir_all(&saves).unwrap();
+        let data_dir = tmp.path().join("data");
+        let (fake, state) = FakeProcessService::new();
+        let mut service =
+            AppService::open_at_with_process_service(data_dir.clone(), Box::new(fake));
+        let game = add_game_to(&mut service, &program, &saves, "运行中的游戏");
+
+        // A draft opened before launch must still be blocked at save time.
+        let edit = service
+            .begin_edit(BeginEditInput {
+                game_id: Some(game.game_id.clone()),
+            })
+            .unwrap()
+            .edit_id;
+        let rename = edit_input(&game, &edit, "不应保存的新名字");
+        let launched = service
+            .launch_game(RequestInput {
+                game_id: game.game_id.clone(),
+                request_id: "request-launch".to_owned(),
+            })
+            .unwrap();
+        assert!(launched.launched);
+        assert_eq!(launched.process_state, ProcessState::Running);
+        assert_eq!(launched.pid, Some(40_000));
+        assert_eq!(
+            state.lock().unwrap().spawned,
+            vec![canonical_program(&program).unwrap()]
+        );
+
+        let live = service
+            .get_game(GetGameInput {
+                game_id: game.game_id.clone(),
+            })
+            .unwrap()
+            .game;
+        assert_eq!(live.process_state, ProcessState::Running);
+        assert_eq!(live.primary_action, PrimaryAction::Running);
+        assert_eq!(live.allowed_actions, vec![GameAction::Running]);
+        assert_eq!(service.save_game(rename).unwrap_err().code, "GAME_RUNNING");
+        assert_eq!(
+            service
+                .begin_edit(BeginEditInput {
+                    game_id: Some(game.game_id.clone()),
+                })
+                .unwrap_err()
+                .code,
+            "GAME_RUNNING"
+        );
+
+        // Dropping AppService only drops our handles; the fake process stays alive.
+        drop(service);
+        let mut restarted = AppService::open_at_with_process_service(
+            data_dir,
+            Box::new(FakeProcessService::from_state(state)),
+        );
+        let detail = restarted
+            .get_game(GetGameInput {
+                game_id: game.game_id.clone(),
+            })
+            .unwrap()
+            .game;
+        assert_eq!(detail.process_state, ProcessState::Running);
+        assert_eq!(detail.primary_action, PrimaryAction::Running);
+        assert_eq!(detail.allowed_actions, vec![GameAction::Running]);
+        assert_eq!(
+            restarted
+                .launch_game(RequestInput {
+                    game_id: game.game_id.clone(),
+                    request_id: "request-again".to_owned(),
+                })
+                .unwrap_err()
+                .code,
+            "GAME_RUNNING"
+        );
+        assert_eq!(
+            restarted
+                .begin_edit(BeginEditInput {
+                    game_id: Some(game.game_id.clone()),
+                })
+                .unwrap_err()
+                .code,
+            "GAME_RUNNING"
+        );
+        assert_eq!(
+            restarted
+                .unlink_game(RequestInput {
+                    game_id: game.game_id.clone(),
+                    request_id: "request-unlink".to_owned(),
+                })
+                .unwrap_err()
+                .code,
+            "GAME_RUNNING"
+        );
+        assert_eq!(restarted.get_bootstrap().unwrap().games.len(), 1);
+    }
+
+    #[test]
+    fn uncertain_process_state_is_unknown_and_reconciles_when_identity_is_confirmed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = create_fake_exe(&tmp.path().join("Game"), "Demo.exe");
+        let saves = tmp.path().join("Saves");
+        fs::create_dir_all(&saves).unwrap();
+        let data_dir = tmp.path().join("data");
+        let (fake, state) = FakeProcessService::new();
+        let mut service =
+            AppService::open_at_with_process_service(data_dir.clone(), Box::new(fake));
+        let game = add_game_to(&mut service, &program, &saves, "状态待核对");
+        let edit = service
+            .begin_edit(BeginEditInput {
+                game_id: Some(game.game_id.clone()),
+            })
+            .unwrap()
+            .edit_id;
+        let rename = edit_input(&game, &edit, "不应保存");
+        service
+            .launch_game(RequestInput {
+                game_id: game.game_id.clone(),
+                request_id: "request-launch".to_owned(),
+            })
+            .unwrap();
+        let identity = *state
+            .lock()
+            .unwrap()
+            .observations
+            .keys()
+            .next()
+            .expect("spawned identity");
+        state
+            .lock()
+            .unwrap()
+            .observations
+            .insert(identity, ProcessObservation::Uncertain);
+
+        let uncertain = service
+            .get_game(GetGameInput {
+                game_id: game.game_id.clone(),
+            })
+            .unwrap()
+            .game;
+        assert_eq!(uncertain.process_state, ProcessState::Unknown);
+        assert_eq!(uncertain.primary_action, PrimaryAction::Running);
+        assert_eq!(uncertain.allowed_actions, vec![GameAction::Running]);
+        assert_eq!(
+            service.save_game(rename).unwrap_err().code,
+            "PROCESS_STATE_UNKNOWN"
+        );
+        assert_eq!(
+            service
+                .launch_game(RequestInput {
+                    game_id: game.game_id.clone(),
+                    request_id: "request-again".to_owned(),
+                })
+                .unwrap_err()
+                .code,
+            "PROCESS_STATE_UNKNOWN"
+        );
+        assert_eq!(
+            service
+                .begin_edit(BeginEditInput {
+                    game_id: Some(game.game_id.clone()),
+                })
+                .unwrap_err()
+                .code,
+            "PROCESS_STATE_UNKNOWN"
+        );
+        assert_eq!(
+            service
+                .unlink_game(RequestInput {
+                    game_id: game.game_id.clone(),
+                    request_id: "request-unlink".to_owned(),
+                })
+                .unwrap_err()
+                .code,
+            "PROCESS_STATE_UNKNOWN"
+        );
+
+        drop(service);
+        state
+            .lock()
+            .unwrap()
+            .observations
+            .insert(identity, ProcessObservation::Running);
+        let mut alive_again = AppService::open_at_with_process_service(
+            data_dir.clone(),
+            Box::new(FakeProcessService::from_state(state.clone())),
+        );
+        assert_eq!(
+            alive_again
+                .get_game(GetGameInput {
+                    game_id: game.game_id.clone(),
+                })
+                .unwrap()
+                .game
+                .process_state,
+            ProcessState::Running
+        );
+        drop(alive_again);
+
+        state
+            .lock()
+            .unwrap()
+            .observations
+            .insert(identity, ProcessObservation::Exited);
+        let mut exited = AppService::open_at_with_process_service(
+            data_dir.clone(),
+            Box::new(FakeProcessService::from_state(state)),
+        );
+        let stopped = exited
+            .get_game(GetGameInput {
+                game_id: game.game_id.clone(),
+            })
+            .unwrap()
+            .game;
+        assert_eq!(stopped.process_state, ProcessState::Stopped);
+        assert_eq!(stopped.primary_action, PrimaryAction::Launch);
+        assert!(crate::process::load_records(&data_dir).unwrap().is_empty());
+    }
+
+    #[test]
+    fn corrupt_process_tracking_is_fail_closed_not_treated_as_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = create_fake_exe(&tmp.path().join("Game"), "Demo.exe");
+        let saves = tmp.path().join("Saves");
+        fs::create_dir_all(&saves).unwrap();
+        let data_dir = tmp.path().join("data");
+        let (fake, _) = FakeProcessService::new();
+        let mut service =
+            AppService::open_at_with_process_service(data_dir.clone(), Box::new(fake));
+        let game = add_game_to(&mut service, &program, &saves, "状态文件损坏");
+        drop(service);
+        fs::write(process::records_path(&data_dir), b"{ broken").unwrap();
+
+        let (fake, _) = FakeProcessService::new();
+        let mut service = AppService::open_at_with_process_service(data_dir, Box::new(fake));
+        let detail = service
+            .get_game(GetGameInput {
+                game_id: game.game_id.clone(),
+            })
+            .unwrap()
+            .game;
+        assert_eq!(detail.process_state, ProcessState::Unknown);
+        assert_eq!(detail.primary_action, PrimaryAction::Running);
+        assert_eq!(
+            service
+                .launch_game(RequestInput {
+                    game_id: game.game_id.clone(),
+                    request_id: "request-launch".to_owned(),
+                })
+                .unwrap_err()
+                .code,
+            "PROCESS_TRACKING_INVALID"
+        );
+        assert_eq!(
+            service
+                .begin_edit(BeginEditInput {
+                    game_id: Some(game.game_id.clone()),
+                })
+                .unwrap_err()
+                .code,
+            "PROCESS_TRACKING_INVALID"
+        );
+        assert_eq!(
+            service
+                .unlink_game(RequestInput {
+                    game_id: game.game_id,
+                    request_id: "request-unlink".to_owned(),
+                })
+                .unwrap_err()
+                .code,
+            "PROCESS_TRACKING_INVALID"
+        );
     }
 
     #[test]

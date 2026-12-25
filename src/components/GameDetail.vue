@@ -42,7 +42,11 @@ const labels: Record<PrimaryAction, string> = {
   CONNECT_STORAGE: '重新连接网盘',
 }
 
-const primaryLabel = computed(() => labels[props.game.primaryAction])
+const primaryLabel = computed(() =>
+  props.game.primaryAction === 'RUNNING' && props.game.processState === 'UNKNOWN'
+    ? '运行状态待确认'
+    : labels[props.game.primaryAction],
+)
 const primaryDisabled = computed(
   () =>
     props.game.primaryAction === 'RUNNING' ||
@@ -53,7 +57,9 @@ const primaryDisabled = computed(
 const primaryNote = computed(() => {
   switch (props.game.primaryAction) {
     case 'RUNNING':
-      return '游戏正在运行'
+      return props.game.processState === 'UNKNOWN'
+        ? '无法确认游戏是否已退出，请先检查运行状态；GameHub 不会自动结束进程'
+        : '游戏正在运行'
     case 'CHOOSE_PROGRESS':
       return '本地与云端进度不同，需要你选择要使用的版本'
     case 'CHECK_PATH':
@@ -239,6 +245,7 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
             {{ game.installState === 'INSTALLED' ? '本机可启动' : '程序缺失' }}
           </span>
           <span v-if="game.processState === 'RUNNING'" class="tag tag-live"><i></i>运行中</span>
+          <span v-else-if="game.processState === 'UNKNOWN'" class="tag tag-warn">运行状态待确认</span>
         </div>
         <h1>{{ game.name }}</h1>
         <div class="hero-actions">
