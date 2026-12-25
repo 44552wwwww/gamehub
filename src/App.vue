@@ -37,6 +37,7 @@ interface PlanRequest {
   gameId: string
   gameName: string
   action: JobAction
+  bindingId?: string | null
   snapshotId?: string | null
   options?: Record<string, unknown>
 }
@@ -77,6 +78,10 @@ const selectedLocalSaves = computed(() => {
     localSavesLoading: gameId ? Boolean(state.localSavesLoadingByGame[gameId]) : false,
     localSavesLoaded: gameId ? Boolean(state.localSavesLoadedByGame[gameId]) : false,
     localSavesError: gameId ? (state.localSavesErrorByGame[gameId] ?? null) : null,
+    cloudSnapshots: gameId ? (state.cloudSnapshotsByGame[gameId] ?? []) : [],
+    cloudLoading: gameId ? Boolean(state.cloudSnapshotsLoadingByGame[gameId]) : false,
+    cloudLoaded: gameId ? Boolean(state.cloudSnapshotsLoadedByGame[gameId]) : false,
+    cloudError: gameId ? (state.cloudSnapshotsErrorByGame[gameId] ?? null) : null,
   }
 })
 
@@ -91,6 +96,10 @@ const localSavesView = computed(() => {
     loading: gameId ? Boolean(state.localSavesLoadingByGame[gameId]) : false,
     loaded: gameId ? Boolean(state.localSavesLoadedByGame[gameId]) : false,
     error: gameId ? (state.localSavesErrorByGame[gameId] ?? null) : null,
+    cloudSnapshots: gameId ? (state.cloudSnapshotsByGame[gameId] ?? []) : [],
+    cloudLoading: gameId ? Boolean(state.cloudSnapshotsLoadingByGame[gameId]) : false,
+    cloudLoaded: gameId ? Boolean(state.cloudSnapshotsLoadedByGame[gameId]) : false,
+    cloudError: gameId ? (state.cloudSnapshotsErrorByGame[gameId] ?? null) : null,
   }
 })
 
@@ -112,7 +121,10 @@ const storageLabel = computed(() => {
 watch(
   () => state.selectedGameId,
   (gameId) => {
-    if (gameId) void store.loadLocalSaves(gameId)
+    if (gameId) {
+      void store.loadLocalSaves(gameId)
+      void store.loadCloudSnapshots(gameId)
+    }
   },
 )
 
@@ -166,6 +178,7 @@ async function refreshAfterTask(task: TaskView): Promise<void> {
       // refreshGame 同时更新 gamesById（左栏摘要）与 detailsById；快照/恢复项按同一 gameId 强制重读。
       await store.refreshGame(gameId)
       await store.loadLocalSaves(gameId, true)
+      await store.loadCloudSnapshots(gameId, true)
     } finally {
       refreshQueue.delete(gameId)
       if (refreshAgain.delete(gameId)) {
@@ -249,6 +262,7 @@ async function openLocalSaves(gameId: string): Promise<void> {
   localActionError.value = null
   localSavesGameId.value = gameId
   await store.loadLocalSaves(gameId, true)
+  await store.loadCloudSnapshots(gameId, true)
 }
 
 function closeLocalSaves(): void {
@@ -262,8 +276,13 @@ function retryLocalSaves(): void {
   if (localSavesGameId.value) void store.loadLocalSaves(localSavesGameId.value, true)
 }
 
+function retryCloudSnapshots(): void {
+  if (localSavesGameId.value) void store.loadCloudSnapshots(localSavesGameId.value, true)
+}
+
 function planInputFor(request: PlanRequest): PlanActionInput {
   const input: PlanActionInput = { gameId: request.gameId, action: request.action }
+  if (typeof request.bindingId === 'string' && request.bindingId) input.bindingId = request.bindingId
   if (typeof request.snapshotId === 'string' && request.snapshotId) input.snapshotId = request.snapshotId
   if (request.options) input.options = request.options
   return input
@@ -307,6 +326,48 @@ function beginUndoClear(recoveryId: string): void {
     action: 'UNDO_CLEAR',
     options: { recoveryId },
   })
+}
+
+function beginOffload(): void {
+  const game = localSavesGame.value
+  if (!game) return
+  void requestPlan({ gameId: game.gameId, gameName: game.name, action: 'OFFLOAD' })
+}
+
+function beginCloudSnapshotAction(
+  action: 'RESTORE' | 'RESTORE_AND_LAUNCH',
+  snapshotId: string,
+): void {
+  const game = localSavesGame.value
+  if (!game) return
+  const snapshot = (state.cloudSnapshotsByGame[game.gameId] ?? []).find(
+    (item) => item.snapshotId === snapshotId,
+  )
+  if (!snapshot) return
+  void requestPlan({
+    gameId: game.gameId,
+    gameName: game.name,
+    action,
+    bindingId: snapshot.bindingId,
+    snapshotId: snapshot.snapshotId,
+  })
+}
+
+async function onStorageChanged(): Promise<void> {
+  await reloadLibrary()
+  const gameId = localSavesGameId.value ?? state.selectedGameId
+  if (gameId) {
+    await store.refreshGame(gameId)
+    await store.loadCloudSnapshots(gameId, true)
+  }
+}
+
+async function onCloudAdopted(gameId: string): Promise<void> {
+  storageOpen.value = false
+  await reloadLibrary()
+  await store.selectGame(gameId)
+  store.setNotice('已从网盘登记游戏并映射本机路径；请在本地存档中选择云端版本恢复')
+  await openLocalSaves(gameId)
 }
 
 function cancelPlan(): void {
@@ -541,6 +602,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           @open-location="onOpenLocation"
           @unlink="askUnlink"
           @open-local-saves="openLocalSaves"
+          @open-storage="storageOpen = true"
         />
         <div v-else-if="selectedGame" class="detail-loading" role="status">
           <p class="muted">正在读取“{{ selectedGame.name }}”的详情…</p>
@@ -574,12 +636,19 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @confirm="confirmUnlink"
       @cancel="unlinkTarget = null"
     />
-    <StorageDialog :open="storageOpen" :storage="state.storage" @close="storageOpen = false" />
+    <StorageDialog
+      :open="storageOpen"
+      :storage="state.storage"
+      @close="storageOpen = false"
+      @changed="onStorageChanged"
+      @adopted="onCloudAdopted"
+    />
 
     <LocalSaveDialog
       v-if="localSavesGame"
       v-bind="localSavesView"
       :game="localSavesGame"
+      :storage="state.storage"
       :action-error="localActionError"
       :blocked="Boolean(pendingConfirm)"
       @close="closeLocalSaves"
@@ -589,6 +658,10 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @restore-launch="(snapshotId) => beginSnapshotAction('RESTORE_AND_LAUNCH', snapshotId)"
       @clear-local="beginLocalAction('CLEAR_LOCAL')"
       @undo-clear="beginUndoClear"
+      @retry-cloud="retryCloudSnapshots"
+      @offload="beginOffload"
+      @restore-cloud="(snapshotId) => beginCloudSnapshotAction('RESTORE', snapshotId)"
+      @restore-cloud-launch="(snapshotId) => beginCloudSnapshotAction('RESTORE_AND_LAUNCH', snapshotId)"
     />
 
     <ActionConfirmDialog

@@ -204,6 +204,21 @@ export interface ListCloudGamesResult {
   listedAt: string
 }
 
+export interface CloudRootSelectionInput {
+  rootId: string
+  selectionId: string
+}
+
+/** Register a locally installed program + user-chosen destinations for a cloud game. */
+export interface AdoptCloudGameInput {
+  editId: string
+  bindingId?: string | null
+  gameId: string
+  snapshotId: string
+  programSelectionId: string
+  rootSelections: CloudRootSelectionInput[]
+}
+
 export type TaskState =
   | 'ACCEPTED'
   | 'RUNNING'
@@ -557,6 +572,7 @@ export const COMMAND_NAMES = {
   disconnectStorage: 'disconnect_storage',
   listCloudSnapshots: 'list_cloud_snapshots',
   listCloudGames: 'list_cloud_games',
+  adoptCloudGame: 'adopt_cloud_game',
 } as const
 
 export type LogicalCommand = keyof typeof COMMAND_NAMES
@@ -587,6 +603,7 @@ export interface CommandInputMap {
   disconnectStorage: DisconnectStorageInput
   listCloudSnapshots: ListCloudSnapshotsInput
   listCloudGames: ListCloudGamesInput
+  adoptCloudGame: AdoptCloudGameInput
 }
 
 /** 命令返回值（已解包 data）。 */
@@ -615,4 +632,5 @@ export interface CommandResultMap {
   disconnectStorage: DisconnectStorageResult
   listCloudSnapshots: ListCloudSnapshotsResult
   listCloudGames: ListCloudGamesResult
+  adoptCloudGame: GameDetail
 }

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T12:11:32.674Z",
+  "generatedAt": "2026-12-25T13:43:43.332Z",
   "node": "v24.16.0",
   "browser": "Microsoft Edge headless via playwright-core",
   "edgeExecutable": "msedge.exe",
@@ -72,14 +72,14 @@
       "file": "docs/evidence/ui/01-detail-fallback-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 422199,
+      "bytes": 421853,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/02-list-context-menu-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 423167,
+      "bytes": 422823,
       "viewport": "1120x720"
     },
     {
@@ -107,14 +107,14 @@
       "file": "docs/evidence/ui/06-detail-saved-toast-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 396465,
+      "bytes": 396500,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/07-detail-with-artwork-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 391292,
+      "bytes": 391328,
       "viewport": "1120x720"
     },
     {
@@ -128,28 +128,28 @@
       "file": "docs/evidence/ui/09-detail-edited-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 385354,
+      "bytes": 385090,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/10-storage-disconnected-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 191712,
+      "bytes": 177412,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/11-more-menu-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 388247,
+      "bytes": 388244,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/12-unlink-confirm-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 164939,
+      "bytes": 164906,
       "viewport": "1120x720"
     },
     {
@@ -170,7 +170,7 @@
       "file": "docs/evidence/ui/15-more-menu-900x600.png",
       "width": 900,
       "height": 600,
-      "bytes": 266630,
+      "bytes": 266674,
       "viewport": "900x600"
     },
     {
@@ -198,21 +198,21 @@
       "file": "docs/evidence/ui/19-editor-error-duplicate-program-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 204448,
+      "bytes": 204508,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/20-editor-error-mixed-directory-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 203753,
+      "bytes": 203811,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/21-running-game-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 388463,
+      "bytes": 388497,
       "viewport": "1120x720"
     },
     {
@@ -226,42 +226,42 @@
       "file": "docs/evidence/ui/23-local-backup-confirm-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 140922,
+      "bytes": 142839,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/24-local-snapshots-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 173090,
+      "bytes": 176770,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/25-restore-preview-confirm-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 190690,
+      "bytes": 190492,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/26-clear-local-confirm-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 158721,
+      "bytes": 160256,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/27-recovery-available-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 169941,
+      "bytes": 175246,
       "viewport": "1120x720"
     },
     {
       "file": "docs/evidence/ui/28-local-action-error-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 178704,
+      "bytes": 181187,
       "viewport": "1120x720"
     },
     {
@@ -296,21 +296,21 @@
       "file": "docs/evidence/ui/33-local-saves-900x600.png",
       "width": 900,
       "height": 600,
-      "bytes": 142528,
+      "bytes": 139174,
       "viewport": "900x600"
     },
     {
       "file": "docs/evidence/ui/34-local-backup-confirm-900x600.png",
       "width": 900,
       "height": 600,
-      "bytes": 124403,
+      "bytes": 123063,
       "viewport": "900x600"
     },
     {
       "file": "docs/evidence/ui/35-local-saves-load-error-900x600.png",
       "width": 900,
       "height": 600,
-      "bytes": 144301,
+      "bytes": 142992,
       "viewport": "900x600"
     }
   ],

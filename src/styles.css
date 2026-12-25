@@ -2441,3 +2441,64 @@ h3 {
     transition-duration: 0.01ms !important;
   }
 }
+
+.storage-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: min(72vh, 640px);
+  overflow-y: auto;
+  padding-right: 3px;
+}
+
+.storage-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.storage-form .field-label {
+  margin-top: 3px;
+}
+
+.storage-form .btn {
+  margin-top: 8px;
+}
+
+.storage-error {
+  margin: 0;
+}
+
+.storage-scroll .action-dialog-actions {
+  padding-top: 4px;
+}
+
+.cloud-recovery-panel {
+  margin-top: 16px;
+  padding-top: 15px;
+  border-top: 1px solid rgba(145, 189, 249, 0.18);
+}
+
+.cloud-recovery-panel .local-saves-section-head {
+  margin-bottom: 6px;
+}
+
+.cloud-game-list {
+  margin-top: 10px;
+}
+
+.local-saves-section .snapshot-badge.is-cloud {
+  color: #bde5ff;
+  background: rgba(78, 166, 255, 0.18);
+  border: 1px solid rgba(117, 194, 255, 0.28);
+}
+
+.local-offload-section {
+  margin-top: 18px;
+  padding-top: 15px;
+  border-top: 1px solid rgba(145, 189, 249, 0.16);
+}
+
+.local-offload-section .btn {
+  margin-top: 9px;
+}

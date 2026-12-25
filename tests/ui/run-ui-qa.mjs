@@ -740,11 +740,11 @@ async function scenarioMainJourney(browser) {
       await closeToast(page)
       await shot(page, '09-detail-edited-1120x720.png', VIEW_1120)
 
-      // ---------- storage dialog: only the "not connected" explanation ----------
+      // ---------- storage dialog: real connection form, still honestly disconnected ----------
       await page.locator('.topbar').getByRole('button', { name: '从网盘找回' }).click()
       const storageDialog = page.locator('.storage-dialog')
       await storageDialog.waitFor({ state: 'visible' })
-      checkEqual((await storageDialog.locator('#storage-title').innerText()).trim(), '网盘尚未连接', '网盘入口打开“网盘尚未连接”说明')
+      checkEqual((await storageDialog.locator('#storage-title').innerText()).trim(), '连接网盘', '网盘入口打开真实连接表单')
       checkEqual((await storageDialog.locator('.storage-status-card strong').innerText()).trim(), '未连接', '网盘状态卡为“未连接”')
       check(
         (await storageDialog.locator('.storage-status-card').getAttribute('class') ?? '').includes('is-disconnected'),
@@ -755,19 +755,19 @@ async function scenarioMainJourney(browser) {
         '网盘弹窗不存在已连接状态元素',
       )
       const storageText = await storageDialog.innerText()
-      check(storageText.includes('云端列表与恢复尚未启用') && storageText.includes('不会上传存档'), '说明文案明确云端未启用、不会上传')
+      check(storageText.includes('连接并验证') && storageText.includes('不会登录你的夸克账号'), '连接表单说明只走本机回环、不读取夸克账号')
       check(!storageText.includes('夸克 ·') && !/\bsnap-/.test(storageText), '未伪造云端快照或网盘条目')
       const storageButtons = (await storageDialog.getByRole('button').allInnerTexts()).map((text) => text.trim())
       check(
-        storageButtons.length === 2 && storageButtons.some((text) => text === '知道了'),
-        '网盘弹窗只有关闭与“知道了”两个按钮，没有假上传入口',
+        storageButtons.includes('连接并验证') && storageButtons.includes('知道了'),
+        '未连接时显示真实连接表单且没有伪造上传入口',
       )
       await shot(page, '10-storage-disconnected-1120x720.png', VIEW_1120)
       await storageDialog.getByRole('button', { name: '知道了' }).click()
       await storageDialog.waitFor({ state: 'detached' })
       await page.locator('.storage-chip').click()
       await storageDialog.waitFor({ state: 'visible' })
-      checkEqual((await storageDialog.locator('#storage-title').innerText()).trim(), '网盘尚未连接', '顶栏网盘状态 chip 同样打开未连接说明')
+      checkEqual((await storageDialog.locator('#storage-title').innerText()).trim(), '连接网盘', '顶栏网盘状态 chip 同样打开连接表单')
       await page.keyboard.press('Escape')
       await storageDialog.waitFor({ state: 'detached' })
       check((await page.locator('.storage-dialog').count()) === 0, 'Escape 关闭网盘说明弹窗')
@@ -1280,8 +1280,8 @@ async function scenarioLocalActions(browser) {
       const entryText = await entry.innerText()
       check(entryText.includes('本地快照（仅本机，不是网盘）'), '详情本地存档区明确“本地快照（仅本机，不是网盘）”')
       check(
-        entryText.includes('上传并释放 / 卸载清理尚未启用 · 需真实网盘 / 单独授权'),
-        '详情注明上传释放/卸载清理尚未启用，需真实网盘/单独授权',
+        entryText.includes('上传并释放需连接网盘；卸载清理尚未启用 · 需单独授权'),
+        '详情注明上传释放需连接网盘、卸载清理尚未启用',
       )
       check(
         (await entry.locator('button').count()) === 1 && (await entry.locator('button').innerText()).trim() === '本地存档',
@@ -1320,10 +1320,10 @@ async function scenarioLocalActions(browser) {
         (await localDialog.locator('[data-testid="recovery-empty"]').innerText()).includes('没有可撤销的清空恢复项'),
         '可撤销恢复项空列表有明确空态',
       )
-      check((await localDialog.getByRole('button', { name: /上传|卸载/ }).count()) === 0, '本地存档弹窗不提供可点击的上传释放/卸载清理按钮')
+      check(await localDialog.locator('[data-testid="local-offload"]').isDisabled(), '网盘未连接时上传释放按钮禁用')
       check(
-        (await localDialog.innerText()).includes('上传并释放 / 卸载清理尚未启用 · 需真实网盘 / 单独授权'),
-        '本地存档弹窗原位注明上传释放/卸载清理尚未启用',
+        (await localDialog.innerText()).includes('上传并释放需先连接网盘并逐项确认'),
+        '本地存档弹窗注明上传释放需先连接网盘并逐项确认',
       )
 
       // ---------- BACKUP ----------

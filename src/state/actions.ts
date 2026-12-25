@@ -25,7 +25,7 @@ export function actionLabel(action: string): string {
 
 /** 只有真正会删除本地内容的动作才使用危险色。 */
 export function isDangerAction(action: string): boolean {
-  return action === 'CLEAR_LOCAL' || action === 'UNINSTALL'
+  return action === 'CLEAR_LOCAL' || action === 'UNINSTALL' || action === 'OFFLOAD'
 }
 
 export function submitLabel(action: string): string {
@@ -40,6 +40,8 @@ export function submitLabel(action: string): string {
       return '清空本地存档'
     case 'UNDO_CLEAR':
       return '确认撤销清空'
+    case 'OFFLOAD':
+      return '确认上传并释放'
     default:
       return '确认'
   }

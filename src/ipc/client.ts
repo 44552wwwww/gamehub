@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import {
   COMMAND_NAMES,
   type ApiResponse,
+  type AdoptCloudGameInput,
   type ArtworkPreview,
   type BeginEditInput,
   type BeginEditResult,
@@ -14,6 +15,7 @@ import {
   type ConnectStorageInput,
   type DisconnectStorageInput,
   type DisconnectStorageResult,
+  type GameDetail,
   type GetGameInput,
   type GetGameResult,
   type GetRequestInput,
@@ -237,6 +239,11 @@ export async function listCloudSnapshots(
 /** 列出云端至少有一个结构完整快照的游戏；半包/无 manifest 的目录不会出现。 */
 export async function listCloudGames(input: ListCloudGamesInput = {}): Promise<ListCloudGamesResult> {
   return invokeLogical('listCloudGames', input)
+}
+
+/** Register user-picked local program + root destinations for a cloud-discovered game. */
+export async function adoptCloudGame(input: AdoptCloudGameInput): Promise<GameDetail> {
+  return invokeLogical('adoptCloudGame', input)
 }
 
 export function createRequestId(): string {

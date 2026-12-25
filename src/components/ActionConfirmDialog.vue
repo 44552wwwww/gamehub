@@ -86,6 +86,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <p v-if="plan.action === 'BACKUP'" class="plan-note">
             这是本机受管快照，保存在本机应用数据目录，不是网盘备份，也不会自动上传。
           </p>
+          <p v-if="plan.action === 'OFFLOAD'" class="danger-callout">
+            <strong>先上传、再独立回读校验，全部通过后才会删除本地登记存档。</strong>
+            任一步失败、校验不一致或源在打包后变化都会保留本地文件；不会执行卸载，也不会删除游戏程序或配图。
+          </p>
 
           <div v-if="preview" class="restore-preview" data-testid="restore-preview">
             <h3>恢复差异与影响（后端预检）</h3>

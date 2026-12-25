@@ -1,6 +1,6 @@
 use std::io::{self, Cursor, Read, Write};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 
@@ -287,12 +287,85 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
             ));
         }
 
-        let mut last = CollectionOutcome::AlreadyExisted;
-        for count in (prefix_segments + 1)..=target_segments {
+        // Fast path: the target already exists. This avoids walking every ancestor with
+        // separate PROPFIND requests (important with Quark rate limiting / cache disabled).
+        match self.propfind_resource(target) {
+            Ok(Some(meta)) if meta.kind == RemoteKind::Collection => {
+                return Ok(CollectionOutcome::AlreadyExisted);
+            }
+            Ok(Some(_)) => return Err(collection_conflict()),
+            Ok(None) => {}
+            Err(error) if matches!(error.code(), "CONFLICT" | "OBJECT_NOT_FOUND") => {}
+            Err(error) => return Err(error),
+        }
+
+        // Find the deepest existing ancestor (at least the configured prefix). This needs
+        // only one probe per missing level and avoids querying all existing ancestors.
+        let mut existing_depth = prefix_segments;
+        for count in (prefix_segments..target_segments).rev() {
             let directory = target.ancestor(count).ok_or_else(|| {
                 StorageError::non_retryable("INVALID_OPERATION_PATH", "无法解析目录祖先路径")
             })?;
-            last = self.ensure_single_collection(&directory)?;
+            match self.propfind_resource(&directory) {
+                Ok(Some(meta)) if meta.kind == RemoteKind::Collection => {
+                    existing_depth = count;
+                    break;
+                }
+                Ok(Some(_)) => return Err(collection_conflict()),
+                Ok(None) => {}
+                Err(error) if matches!(error.code(), "CONFLICT" | "OBJECT_NOT_FOUND") => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        let mut last = CollectionOutcome::AlreadyExisted;
+        for count in (existing_depth + 1)..=target_segments {
+            let directory = target.ancestor(count).ok_or_else(|| {
+                StorageError::non_retryable("INVALID_OPERATION_PATH", "无法解析目录祖先路径")
+            })?;
+            // OpenList can accept MKCOL for a new parent before that parent is visible to
+            // a following child MKCOL (observed as 409). Retry the idempotent MKCOL with
+            // slow bounded backoff; never re-issue file PUTs under this reconciliation.
+            let started = Instant::now();
+            let mut delay = Duration::from_secs(1);
+            let mut last_error: Option<StorageError> = None;
+            last = loop {
+                match self.ensure_single_collection(&directory) {
+                    Ok(outcome) => break outcome,
+                    Err(error)
+                        if matches!(error.code(), "MKCOL_PARENT_MISSING" | "CONFLICT")
+                            && started.elapsed() < Duration::from_secs(180) =>
+                    {
+                        last_error = Some(error);
+                        std::thread::sleep(delay);
+                        delay = (delay * 2).min(Duration::from_secs(5));
+                    }
+                    Err(error) => return Err(last_error.unwrap_or(error)),
+                }
+            };
+            // Only new directories need a visibility wait. Poll slowly (starting at 1s)
+            // so a cache-disabled Quark mount is not pushed into its own rate limiter.
+            if last != CollectionOutcome::AlreadyExisted {
+                let started = Instant::now();
+                let mut delay = Duration::from_secs(1);
+                loop {
+                    match self.propfind_resource(&directory) {
+                        Ok(Some(meta)) if meta.kind == RemoteKind::Collection => break,
+                        Ok(Some(_)) => return Err(collection_conflict()),
+                        Ok(None) | Err(_) if started.elapsed() < Duration::from_secs(180) => {
+                            std::thread::sleep(delay);
+                            delay = (delay * 2).min(Duration::from_secs(5));
+                        }
+                        Ok(None) => {
+                            return Err(StorageError::non_retryable(
+                                "MKCOL_VISIBILITY_TIMEOUT",
+                                "远端接受了 MKCOL，但新建目录在等待后仍不可见；未继续上传或删除任何本地文件",
+                            ))
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
         }
         Ok(last)
     }

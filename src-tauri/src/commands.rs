@@ -3,9 +3,9 @@ use crate::actions::{
     PlanActionInput, PlanActionView, StartActionInput, StartActionResult, TaskIdInput,
 };
 use crate::cloud::{
-    CheckStorageInput, ConnectStorageInput, DisconnectStorageInput, DisconnectStorageResult,
-    ListCloudGamesInput, ListCloudGamesResult, ListCloudSnapshotsInput, ListCloudSnapshotsResult,
-    StorageBindingView,
+    AdoptCloudGameInput, CheckStorageInput, ConnectStorageInput, DisconnectStorageInput,
+    DisconnectStorageResult, ListCloudGamesInput, ListCloudGamesResult, ListCloudSnapshotsInput,
+    ListCloudSnapshotsResult, StorageBindingView,
 };
 use crate::error::{ApiError, ApiResponse, AppResult};
 use crate::models::*;
@@ -281,6 +281,14 @@ pub fn list_cloud_games(
     input: ListCloudGamesInput,
 ) -> ApiResponse<ListCloudGamesResult> {
     with_service(state, |service| service.list_cloud_games(input))
+}
+
+#[tauri::command]
+pub fn adopt_cloud_game(
+    state: State<'_, AppState>,
+    input: AdoptCloudGameInput,
+) -> ApiResponse<GameDetail> {
+    with_service(state, |service| service.adopt_cloud_game(input))
 }
 
 fn backend_unavailable() -> ApiError {

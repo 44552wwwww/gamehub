@@ -130,6 +130,12 @@ pub struct PublishedSnapshot {
 }
 
 impl PublishedSnapshot {
+    /// Construct from explicit per-object outcomes after a caller performed the same
+    /// create-only archive-then-manifest publish sequence with reconciliation.
+    pub fn from_outcomes(archive: PutOutcome, manifest: PutOutcome) -> Self {
+        Self { archive, manifest }
+    }
+
     pub fn archive_outcome(&self) -> &PutOutcome {
         &self.archive
     }

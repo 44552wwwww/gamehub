@@ -24,14 +24,15 @@ use crate::saves::manifest::{parse_manifest, SnapshotManifest};
 use crate::saves::package::{stage_package, verify_package};
 use crate::saves::util::{sha256_bytes, sha256_file, SaveLimits};
 use crate::storage::{
-    publish_snapshot_streaming, read_protected_password_hex_file, unprotect_password_hex,
-    validate_password, write_protected_password_file, write_protected_password_hex_file,
-    CredentialError, DpapiCredentialSource, ExpectedObject, ListChildrenRequest,
-    LoopbackHttpTransport, QuarkWebDavConfig, RemoteEntry, RemoteKind, SafeSegment, ScopedPath,
-    Sha256Hex, SnapshotLayout, StorageError, StorageErrorKind, StorageProvider,
-    StreamingStorageProvider, WebDavProvider, MAX_LIST_LIMIT,
+    read_protected_password_hex_file, unprotect_password_hex, validate_password,
+    write_protected_password_file, write_protected_password_hex_file, CredentialError,
+    DpapiCredentialSource, ExpectedObject, ListChildrenRequest, LoopbackHttpTransport,
+    PublishedSnapshot, PutCondition, PutOutcome, QuarkWebDavConfig, RemoteEntry, RemoteKind,
+    SafeSegment, ScopedPath, Sha256Hex, SnapshotLayout, StorageError, StorageErrorKind,
+    StorageProvider, StreamingStorageProvider, WebDavProvider, MAX_LIST_LIMIT,
 };
 use std::io::Write;
+use std::time::{Duration, Instant};
 
 fn invalid_label() -> ApiError {
     ApiError::new(
@@ -505,7 +506,18 @@ fn cloud_io_error(message: &str) -> ApiError {
 }
 
 fn cloud_storage_error(error: StorageError) -> ApiError {
-    map_storage_error(&error)
+    let code = error.code().to_owned();
+    let mut mapped = map_storage_error(&error);
+    if mapped.code == "CLOUD_STORAGE_ERROR" {
+        // Protocol error code is a static identifier, never a credential or server body.
+        // Keeping it in the user-facing diagnostic makes real WebDAV incompatibilities
+        // actionable without weakening redaction.
+        mapped.message = format!(
+            "网盘只读/写入操作失败（{}）；未提供或记录任何凭据与远端正文",
+            code
+        );
+    }
+    mapped
 }
 
 fn provider_for_record(
@@ -521,7 +533,7 @@ fn provider_for_record(
 
 /// Resolve a binding for read/write cloud operations. Merely having a saved record is not
 /// enough: the last read-only probe must have succeeded. Operations never silently reconnect.
-fn resolve_operational_binding(
+pub fn require_operational_binding(
     data_dir: &Path,
     binding_id: Option<&str>,
 ) -> AppResult<StorageBindingRecord> {
@@ -802,7 +814,7 @@ pub fn list_cloud_snapshots(
 ) -> AppResult<ListCloudSnapshotsResult> {
     let game_id = input.game_id.trim();
     safe_id(game_id, "gameId")?;
-    let record = resolve_operational_binding(data_dir, input.binding_id.as_deref())?;
+    let record = require_operational_binding(data_dir, input.binding_id.as_deref())?;
     let config = config_for_record(&record)?;
     let mut provider = provider_for_record(data_dir, &record)?;
     let discovery = discover_cloud_game(&mut provider, &config, &record.binding_id, game_id)?;
@@ -828,11 +840,35 @@ pub fn list_cloud_snapshots(
 /// Discover cloud games that have at least one structurally complete snapshot. The
 /// latest complete snapshot supplies display metadata and root labels only; these labels
 /// are never interpreted as local filesystem paths.
+pub fn read_cloud_manifest(
+    data_dir: &Path,
+    binding_id: Option<&str>,
+    game_id: &str,
+    snapshot_id: &str,
+) -> AppResult<SnapshotManifest> {
+    safe_id(game_id, "gameId")?;
+    safe_id(snapshot_id, "snapshotId")?;
+    let record = require_operational_binding(data_dir, binding_id)?;
+    let config = config_for_record(&record)?;
+    let mut provider = provider_for_record(data_dir, &record)?;
+    Ok(inspect_cloud_snapshot(
+        &mut provider,
+        &config,
+        &record.binding_id,
+        game_id,
+        snapshot_id,
+    )?
+    .manifest)
+}
+
+/// Discover cloud games that have at least one structurally complete snapshot. The
+/// latest complete snapshot supplies display metadata and root labels only; these labels
+/// are never interpreted as local filesystem paths.
 pub fn list_cloud_games(
     data_dir: &Path,
     input: ListCloudGamesInput,
 ) -> AppResult<ListCloudGamesResult> {
-    let record = resolve_operational_binding(data_dir, input.binding_id.as_deref())?;
+    let record = require_operational_binding(data_dir, input.binding_id.as_deref())?;
     let config = config_for_record(&record)?;
     let mut provider = provider_for_record(data_dir, &record)?;
     let games_dir = config
@@ -956,7 +992,7 @@ pub fn download_cloud_snapshot_to_cache(
 ) -> AppResult<VerifiedCloudSnapshot> {
     safe_id(game_id, "gameId")?;
     safe_id(snapshot_id, "snapshotId")?;
-    let record = resolve_operational_binding(data_dir, binding_id)?;
+    let record = require_operational_binding(data_dir, binding_id)?;
     let config = config_for_record(&record)?;
     let paths = snapshot_paths(&config, game_id, snapshot_id)?;
     let (initial, manifest_sha256) = {
@@ -1106,18 +1142,73 @@ pub fn download_cloud_snapshot_to_cache(
     })
 }
 
+/// OpenList/Quark can return HTTP 500 after accepting a write and expose the new object
+/// only after a short visibility delay. The write MUST NOT be resent. Poll the original
+/// path read-only until it either matches the frozen bytes or the bounded wait expires.
+fn reconcile_lost_archive_write(
+    provider: &mut AppWebDavProvider,
+    paths: &crate::storage::ScopedSnapshotPaths,
+    expected: &ExpectedObject,
+) -> AppResult<PutOutcome> {
+    let started = Instant::now();
+    loop {
+        match provider.readback_streaming(paths.archive(), expected, None) {
+            Ok(readback) => {
+                return Ok(PutOutcome::ConfirmedAfterLostResponse { readback });
+            }
+            Err(_) if started.elapsed() < Duration::from_secs(120) => {
+                std::thread::sleep(Duration::from_secs(7));
+            }
+            Err(_) => {
+                return Err(api_error(
+                    "CLOUD_OUTCOME_UNKNOWN",
+                    "上传响应丢失，且 120 秒内只读复查原路径仍未确认完整内容；没有重发上传，也没有删除本地文件",
+                    "RECHECK_ORIGINAL_PATH",
+                ))
+            }
+        }
+    }
+}
+
+fn reconcile_lost_manifest_write(
+    provider: &mut AppWebDavProvider,
+    paths: &crate::storage::ScopedSnapshotPaths,
+    manifest_bytes: &[u8],
+) -> AppResult<PutOutcome> {
+    let expected = ExpectedObject::from_bytes(manifest_bytes);
+    let started = Instant::now();
+    loop {
+        match provider.readback(paths.manifest(), &expected) {
+            Ok(readback) => {
+                return Ok(PutOutcome::ConfirmedAfterLostResponse { readback });
+            }
+            Err(_) if started.elapsed() < Duration::from_secs(120) => {
+                std::thread::sleep(Duration::from_secs(7));
+            }
+            Err(_) => {
+                return Err(api_error(
+                    "CLOUD_OUTCOME_UNKNOWN",
+                    "快照清单写入响应丢失，且 120 秒内只读复查原路径仍未确认完整内容；没有重发写入，也没有删除本地文件",
+                    "RECHECK_ORIGINAL_PATH",
+                ))
+            }
+        }
+    }
+}
+
 /// Stream a locally frozen snapshot package to the bound cloud account. This performs the
 /// archive-then-manifest publish with create-only conditions and streamed archive upload;
-/// it deliberately does not record a verified snapshot, delete local files, or claim that
-/// readback succeeded. Call `download_cloud_snapshot_to_cache` with a fresh provider for
-/// the independent full readback proof before any release decision.
+/// when OpenList loses a write response (observed as HTTP 500 after upload), it polls the
+/// original path read-only for up to 120 seconds and never sends a second PUT. It does not
+/// delete local files or claim response acknowledgement equals independent verification;
+/// the caller must use `download_cloud_snapshot_to_cache` with a fresh provider for that.
 pub fn upload_snapshot_package(
     data_dir: &Path,
     binding_id: Option<&str>,
     archive_path: &Path,
     manifest_bytes: &[u8],
 ) -> AppResult<CloudPublishedSnapshot> {
-    let record = resolve_operational_binding(data_dir, binding_id)?;
+    let record = require_operational_binding(data_dir, binding_id)?;
     let config = config_for_record(&record)?;
     let manifest = parse_manifest(manifest_bytes, &SaveLimits::default())?;
     safe_id(&manifest.game_id, "gameId")?;
@@ -1163,6 +1254,9 @@ pub fn upload_snapshot_package(
     provider
         .ensure_directory(&snapshot_dir)
         .map_err(cloud_storage_error)?;
+    // Quark's connector can rate-limit a write immediately after a burst of MKCOL /
+    // visibility probes. A short pause keeps the first archive PUT well-spaced.
+    std::thread::sleep(Duration::from_secs(2));
     let expected_sha = Sha256Hex::parse(&manifest.archive.sha256).map_err(cloud_storage_error)?;
     let expected = ExpectedObject {
         length: manifest.archive.size,
@@ -1171,14 +1265,40 @@ pub fn upload_snapshot_package(
     };
     let archive_file =
         fs::File::open(archive_path).map_err(|_| cloud_io_error("无法打开待上传的本地快照归档"))?;
-    let outcomes = publish_snapshot_streaming(
-        &mut provider,
-        &paths,
-        archive_file,
+    let archive_outcome = match provider.put_streaming(
+        paths.archive(),
+        Box::new(archive_file),
         &expected,
-        manifest_bytes,
-    )
-    .map_err(cloud_storage_error)?;
+        PutCondition::CreateOnly,
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) if error.code() == "PUT_PRECONDITION_FAILED" => {
+            let readback = provider
+                .readback_streaming(paths.archive(), &expected, None)
+                .map_err(cloud_storage_error)?;
+            PutOutcome::AlreadyPresentVerified { readback }
+        }
+        Err(error) if error.kind() == StorageErrorKind::UnknownOutcome => {
+            reconcile_lost_archive_write(&mut provider, &paths, &expected)?
+        }
+        Err(error) => return Err(cloud_storage_error(error)),
+    };
+    let manifest_expected = ExpectedObject::from_bytes(manifest_bytes);
+    let manifest_outcome =
+        match provider.put(paths.manifest(), manifest_bytes, PutCondition::CreateOnly) {
+            Ok(outcome) => outcome,
+            Err(error) if error.code() == "PUT_PRECONDITION_FAILED" => {
+                let readback = provider
+                    .readback(paths.manifest(), &manifest_expected)
+                    .map_err(cloud_storage_error)?;
+                PutOutcome::AlreadyPresentVerified { readback }
+            }
+            Err(error) if error.kind() == StorageErrorKind::UnknownOutcome => {
+                reconcile_lost_manifest_write(&mut provider, &paths, manifest_bytes)?
+            }
+            Err(error) => return Err(cloud_storage_error(error)),
+        };
+    let outcomes = PublishedSnapshot::from_outcomes(archive_outcome, manifest_outcome);
     let manifest_sha256 = sha256_bytes(manifest_bytes);
     let total_bytes = manifest.total_bytes().unwrap_or(0);
     let snapshot = CloudSnapshotInfo {

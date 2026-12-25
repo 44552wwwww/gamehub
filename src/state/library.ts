@@ -2,11 +2,13 @@ import { reactive } from 'vue'
 import * as ipc from '../ipc/client'
 import type {
   Bootstrap,
+  CloudSnapshotInfo,
   GameDetail,
   GameSummary,
   GetGameInput,
   GetGameResult,
   ListRecoveryItemsResult,
+  ListCloudSnapshotsResult,
   ListSnapshotsResult,
   RecoveryItem,
   SnapshotInfo,
@@ -34,6 +36,10 @@ export interface LibraryState {
   localSavesLoadingByGame: Record<string, boolean>
   localSavesLoadedByGame: Record<string, boolean>
   localSavesErrorByGame: Record<string, string | null>
+  cloudSnapshotsByGame: Record<string, CloudSnapshotInfo[]>
+  cloudSnapshotsLoadingByGame: Record<string, boolean>
+  cloudSnapshotsLoadedByGame: Record<string, boolean>
+  cloudSnapshotsErrorByGame: Record<string, string | null>
   storage: StorageStatus
   loading: boolean
   fatalError: string | null
@@ -47,6 +53,7 @@ export interface LibraryDependencies {
   getGame: (input: GetGameInput) => Promise<GetGameResult>
   listSnapshots: (input: { gameId: string }) => Promise<ListSnapshotsResult>
   listRecoveryItems: (input: { gameId: string; includeUndone?: boolean }) => Promise<ListRecoveryItemsResult>
+  listCloudSnapshots: (input: { gameId: string; bindingId?: string | null }) => Promise<ListCloudSnapshotsResult>
 }
 
 const DISCONNECTED_STORAGE: StorageStatus = {
@@ -68,6 +75,10 @@ function emptyState(): LibraryState {
     localSavesLoadingByGame: {},
     localSavesLoadedByGame: {},
     localSavesErrorByGame: {},
+    cloudSnapshotsByGame: {},
+    cloudSnapshotsLoadingByGame: {},
+    cloudSnapshotsLoadedByGame: {},
+    cloudSnapshotsErrorByGame: {},
     storage: { ...DISCONNECTED_STORAGE },
     loading: false,
     fatalError: null,
@@ -83,12 +94,15 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     getGame: overrides.getGame ?? ipc.getGame,
     listSnapshots: overrides.listSnapshots ?? ipc.listSnapshots,
     listRecoveryItems: overrides.listRecoveryItems ?? ipc.listRecoveryItems,
+    listCloudSnapshots: overrides.listCloudSnapshots ?? ipc.listCloudSnapshots,
   }
   const state = reactive<LibraryState>(emptyState())
   const detailRequests = new Map<string, Promise<void>>()
   /** 每个 gameId 最新的本地存档读取令牌；迟到响应只有令牌仍最新时才写回。 */
   const localSavesTokens = new Map<string, number>()
   const localSavesRequests = new Map<string, Promise<void>>()
+  const cloudSnapshotsTokens = new Map<string, number>()
+  const cloudSnapshotsRequests = new Map<string, Promise<void>>()
 
   function storeDetail(game: GameDetail): void {
     state.gamesById[game.gameId] = game
@@ -238,6 +252,60 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     }
   }
 
+  /** 云端快照只在已连接时读取；按 gameId 隔离，失败保留旧列表并显示错误与重试。 */
+  async function loadCloudSnapshots(gameId: string, force = false): Promise<void> {
+    if (!state.gamesById[gameId]) return
+    if (state.storage.state !== 'CONNECTED') {
+      delete state.cloudSnapshotsByGame[gameId]
+      delete state.cloudSnapshotsLoadingByGame[gameId]
+      delete state.cloudSnapshotsLoadedByGame[gameId]
+      delete state.cloudSnapshotsErrorByGame[gameId]
+      return
+    }
+    if (!force) {
+      const pending = cloudSnapshotsRequests.get(gameId)
+      if (pending) return pending
+      if (state.cloudSnapshotsLoadedByGame[gameId] && !state.cloudSnapshotsErrorByGame[gameId]) return
+    }
+    const token = (cloudSnapshotsTokens.get(gameId) ?? 0) + 1
+    cloudSnapshotsTokens.set(gameId, token)
+    state.cloudSnapshotsLoadingByGame[gameId] = true
+    state.cloudSnapshotsErrorByGame[gameId] = null
+    const request = (async () => {
+      try {
+        const result = await deps.listCloudSnapshots({ gameId })
+        if (cloudSnapshotsTokens.get(gameId) !== token) return
+        state.cloudSnapshotsByGame[gameId] = result.snapshots
+        state.snapshotsByScope[`cloud:${result.bindingId}:${gameId}`] = result.snapshots
+        state.cloudSnapshotsLoadedByGame[gameId] = true
+      } catch (error) {
+        if (cloudSnapshotsTokens.get(gameId) !== token) return
+        state.cloudSnapshotsErrorByGame[gameId] = `云端快照读取失败：${ipc.errorText(error)}`
+      } finally {
+        if (cloudSnapshotsTokens.get(gameId) === token) {
+          state.cloudSnapshotsLoadingByGame[gameId] = false
+        }
+      }
+    })()
+    cloudSnapshotsRequests.set(gameId, request)
+    try {
+      await request
+    } finally {
+      if (cloudSnapshotsRequests.get(gameId) === request) cloudSnapshotsRequests.delete(gameId)
+    }
+  }
+
+  function clearCloudSnapshots(): void {
+    for (const gameId of Object.keys(state.cloudSnapshotsByGame)) {
+      cloudSnapshotsTokens.set(gameId, (cloudSnapshotsTokens.get(gameId) ?? 0) + 1)
+    }
+    cloudSnapshotsRequests.clear()
+    state.cloudSnapshotsByGame = {}
+    state.cloudSnapshotsLoadingByGame = {}
+    state.cloudSnapshotsLoadedByGame = {}
+    state.cloudSnapshotsErrorByGame = {}
+  }
+
   async function ensureDetail(gameId: string | null): Promise<void> {
     if (gameId) await loadDetail(gameId)
   }
@@ -253,6 +321,12 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     delete state.localSavesLoadingByGame[gameId]
     delete state.localSavesLoadedByGame[gameId]
     delete state.localSavesErrorByGame[gameId]
+    cloudSnapshotsTokens.set(gameId, (cloudSnapshotsTokens.get(gameId) ?? 0) + 1)
+    cloudSnapshotsRequests.delete(gameId)
+    delete state.cloudSnapshotsByGame[gameId]
+    delete state.cloudSnapshotsLoadingByGame[gameId]
+    delete state.cloudSnapshotsLoadedByGame[gameId]
+    delete state.cloudSnapshotsErrorByGame[gameId]
     delete state.snapshotsByScope[`local:${gameId}`]
     if (state.selectedGameId === gameId) {
       state.selectedGameId = state.gameOrder[0] ?? null
@@ -270,6 +344,8 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     storeDetail,
     loadDetail,
     loadLocalSaves,
+    loadCloudSnapshots,
+    clearCloudSnapshots,
   }
 }
 

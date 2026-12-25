@@ -1034,6 +1034,14 @@ impl AppService {
     }
 
     pub fn save_game(&mut self, input: SaveGameInput) -> AppResult<SaveGameResult> {
+        self.save_game_inner(input, None)
+    }
+
+    fn save_game_inner(
+        &mut self,
+        input: SaveGameInput,
+        adopted_game_id: Option<&str>,
+    ) -> AppResult<SaveGameResult> {
         self.reap_processes();
         self.check_ready()?;
         if let Some(failure) = &self.process_store_error {
@@ -1206,7 +1214,11 @@ impl AppService {
 
         let game_id = existing
             .map(|game| game.game_id.clone())
-            .unwrap_or_else(|| format!("game-{}", uuid::Uuid::new_v4()));
+            .unwrap_or_else(|| {
+                adopted_game_id
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("game-{}", uuid::Uuid::new_v4()))
+            });
         let timestamp = now_rfc3339();
         let mut new_asset_ids: Vec<String> = Vec::new();
         let rollback_new_assets = |data_dir: &Path, game_id: &str, ids: &[String]| {
@@ -1323,6 +1335,182 @@ impl AppService {
         Ok(SaveGameResult {
             game: self.detail_from_stored(&stored_game),
         })
+    }
+
+    /// Register a game discovered in the bound cloud account on this device. The user must
+    /// have opened a new edit draft and picked a local program plus one local destination
+    /// per remote manifest root. The remote gameId/rootIds are retained so subsequent cloud
+    /// listings and restore plans refer to the same namespaces; no save bytes are written
+    /// here and the new record intentionally starts in OFFLOADED state until RESTORE.
+    pub fn adopt_cloud_game(
+        &mut self,
+        input: crate::cloud::AdoptCloudGameInput,
+    ) -> AppResult<GameDetail> {
+        self.reap_processes();
+        self.check_ready()?;
+        if let Some(failure) = &self.process_store_error {
+            return Err(failure.clone());
+        }
+        let session = self
+            .sessions
+            .get(&input.edit_id)
+            .cloned()
+            .ok_or_else(Self::draft_expired)?;
+        if session.game_id.is_some() {
+            return Err(error(
+                "ADOPT_REQUIRES_NEW_DRAFT",
+                "从网盘找回新设备游戏需要新建草稿，不能复用编辑已有游戏的草稿",
+                "REOPEN_EDITOR",
+            ));
+        }
+        let game_id = input.game_id.trim().to_owned();
+        if crate::storage::SafeSegment::parse(&game_id).is_err() {
+            return Err(error(
+                "INVALID_CLOUD_GAME_ID",
+                "云端 gameId 不是合法标识，拒绝登记",
+                "REFRESH",
+            ));
+        }
+        if self
+            .library
+            .as_ref()
+            .is_some_and(|library| library.games.iter().any(|game| game.game_id == game_id))
+        {
+            return Err(error(
+                "CLOUD_GAME_ALREADY_LOCAL",
+                "这款云端游戏已在本机库中登记；请直接打开它的本地存档并从云端恢复，不能重复登记",
+                "OPEN_LOCAL_SAVES",
+            ));
+        }
+        let binding =
+            crate::cloud::require_operational_binding(&self.data_dir, input.binding_id.as_deref())?;
+        let manifest = crate::cloud::read_cloud_manifest(
+            &self.data_dir,
+            Some(&binding.binding_id),
+            &game_id,
+            &input.snapshot_id,
+        )?;
+        if manifest.game_id != game_id {
+            return Err(error(
+                "CLOUD_SNAPSHOT_GAME_MISMATCH",
+                "所选云端快照归属与待找回游戏不一致，未登记任何内容",
+                "REPLAN",
+            ));
+        }
+        let program_selection = session
+            .selections
+            .get(&input.program_selection_id)
+            .filter(|selection| selection.purpose == PickPurpose::Program)
+            .ok_or_else(|| {
+                error(
+                    "PROGRAM_SELECTION_INVALID",
+                    "请通过“选择程序”为找回的游戏选择本机程序",
+                    "REPICK",
+                )
+            })?;
+        if !program_selection.path.is_file() {
+            return Err(error(
+                "PROGRAM_SELECTION_INVALID",
+                "选择的游戏程序已不存在，请重新选择",
+                "REPICK",
+            ));
+        }
+        if input.root_selections.len() != manifest.roots.len() {
+            return Err(error(
+                "ROOT_MAPPING_INCOMPLETE",
+                "需要为云端快照的每个登记根各选择一个本机目标目录或文件，不能遗漏或重复",
+                "REMAP_ROOTS",
+            ));
+        }
+        let mut seen = HashSet::new();
+        let mut roots = Vec::with_capacity(manifest.roots.len());
+        for remote_root in &manifest.roots {
+            if !seen.insert(remote_root.root_id.clone()) {
+                return Err(error(
+                    "ROOT_MAPPING_INCOMPLETE",
+                    "同一個云端 rootId 只能映射一次",
+                    "REMAP_ROOTS",
+                ));
+            }
+            let mapping = input
+                .root_selections
+                .iter()
+                .find(|mapping| mapping.root_id == remote_root.root_id)
+                .ok_or_else(|| {
+                    error(
+                        "ROOT_MAPPING_INCOMPLETE",
+                        "缺少云端快照某个 rootId 的本机目标映射，未登记任何内容",
+                        "REMAP_ROOTS",
+                    )
+                })?;
+            let selection = session
+                .selections
+                .get(&mapping.selection_id)
+                .ok_or_else(|| {
+                    error(
+                        "ROOT_MAPPING_SELECTION_INVALID",
+                        "本机目标目录或文件的选择凭据已失效，请重新选择",
+                        "REMAP_ROOTS",
+                    )
+                })?;
+            let (kind, expected_purpose) = match remote_root.kind {
+                crate::saves::manifest::ManifestRootKind::Directory => {
+                    (RootKind::Directory, PickPurpose::SaveDirectory)
+                }
+                crate::saves::manifest::ManifestRootKind::File => {
+                    (RootKind::File, PickPurpose::SaveFile)
+                }
+            };
+            if selection.purpose != expected_purpose {
+                return Err(error(
+                    "ROOT_MAPPING_SELECTION_INVALID",
+                    "为本机目标选择的文件或目录类型与云端登记根不一致，请重新选择",
+                    "REMAP_ROOTS",
+                ));
+            }
+            roots.push(RootInput {
+                root_id: Some(remote_root.root_id.clone()),
+                kind,
+                selection_id: Some(mapping.selection_id.clone()),
+            });
+        }
+        let name: String = manifest
+            .game_name
+            .trim()
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let name = if name.is_empty() {
+            "从网盘找回的游戏".to_owned()
+        } else {
+            name
+        };
+        let saved = self.save_game_inner(
+            SaveGameInput {
+                edit_id: input.edit_id,
+                game_id: None,
+                expected_revision: 0,
+                name,
+                program_selection_id: Some(input.program_selection_id),
+                roots,
+                appearance: AppearanceInput {
+                    expected_revision: 0,
+                    poster: ArtworkChoice {
+                        mode: ArtworkMode::Keep,
+                        preview_id: None,
+                    },
+                    icon: ArtworkChoice {
+                        mode: ArtworkMode::Keep,
+                        preview_id: None,
+                    },
+                    poster_focus: PosterFocus::default(),
+                },
+            },
+            Some(&game_id),
+        )?;
+        // The local record exists only so the normal cloud RESTORE plan can map into its
+        // roots. Until that restore succeeds it must not be advertised as local progress.
+        self.update_save_state(&saved.game.game_id, SaveState::Offloaded)
     }
 
     pub fn unlink_game(&mut self, input: RequestInput) -> AppResult<UnlinkGameResult> {

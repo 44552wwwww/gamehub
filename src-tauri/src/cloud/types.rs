@@ -260,3 +260,27 @@ pub struct CloudPublishedSnapshot {
     pub snapshot: CloudSnapshotInfo,
     pub outcomes: crate::storage::PublishedSnapshot,
 }
+
+/// One explicit `rootId -> local file-picker selection` mapping supplied by the user when
+/// adopting a cloud game on a new device. Remote manifest labels are never used as paths.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudRootSelectionInput {
+    pub root_id: String,
+    pub selection_id: String,
+}
+
+/// Register a locally installed program and user-chosen save directories for a cloud game
+/// discovered under the bound account. The remote `gameId` is retained so future listings
+/// resolve to the same cloud namespace; no file is restored by this command itself.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdoptCloudGameInput {
+    pub edit_id: String,
+    #[serde(default)]
+    pub binding_id: Option<String>,
+    pub game_id: String,
+    pub snapshot_id: String,
+    pub program_selection_id: String,
+    pub root_selections: Vec<CloudRootSelectionInput>,
+}

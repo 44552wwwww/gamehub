@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from 'vue'
-import type { GameAction, GameDetail, RecoveryItem, SnapshotInfo } from '../ipc/contracts'
+import type { CloudSnapshotInfo, GameAction, GameDetail, RecoveryItem, SnapshotInfo, StorageStatus } from '../ipc/contracts'
 import { formatBytes, formatDateTime } from '../utils/format'
 
 const props = withDefaults(
@@ -12,10 +12,22 @@ const props = withDefaults(
     loaded: boolean
     error: string | null
     actionError?: string | null
+    storage: StorageStatus
+    cloudSnapshots: CloudSnapshotInfo[]
+    cloudLoading: boolean
+    cloudLoaded: boolean
+    cloudError: string | null
     /** 上层还有确认弹窗时，Escape / 遮罩点击不能把这一层也关掉。 */
     blocked?: boolean
   }>(),
-  { actionError: null, blocked: false },
+  {
+    actionError: null,
+    blocked: false,
+    cloudSnapshots: () => [],
+    cloudLoading: false,
+    cloudLoaded: false,
+    cloudError: null,
+  },
 )
 
 const emit = defineEmits<{
@@ -26,6 +38,10 @@ const emit = defineEmits<{
   restoreLaunch: [snapshotId: string]
   clearLocal: []
   undoClear: [recoveryId: string]
+  retryCloud: []
+  offload: []
+  restoreCloud: [snapshotId: string]
+  restoreCloudLaunch: [snapshotId: string]
 }>()
 
 function allows(action: GameAction): boolean {
@@ -35,6 +51,33 @@ function allows(action: GameAction): boolean {
 const canBackup = computed(() => allows('BACKUP'))
 const canClear = computed(() => allows('CLEAR_LOCAL'))
 const canUndo = computed(() => allows('UNDO_CLEAR'))
+const cloudConnected = computed(() => props.storage.state === 'CONNECTED')
+const canOffload = computed(
+  () =>
+    cloudConnected.value &&
+    allows('OFFLOAD') &&
+    props.game.saveState === 'LOCAL' &&
+    props.game.installState === 'INSTALLED' &&
+    props.game.processState !== 'RUNNING',
+)
+const canCloudRestore = computed(
+  () =>
+    cloudConnected.value &&
+    props.cloudSnapshots.length > 0 &&
+    props.game.installState === 'INSTALLED' &&
+    props.game.processState !== 'RUNNING',
+)
+const canCloudRestoreAndLaunch = computed(
+  () => canCloudRestore.value && props.game.processState !== 'RUNNING',
+)
+const offloadTitle = computed(() =>
+  canOffload.value
+    ? '先上传并通过独立完整回读/解包校验，再移除本地登记存档'
+    : '当前状态不能上传并释放：需要已连接网盘、本地进度且游戏已退出',
+)
+const cloudRestoreTitle = computed(() =>
+  canCloudRestore.value ? '从云端完整回读校验后恢复，并先显示差异预览' : '当前无法从云端恢复（网盘未连接、没有完整快照或游戏运行中）',
+)
 const canRestore = computed(() => allows('RESTORE') || allows('RESTORE_AND_LAUNCH'))
 /** 本地快照的“恢复并启动”是本机动作；后端 planAction 会再次校验程序是否可启动。 */
 const canRestoreAndLaunch = computed(
@@ -161,6 +204,50 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               </p>
             </section>
 
+            <section class="local-saves-section cloud-snapshots-section" aria-labelledby="cloud-snapshots-title" data-testid="cloud-snapshots-section">
+              <div class="local-saves-section-head">
+                <h3 id="cloud-snapshots-title">云端快照</h3>
+                <span class="local-saves-count">{{ cloudSnapshots.length }} 个</span>
+                <button
+                  class="btn btn-quiet-bordered btn-small"
+                  type="button"
+                  :disabled="!cloudConnected || cloudLoading"
+                  data-testid="cloud-refresh"
+                  @click="emit('retryCloud')"
+                >
+                  {{ cloudLoading ? '正在读取云端列表…' : '刷新云端列表' }}
+                </button>
+              </div>
+              <p class="local-saves-copy">
+                {{ cloudConnected ? `已连接 ${storage.provider ?? '本机 OpenList / WebDAV'}（启动时状态来自上次验证）。这里只显示清单合法且归档大小匹配的云端快照；恢复前会重新独立完整回读并逐文件解包校验。` : '网盘未连接：不会列出或下载任何云端快照，也不会把本机快照伪装成云端备份。' }}
+              </p>
+              <div v-if="cloudError" class="form-error local-saves-error" role="alert">
+                <span aria-hidden="true">!</span>
+                <p>{{ cloudError }}</p>
+                <button class="btn btn-quiet-bordered btn-small" type="button" :disabled="cloudLoading" @click="emit('retryCloud')">重试</button>
+              </div>
+              <p v-if="cloudConnected && cloudLoading && !cloudLoaded" class="local-saves-loading" role="status">正在读取云端完整快照列表…</p>
+              <ul v-if="cloudConnected && cloudSnapshots.length" class="snapshot-list">
+                <li v-for="snapshot in cloudSnapshots" :key="snapshot.snapshotId" class="snapshot-item" data-testid="cloud-snapshot-item">
+                  <div class="snapshot-main">
+                    <div class="snapshot-line">
+                      <strong>{{ formatDateTime(snapshot.createdAt) }}</strong>
+                      <span class="snapshot-badge is-cloud">云端</span>
+                    </div>
+                    <p class="snapshot-meta">{{ formatBytes(snapshot.totalBytes) }} · {{ snapshot.fileCount }} 个文件 · 归档 {{ formatBytes(snapshot.archiveSize) }}</p>
+                    <p class="snapshot-id" :title="snapshot.snapshotId">{{ snapshot.snapshotId }}</p>
+                  </div>
+                  <div class="snapshot-actions">
+                    <button class="btn btn-secondary btn-small" type="button" :disabled="!canCloudRestore" :title="cloudRestoreTitle" data-testid="cloud-restore" @click="emit('restoreCloud', snapshot.snapshotId)">从云端恢复</button>
+                    <button class="btn btn-quiet-bordered btn-small" type="button" :disabled="!canCloudRestoreAndLaunch" :title="cloudRestoreTitle" data-testid="cloud-restore-launch" @click="emit('restoreCloudLaunch', snapshot.snapshotId)">从云端恢复并启动</button>
+                  </div>
+                </li>
+              </ul>
+              <p v-else-if="cloudConnected && cloudLoaded && !cloudError" class="local-saves-empty" data-testid="cloud-snapshots-empty">
+                网盘里还没有这款游戏的完整快照。连接成功不等于已有云端备份；请先使用“上传并释放空间”。
+              </p>
+            </section>
+
             <section class="local-saves-section" aria-labelledby="local-recovery-title">
               <div class="local-saves-section-head">
                 <h3 id="local-recovery-title">可撤销的清空</h3>
@@ -217,7 +304,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             </button>
           </section>
 
-          <p class="local-saves-note">上传并释放 / 卸载清理尚未启用 · 需真实网盘 / 单独授权</p>
+          <section class="local-saves-section local-offload-section" aria-labelledby="local-offload-title">
+            <div class="local-saves-section-head">
+              <h3 id="local-offload-title">上传到网盘并释放本地空间</h3>
+            </div>
+            <p class="local-saves-copy">
+              将当前进度冻结打包并流式上传到已连接的网盘，再由独立新连接完整回读、核对摘要并逐文件隔离解包；只有全部校验通过才移除本地登记存档。任一步失败或源在打包后发生变化都会保留本地文件。
+            </p>
+            <button
+              class="btn btn-primary btn-small"
+              type="button"
+              :disabled="!canOffload"
+              :title="offloadTitle"
+              data-testid="local-offload"
+              @click="emit('offload')"
+            >
+              上传并释放空间…
+            </button>
+            <p v-if="!cloudConnected" class="rule-note">需先连接本机 OpenList / WebDAV；当前未连接，不会上传或删除。</p>
+          </section>
+
+          <p class="local-saves-note">卸载清理尚未启用 · 需单独授权；上传并释放需先连接网盘并逐项确认。</p>
         </div>
       </section>
     </div>

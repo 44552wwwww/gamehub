@@ -73,6 +73,7 @@ pub fn run() {
             commands::disconnect_storage,
             commands::list_cloud_snapshots,
             commands::list_cloud_games,
+            commands::adopt_cloud_game,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run GameHub");

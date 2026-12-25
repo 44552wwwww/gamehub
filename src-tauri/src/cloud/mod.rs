@@ -18,13 +18,14 @@ pub use bindings::{
 };
 pub use operations::{
     check_storage, connect_storage, disconnect_storage, download_cloud_snapshot_to_cache,
-    list_cloud_games, list_cloud_snapshots, seed_storage_binding_from_dpapi_file,
-    storage_provider_display, upload_snapshot_package,
+    list_cloud_games, list_cloud_snapshots, read_cloud_manifest, require_operational_binding,
+    seed_storage_binding_from_dpapi_file, storage_provider_display, upload_snapshot_package,
 };
 pub use types::{
-    CheckStorageInput, CloudGameInfo, CloudPublishedSnapshot, CloudRootInfo, CloudSnapshotInfo,
-    CloudSnapshotSource, CloudWarning, ConnectStorageInput, DisconnectStorageInput,
-    DisconnectStorageResult, ListCloudGamesInput, ListCloudGamesResult, ListCloudSnapshotsInput,
-    ListCloudSnapshotsResult, SeedStorageBindingInput, StorageBindingView, VerifiedCloudSnapshot,
-    BINDINGS_FILE_NAME, BINDING_PROVIDER_ID, CLOUD_INDEX_FILE_NAME, STORAGE_PROVIDER_DISPLAY,
+    AdoptCloudGameInput, CheckStorageInput, CloudGameInfo, CloudPublishedSnapshot, CloudRootInfo,
+    CloudRootSelectionInput, CloudSnapshotInfo, CloudSnapshotSource, CloudWarning,
+    ConnectStorageInput, DisconnectStorageInput, DisconnectStorageResult, ListCloudGamesInput,
+    ListCloudGamesResult, ListCloudSnapshotsInput, ListCloudSnapshotsResult,
+    SeedStorageBindingInput, StorageBindingView, VerifiedCloudSnapshot, BINDINGS_FILE_NAME,
+    BINDING_PROVIDER_ID, CLOUD_INDEX_FILE_NAME, STORAGE_PROVIDER_DISPLAY,
 };

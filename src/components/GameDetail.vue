@@ -27,6 +27,7 @@ const emit = defineEmits<{
   openLocation: [gameId: string]
   unlink: [gameId: string]
   openLocalSaves: [gameId: string]
+  openStorage: []
 }>()
 
 const moreOpen = ref(false)
@@ -167,7 +168,14 @@ function onPrimary(): void {
     emit('edit', props.game.gameId)
     return
   }
-  if (action === 'CONNECT_STORAGE') return
+  if (action === 'CONNECT_STORAGE') {
+    emit('openStorage')
+    return
+  }
+  if (action === 'RESTORE_AND_LAUNCH' || action === 'CHOOSE_PROGRESS' || action === 'CHECK_PATH') {
+    emit('openLocalSaves', props.game.gameId)
+    return
+  }
   if (allows('LAUNCH') || action === 'LAUNCH_ONLY' || action === 'START_NEW') {
     emit('launch', props.game.gameId)
   }
@@ -414,7 +422,7 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
             </div>
           </div>
           <p class="local-saves-entry-summary" data-testid="local-saves-summary">{{ localSavesSummary }}</p>
-          <p class="local-saves-entry-note">上传并释放 / 卸载清理尚未启用 · 需真实网盘 / 单独授权</p>
+          <p class="local-saves-entry-note">上传并释放需连接网盘；卸载清理尚未启用 · 需单独授权</p>
         </div>
         <button class="btn btn-quiet-bordered btn-small" type="button" @click="emit('openLocalSaves', game.gameId)">本地存档</button>
       </section>
