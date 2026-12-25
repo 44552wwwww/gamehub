@@ -6,6 +6,7 @@ coverage/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/.cargo/
+src-tauri/openlist/openlist.exe
 .dev-data/
 .screenshots/
 scripts/t01/.t01/

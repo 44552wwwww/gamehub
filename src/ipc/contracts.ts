@@ -219,6 +219,21 @@ export interface AdoptCloudGameInput {
   rootSelections: CloudRootSelectionInput[]
 }
 
+/** State returned by the bundled, localhost-only OpenList connector. */
+export interface EmbeddedOpenListInfo {
+  phase: 'RUNNING' | 'CONNECTED' | string
+  port: number
+  baseUrl: string
+  uiUrl: string
+  adminUsername: string
+  /** Generated local OpenList admin password; kept only in this dialog's memory. */
+  adminPassword: string
+  bindingId: string | null
+  message: string
+}
+
+export interface EmbeddedOpenListInput {}
+
 export type TaskState =
   | 'ACCEPTED'
   | 'RUNNING'
@@ -573,6 +588,9 @@ export const COMMAND_NAMES = {
   listCloudSnapshots: 'list_cloud_snapshots',
   listCloudGames: 'list_cloud_games',
   adoptCloudGame: 'adopt_cloud_game',
+  startEmbeddedOpenList: 'start_embedded_openlist',
+  finishEmbeddedOpenList: 'finish_embedded_openlist',
+  openEmbeddedOpenList: 'open_embedded_openlist',
 } as const
 
 export type LogicalCommand = keyof typeof COMMAND_NAMES
@@ -604,6 +622,9 @@ export interface CommandInputMap {
   listCloudSnapshots: ListCloudSnapshotsInput
   listCloudGames: ListCloudGamesInput
   adoptCloudGame: AdoptCloudGameInput
+  startEmbeddedOpenList: EmbeddedOpenListInput
+  finishEmbeddedOpenList: EmbeddedOpenListInput
+  openEmbeddedOpenList: EmbeddedOpenListInput
 }
 
 /** 命令返回值（已解包 data）。 */
@@ -633,4 +654,7 @@ export interface CommandResultMap {
   listCloudSnapshots: ListCloudSnapshotsResult
   listCloudGames: ListCloudGamesResult
   adoptCloudGame: GameDetail
+  startEmbeddedOpenList: EmbeddedOpenListInfo
+  finishEmbeddedOpenList: EmbeddedOpenListInfo
+  openEmbeddedOpenList: EmbeddedOpenListInfo
 }

@@ -4,12 +4,15 @@ import { describe, expect, it, vi } from 'vitest'
 import type { StorageStatus } from '../ipc/contracts'
 import StorageDialog from './StorageDialog.vue'
 
-const mocks = vi.hoisted(() => ({ connectStorage: vi.fn(), checkStorage: vi.fn(), disconnectStorage: vi.fn(), listCloudGames: vi.fn(), errorText: vi.fn((e: unknown) => String(e)) }))
+const mocks = vi.hoisted(() => ({ connectStorage: vi.fn(), checkStorage: vi.fn(), disconnectStorage: vi.fn(), listCloudGames: vi.fn(), startEmbeddedOpenList: vi.fn(), openEmbeddedOpenList: vi.fn(), finishEmbeddedOpenList: vi.fn(), errorText: vi.fn((e: unknown) => String(e)) }))
 vi.mock('../ipc/client', () => ({
   connectStorage: mocks.connectStorage,
   checkStorage: mocks.checkStorage,
   disconnectStorage: mocks.disconnectStorage,
   listCloudGames: mocks.listCloudGames,
+  startEmbeddedOpenList: mocks.startEmbeddedOpenList,
+  openEmbeddedOpenList: mocks.openEmbeddedOpenList,
+  finishEmbeddedOpenList: mocks.finishEmbeddedOpenList,
   beginEdit: vi.fn(), pickLocal: vi.fn(), adoptCloudGame: vi.fn(), cancelEdit: vi.fn(),
   errorText: mocks.errorText,
 }))
@@ -40,6 +43,26 @@ describe('StorageDialog', () => {
     await wrapper.find('[data-testid="storage-connect-form"]').trigger('submit')
     expect(mocks.connectStorage).not.toHaveBeenCalled()
     expect(wrapper.find('[role="alert"]').text()).toContain('请填写')
+    wrapper.unmount()
+  })
+
+  it('starts the bundled OpenList, opens its UI, then finishes with zero manual WebDAV fields', async () => {
+    const running = { phase: 'RUNNING', port: 16349, baseUrl: 'http://127.0.0.1:16349/dav', uiUrl: 'http://127.0.0.1:16349/', adminUsername: 'admin', adminPassword: 'local-generated-secret', bindingId: null, message: '内置 OpenList 已启动' }
+    const connected = { ...running, phase: 'CONNECTED', adminPassword: '', bindingId: 'binding-embedded-1', message: '已自动配置并通过真实回环连接检查' }
+    mocks.startEmbeddedOpenList.mockResolvedValue(running)
+    mocks.openEmbeddedOpenList.mockResolvedValue(running)
+    mocks.finishEmbeddedOpenList.mockResolvedValue(connected)
+    const wrapper = mount(StorageDialog, { props: { open: true, storage: DISCONNECTED }, global: { stubs: { Teleport: true } } })
+    await wrapper.find('[data-testid="embedded-start"]').trigger('click')
+    await flushPromises()
+    expect(mocks.startEmbeddedOpenList).toHaveBeenCalledTimes(1)
+    expect(mocks.openEmbeddedOpenList).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="embedded-info"]').text()).toContain('16349')
+    expect(wrapper.find('[data-testid="embedded-admin-password"]').text()).toBe('local-generated-secret')
+    await wrapper.find('[data-testid="embedded-finish"]').trigger('click')
+    await flushPromises()
+    expect(mocks.finishEmbeddedOpenList).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('changed')).toBeTruthy()
     wrapper.unmount()
   })
 })

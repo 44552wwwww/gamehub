@@ -755,13 +755,20 @@ async function scenarioMainJourney(browser) {
         '网盘弹窗不存在已连接状态元素',
       )
       const storageText = await storageDialog.innerText()
-      check(storageText.includes('连接并验证') && storageText.includes('不会登录你的夸克账号'), '连接表单说明只走本机回环、不读取夸克账号')
+      check(
+        storageText.includes('一键连接夸克（推荐）') && storageText.includes('GameHub 已内置 OpenList') && storageText.includes('打开授权页'),
+        '未连接时显示内置 OpenList 一键入口，不要求用户先安装连接器',
+      )
       check(!storageText.includes('夸克 ·') && !/\bsnap-/.test(storageText), '未伪造云端快照或网盘条目')
       const storageButtons = (await storageDialog.getByRole('button').allInnerTexts()).map((text) => text.trim())
       check(
-        storageButtons.includes('连接并验证') && storageButtons.includes('知道了'),
-        '未连接时显示真实连接表单且没有伪造上传入口',
+        storageButtons.includes('一键启动内置 OpenList 并打开授权页') && storageButtons.includes('知道了'),
+        '未连接时显示一键启动按钮且没有伪造上传入口',
       )
+      check(!(await storageDialog.locator('[data-testid="storage-connect-form"]').isVisible()), '已有 OpenList 的高级手动表单默认折叠')
+      await storageDialog.locator('.storage-manual summary').click()
+      check(await storageDialog.locator('[data-testid="storage-connect-form"]').isVisible(), '高级手动表单可展开作为后备')
+      await storageDialog.locator('.storage-manual summary').click()
       await shot(page, '10-storage-disconnected-1120x720.png', VIEW_1120)
       await storageDialog.getByRole('button', { name: '知道了' }).click()
       await storageDialog.waitFor({ state: 'detached' })

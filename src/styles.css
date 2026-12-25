@@ -2502,3 +2502,66 @@ h3 {
 .local-offload-section .btn {
   margin-top: 9px;
 }
+
+.embedded-connect {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px;
+  border: 1px solid rgba(112, 189, 255, 0.3);
+  border-radius: 14px;
+  background: rgba(25, 64, 107, 0.34);
+}
+
+.embedded-connect h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.embedded-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px;
+  border-radius: 11px;
+  background: rgba(5, 17, 33, 0.55);
+  border: 1px solid rgba(145, 189, 249, 0.17);
+}
+
+.embedded-info p {
+  margin: 0;
+  line-height: 1.65;
+}
+
+.embedded-credentials code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #c8e5ff;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.embedded-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.embedded-error {
+  margin: 0;
+}
+
+.storage-manual {
+  border-top: 1px solid rgba(145, 189, 249, 0.16);
+  padding-top: 10px;
+}
+
+.storage-manual > summary {
+  cursor: pointer;
+  color: var(--muted, #9ab2cc);
+  font-size: 0.86rem;
+  margin-bottom: 10px;
+}

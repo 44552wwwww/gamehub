@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T13:43:43.332Z",
+  "generatedAt": "2026-12-25T14:06:21.400Z",
   "node": "v24.16.0",
   "browser": "Microsoft Edge headless via playwright-core",
   "edgeExecutable": "msedge.exe",
@@ -14,7 +14,7 @@
       "height": 600
     }
   },
-  "checksPassed": 376,
+  "checksPassed": 378,
   "scenarios": [
     {
       "name": "回退配图详情：海报回退、列表图标回退、长路径截断可展开、右键菜单",
@@ -24,7 +24,7 @@
     {
       "name": "主流程：空库→添加→取消不改旧图→编辑保存→网盘说明→更多→移出→空库",
       "ok": true,
-      "checks": 115
+      "checks": 117
     },
     {
       "name": "最小窗口 900×600：详情 / 更多菜单 / 编辑器 / 空库不溢出",
@@ -135,7 +135,7 @@
       "file": "docs/evidence/ui/10-storage-disconnected-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 177412,
+      "bytes": 204226,
       "viewport": "1120x720"
     },
     {

@@ -7,11 +7,43 @@ use crate::cloud::{
     DisconnectStorageResult, ListCloudGamesInput, ListCloudGamesResult, ListCloudSnapshotsInput,
     ListCloudSnapshotsResult, StorageBindingView,
 };
+use crate::embedded_openlist::{self, EmbeddedOpenListInfo};
 use crate::error::{ApiError, ApiResponse, AppResult};
 use crate::models::*;
 use crate::{AppService, AppState};
+use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+fn bundled_openlist_exe(app: &AppHandle) -> AppResult<PathBuf> {
+    if let Some(path) = std::env::var_os("GAMEHUB_OPENLIST_EXE") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    let resource_dir = app.path().resource_dir().map_err(|_| {
+        ApiError::new(
+            "EMBEDDED_OPENLIST_RESOURCE_UNAVAILABLE",
+            "无法定位安装包资源目录，请重新安装内置 OpenList 版",
+            "REINSTALL",
+        )
+    })?;
+    let candidates = [
+        resource_dir.join("openlist").join("openlist.exe"),
+        resource_dir.join("openlist.exe"),
+    ];
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            ApiError::new(
+                "EMBEDDED_OPENLIST_NOT_BUNDLED",
+                "安装包没有找到内置 OpenList，请安装完整的内置版安装包",
+                "REINSTALL",
+            )
+        })
+}
 
 fn with_service<T>(
     state: State<'_, AppState>,
@@ -289,6 +321,54 @@ pub fn adopt_cloud_game(
     input: AdoptCloudGameInput,
 ) -> ApiResponse<GameDetail> {
     with_service(state, |service| service.adopt_cloud_game(input))
+}
+
+#[tauri::command]
+pub fn start_embedded_openlist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: EmptyInput,
+) -> ApiResponse<EmbeddedOpenListInfo> {
+    let EmptyInput {} = input;
+    let exe = match bundled_openlist_exe(&app) {
+        Ok(path) => path,
+        Err(error) => return ApiResponse::failure(error),
+    };
+    with_service(state, |service| {
+        embedded_openlist::start_embedded(&service.data_dir, &exe)
+    })
+}
+
+#[tauri::command]
+pub fn finish_embedded_openlist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: EmptyInput,
+) -> ApiResponse<EmbeddedOpenListInfo> {
+    let EmptyInput {} = input;
+    let exe = match bundled_openlist_exe(&app) {
+        Ok(path) => path,
+        Err(error) => return ApiResponse::failure(error),
+    };
+    with_service(state, |service| {
+        embedded_openlist::finish_embedded(&service.data_dir, &exe)
+    })
+}
+
+#[tauri::command]
+pub fn open_embedded_openlist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: EmptyInput,
+) -> ApiResponse<EmbeddedOpenListInfo> {
+    let EmptyInput {} = input;
+    let exe = match bundled_openlist_exe(&app) {
+        Ok(path) => path,
+        Err(error) => return ApiResponse::failure(error),
+    };
+    with_service(state, |service| {
+        embedded_openlist::open_ui(&service.data_dir, &exe)
+    })
 }
 
 fn backend_unavailable() -> ApiError {

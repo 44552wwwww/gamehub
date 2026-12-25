@@ -2,6 +2,7 @@ pub mod actions;
 mod artwork;
 pub mod cloud;
 mod commands;
+pub mod embedded_openlist;
 mod error;
 pub mod jobs;
 mod models;
@@ -74,7 +75,15 @@ pub fn run() {
             commands::list_cloud_snapshots,
             commands::list_cloud_games,
             commands::adopt_cloud_game,
+            commands::start_embedded_openlist,
+            commands::finish_embedded_openlist,
+            commands::open_embedded_openlist,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run GameHub");
+        .build(tauri::generate_context!())
+        .expect("failed to build GameHub")
+        .run(|_app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                embedded_openlist::stop_managed();
+            }
+        });
 }

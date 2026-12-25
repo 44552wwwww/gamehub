@@ -15,6 +15,7 @@ import {
   type ConnectStorageInput,
   type DisconnectStorageInput,
   type DisconnectStorageResult,
+  type EmbeddedOpenListInfo,
   type GameDetail,
   type GetGameInput,
   type GetGameResult,
@@ -244,6 +245,21 @@ export async function listCloudGames(input: ListCloudGamesInput = {}): Promise<L
 /** Register user-picked local program + root destinations for a cloud-discovered game. */
 export async function adoptCloudGame(input: AdoptCloudGameInput): Promise<GameDetail> {
   return invokeLogical('adoptCloudGame', input)
+}
+
+/** Start/reuse the bundled localhost OpenList and initialize its generated admin. */
+export async function startEmbeddedOpenList(): Promise<EmbeddedOpenListInfo> {
+  return invokeLogical('startEmbeddedOpenList', {})
+}
+
+/** Open the bundled OpenList web UI in the user's browser. */
+export async function openEmbeddedOpenList(): Promise<EmbeddedOpenListInfo> {
+  return invokeLogical('openEmbeddedOpenList', {})
+}
+
+/** After the user adds a working Quark storage in OpenList, auto-create + verify binding. */
+export async function finishEmbeddedOpenList(): Promise<EmbeddedOpenListInfo> {
+  return invokeLogical('finishEmbeddedOpenList', {})
 }
 
 export function createRequestId(): string {

@@ -15,7 +15,8 @@ Windows 本地游戏库与存档管理桌面端。技术栈为 Tauri 2 + Vue 3 +
 - 第一份已完成：可运行的 Tauri 单窗口、本地登记/编辑/解除登记、配图、启动与策略。
 - 第二份的核心模块已实现并通过临时夹具测试：存档快照与安全解包、恢复回滚、清空/撤销/受控释放、幂等任务日志、卸载只读计划与模拟驱动。
 - **应用内云端闭环已接通（2026-12-25 最终）**：`planAction` / `startAction` / `resumeTask` / `cancelTask` / `listSnapshots` / `listRecoveryItems` / `connectStorage` / `checkStorage` / `disconnectStorage` / `listCloudSnapshots` / `listCloudGames` / `adoptCloudGame` 已注册并与 `jobs`、`saves`、`service` 打通。`OFFLOAD` 执行冻结打包 → 流式上传 → 新连接完整回读/逐文件解包校验 → 仅在证据匹配后删除本地登记文件；`RESTORE` / `RESTORE_AND_LAUNCH` 可指定云端 `bindingId + snapshotId`；没有登记的新设备可扫描云端游戏、逐个映射 `rootId` 到本机程序/存档目录后恢复。`UNINSTALL` 仍未实现真实卸载，保持拒绝且零副作用。
-- 界面已接入真实网盘连接表单、重新检查、断开绑定、云端游戏扫描与本机路径映射、按游戏的本地/云端快照分区、上传并释放、从云端恢复/恢复并启动。云列表只在 `CONNECTED` 时读取；读取失败显示错误和重试，不伪造快照。默认仍需用户提供本机回环 WebDAV 与专用前缀；不读取浏览器凭证、不显示密码。
+- 界面已接入真实网盘连接表单、重新检查、断开绑定、云端游戏扫描与本机路径映射、按游戏的本地/云端快照分区、上传并释放、从云端恢复/恢复并启动。云列表只在 `CONNECTED` 时读取；读取失败显示错误和重试，不伪造快照。已有 OpenList 的高级手动连接表单默认折叠；不读取浏览器凭证、不显示密码。
+- **0.2.0 内置 OpenList 一键连接器**：安装包自带未修改的 OpenList v4.2.10（AGPL-3.0，许可/对应源码说明随包）。用户点“一键启动内置 OpenList 并打开授权页”→ 在 OpenList 自己的页面登录并用本人账号完成夸克授权/添加一个正常存储 → 回 GameHub 点“我已完成，自动连接”。GameHub 自动启动隔离的本机 OpenList、初始化随机管理员（DPAPI 保存）、建 `GameHub/runs` 与专用最小权限 WebDAV 用户、设置目录缓存 0/本地代理 WebDAV、调现成真实连接验证并保存绑定；不再手填地址/前缀/用户名/密码。实现/许可/验证边界见 [内置 OpenList 连接器](docs/内置OpenList连接器.md)。
 - **应用自身的真实后端端到端已通过**（不是独立 T01 工具）：使用本机 OpenList/WebDAV 与专用合成存档夹具，应用后端真实完成了 OFFLOAD 四步（移除本地 2 文件 9,266 字节）、云端列表可见、云端 RESTORE（恢复 2 文件逐字节一致）、模拟新设备的云端发现与映射 RESTORE。见 [云端闭环验收报告](docs/云端闭环验收报告.md) 与 `docs/evidence/in-app-cloud-e2e/`。
 - 边界：真实验收只操作 `D:\GameHub-TestData\cloud-e2e` 合成夹具，未对用户的真实两款游戏执行 OFFLOAD/删除；2 GiB Full 长测经用户明确决定不执行，因此不写成 2 GiB 通过；OpenList 身份仍未知、上传续传仍未知；真实 UNINSTALL 未实现。OpenList 的 `/quark-open` 目录缓存必须调低/关闭才能即时看到新目录，本机已设为 `cache_expiration=0`；夸克短时间密集请求会限流，应用已放慢重试且绝不重发结果未知的 PUT。
 - T01 回环 WebDAV 验证工具、使用边界与离线自测见 [scripts/t01/README.md](scripts/t01/README.md) 和 [scripts/t01/SELFTEST-REPORT.md](scripts/t01/SELFTEST-REPORT.md)；真实脱敏证据见 [docs/evidence/t01-real-openlist/README.md](docs/evidence/t01-real-openlist/README.md) 与 [docs/evidence/totk-real-save-upload/README.md](docs/evidence/totk-real-save-upload/README.md)。离线 mock 自测不是真实网盘验收。
@@ -25,6 +26,7 @@ Windows 本地游戏库与存档管理桌面端。技术栈为 Tauri 2 + Vue 3 +
 - [独立验收与最终状态](docs/独立验收与最终状态.md) — 已完成功能、三层证据、真实限制与需要用户决策的剩余项
 - [验收追踪矩阵](docs/验收追踪矩阵.md) — A01–E04 逐号推断口径、测试证据与未执行项
 - [云端闭环验收报告](docs/云端闭环验收报告.md) — 应用内真实闭环证据、界面接入、测试与剩余边界
+- [内置 OpenList 连接器](docs/内置OpenList连接器.md) — 0.2.0 一键启动/授权跳转/自动绑定、AGPL 合规与验证边界
 - [最终构建报告](docs/最终构建报告.md) 与 [SHA256SUMS](docs/release/SHA256SUMS.txt) — 当前构建产物与哈希（NotSigned）
 - [交付与验收报告](docs/交付与验收报告.md) — 各阶段实现与测试的追加式记录
 
