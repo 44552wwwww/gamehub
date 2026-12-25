@@ -8,8 +8,7 @@ use crate::path_policy::{
 };
 use crate::persistence;
 use crate::process::{
-    self, ManagedChild, ProcessObservation, ProcessRecord, ProcessService, SpawnedProcess,
-    SystemProcessService,
+    self, ManagedChild, ProcessObservation, ProcessRecord, ProcessService, SystemProcessService,
 };
 use chrono::{Local, SecondsFormat};
 use std::collections::{HashMap, HashSet};
@@ -1365,6 +1364,7 @@ impl AppService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::SpawnedProcess;
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
     use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
