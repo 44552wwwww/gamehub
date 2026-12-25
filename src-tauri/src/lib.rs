@@ -8,7 +8,7 @@ mod persistence;
 mod service;
 
 use std::sync::Mutex;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 pub use error::{ApiError, ApiResponse, AppResult};
 pub use service::AppService;
@@ -31,6 +31,14 @@ pub fn run() {
             app.manage(AppState {
                 service: Mutex::new(service),
             });
+            let recovered_events = {
+                let state = app.state::<AppState>();
+                let service = state.service.lock().expect("startup state lock");
+                service.recover_task_events()
+            };
+            for event in recovered_events {
+                let _ = app.emit("taskChanged", event);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -45,6 +53,8 @@ pub fn run() {
             commands::unlink_game,
             commands::launch_game,
             commands::open_location,
+            commands::get_task,
+            commands::get_request,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run GameHub");

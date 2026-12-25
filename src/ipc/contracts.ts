@@ -259,6 +259,27 @@ export interface OpenLocationResult {
   opened: boolean
 }
 
+export interface GetTaskInput {
+  taskId: string
+}
+export interface GetRequestInput {
+  requestId: string
+}
+
+export interface RequestView {
+  requestId: string
+  planId: string
+  taskId: string
+  originalRequestId: string
+  fingerprint: string
+  gameId: string
+  action: string
+  bindingId: string | null
+  snapshotId: string | null
+  options: Record<string, unknown>
+  acceptedAt: string
+}
+
 /** 逻辑命令 → 后端蛇形命令名。只能由 ipc/client.ts 使用。 */
 export const COMMAND_NAMES = {
   getBootstrap: 'get_bootstrap',
@@ -272,6 +293,8 @@ export const COMMAND_NAMES = {
   unlinkGame: 'unlink_game',
   launchGame: 'launch_game',
   openLocation: 'open_location',
+  getTask: 'get_task',
+  getRequest: 'get_request',
 } as const
 
 export type LogicalCommand = keyof typeof COMMAND_NAMES
@@ -289,6 +312,8 @@ export interface CommandInputMap {
   unlinkGame: UnlinkGameInput
   launchGame: RequestInput
   openLocation: OpenLocationInput
+  getTask: GetTaskInput
+  getRequest: GetRequestInput
 }
 
 /** 命令返回值（已解包 data）。 */
@@ -304,4 +329,6 @@ export interface CommandResultMap {
   unlinkGame: UnlinkGameResult
   launchGame: LaunchGameResult
   openLocation: OpenLocationResult
+  getTask: TaskView
+  getRequest: RequestView
 }

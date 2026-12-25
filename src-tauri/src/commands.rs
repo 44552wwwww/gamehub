@@ -82,3 +82,16 @@ pub fn open_location(
 ) -> ApiResponse<OpenLocationResult> {
     with_service(state, |service| service.open_location(input))
 }
+
+#[tauri::command]
+pub fn get_task(state: State<'_, AppState>, input: GetTaskInput) -> ApiResponse<TaskView> {
+    with_service(state, |service| service.get_task(input))
+}
+
+#[tauri::command]
+pub fn get_request(
+    state: State<'_, AppState>,
+    input: GetRequestInput,
+) -> ApiResponse<crate::jobs::RequestView> {
+    with_service(state, |service| service.get_request(input))
+}

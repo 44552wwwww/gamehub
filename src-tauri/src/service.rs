@@ -1,5 +1,6 @@
 use crate::artwork::{self, PreparedArtwork};
 use crate::error::{ApiError, AppResult};
+use crate::jobs::JobStore;
 use crate::models::*;
 use crate::path_policy::{
     canonical_program, canonical_save_root, is_mixed_install_directory, is_same_or_descendant,
@@ -50,6 +51,7 @@ pub struct AppService {
     startup_error: Option<ApiError>,
     sessions: HashMap<String, EditSession>,
     running: HashMap<String, RunningProcess>,
+    jobs: Option<JobStore>,
 }
 
 fn now_rfc3339() -> String {
@@ -226,12 +228,24 @@ impl AppService {
                 Err(failure) => startup_error = Some(failure),
             },
         }
+        let jobs = if startup_error.is_none() {
+            match JobStore::open(&data_dir) {
+                Ok(store) => Some(store),
+                Err(failure) => {
+                    startup_error = Some(failure);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Self {
             data_dir,
             library,
             startup_error,
             sessions: HashMap::new(),
             running: HashMap::new(),
+            jobs,
         }
     }
 
@@ -247,6 +261,26 @@ impl AppService {
             ));
         }
         Ok(())
+    }
+
+    fn jobs(&self) -> AppResult<&JobStore> {
+        self.jobs.as_ref().ok_or_else(|| {
+            self.startup_error.clone().unwrap_or_else(|| {
+                error(
+                    "JOBS_UNAVAILABLE",
+                    "任务日志当前不可用",
+                    "RETRY_OR_RESTORE",
+                )
+            })
+        })
+    }
+
+    /// 启动时由外壳消费一次：只返回保守恢复产生的事件，不会重新执行任何副作用。
+    pub fn recover_task_events(&self) -> Vec<TaskChangedEvent> {
+        self.jobs
+            .as_ref()
+            .and_then(|store| store.recover_after_restart().ok())
+            .unwrap_or_default()
     }
 
     fn reap_processes(&mut self) {
@@ -337,6 +371,7 @@ impl AppService {
     pub fn get_bootstrap(&mut self) -> AppResult<Bootstrap> {
         self.reap_processes();
         self.check_ready()?;
+        let tasks = self.jobs()?.list_tasks()?;
         let library = self.library.as_ref().expect("checked above");
         let games = library
             .games
@@ -347,7 +382,7 @@ impl AppService {
             schema_version: SCHEMA_VERSION.to_owned(),
             games,
             storage: StorageStatus::disconnected(),
-            tasks: Vec::new(),
+            tasks,
         })
     }
 
@@ -1166,6 +1201,16 @@ impl AppService {
                 )
             })?;
         Ok(OpenLocationResult { opened: true })
+    }
+
+    pub fn get_task(&mut self, input: GetTaskInput) -> AppResult<TaskView> {
+        self.check_ready()?;
+        self.jobs()?.get_task(&input.task_id)
+    }
+
+    pub fn get_request(&mut self, input: GetRequestInput) -> AppResult<crate::jobs::RequestView> {
+        self.check_ready()?;
+        self.jobs()?.get_request(&input.request_id)
     }
 }
 

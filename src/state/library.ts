@@ -7,7 +7,6 @@ import type {
   GetGameInput,
   GetGameResult,
   StorageStatus,
-  TaskView,
 } from '../ipc/contracts'
 
 /**
@@ -16,7 +15,7 @@ import type {
  * - gamesById 存后端摘要，gameOrder 保持登记顺序；
  * - detailsById 按 gameId 缓存详情；
  * - snapshotsByScope 键为 bindingId + gameId（第二份实现云端后使用）；
- * - tasksById 以 taskId 存放，迟到事件只更新其原任务。
+ * - 任务展示状态单独由 state/tasks.ts 管理，避免两份状态分叉。
  * 编辑草稿由编辑组件独立持有，不写入这里。
  */
 export interface LibraryState {
@@ -25,7 +24,6 @@ export interface LibraryState {
   gamesById: Record<string, GameSummary>
   detailsById: Record<string, GameDetail>
   snapshotsByScope: Record<string, unknown[]>
-  tasksById: Record<string, TaskView>
   storage: StorageStatus
   loading: boolean
   fatalError: string | null
@@ -53,7 +51,6 @@ function emptyState(): LibraryState {
     gamesById: {},
     detailsById: {},
     snapshotsByScope: {},
-    tasksById: {},
     storage: { ...DISCONNECTED_STORAGE },
     loading: false,
     fatalError: null,
@@ -112,12 +109,14 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     return request
   }
 
-  async function load(): Promise<void> {
+  async function load(): Promise<Bootstrap | null> {
     state.loading = true
     state.fatalError = null
     state.fatalCode = null
+    let loaded: Bootstrap | null = null
     try {
       const boot = await deps.getBootstrap()
+      loaded = boot
       const nextOrder = boot.games.map((game) => game.gameId)
       const nextGames: Record<string, GameSummary> = {}
       for (const game of boot.games) nextGames[game.gameId] = game
@@ -125,7 +124,6 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
       state.gameOrder = nextOrder
       state.gamesById = nextGames
       state.storage = boot.storage
-      state.tasksById = Object.fromEntries(boot.tasks.map((task) => [task.taskId, task]))
 
       for (const gameId of Object.keys(state.detailsById)) {
         if (!nextGames[gameId]) delete state.detailsById[gameId]
@@ -141,6 +139,7 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     } finally {
       state.loading = false
     }
+    return loaded
   }
 
   async function selectGame(gameId: string | null): Promise<void> {

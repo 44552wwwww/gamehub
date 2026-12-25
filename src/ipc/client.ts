@@ -12,6 +12,8 @@ import {
   type CommandResultMap,
   type GetGameInput,
   type GetGameResult,
+  type GetRequestInput,
+  type GetTaskInput,
   type LaunchGameResult,
   type ListGamesResult,
   type LogicalCommand,
@@ -21,8 +23,10 @@ import {
   type PickLocalResult,
   type PreviewArtworkInput,
   type RequestInput,
+  type RequestView,
   type SaveGameInput,
   type SaveGameResult,
+  type TaskView,
   type UnlinkGameInput,
   type UnlinkGameResult,
 } from './contracts'
@@ -145,6 +149,14 @@ export async function launchGame(input: RequestInput): Promise<LaunchGameResult>
 
 export async function openLocation(input: OpenLocationInput): Promise<OpenLocationResult> {
   return invokeLogical('openLocation', input)
+}
+
+export async function getTask(input: GetTaskInput): Promise<TaskView> {
+  return invokeLogical('getTask', input)
+}
+
+export async function getRequest(input: GetRequestInput): Promise<RequestView> {
+  return invokeLogical('getRequest', input)
 }
 
 export function createRequestId(): string {

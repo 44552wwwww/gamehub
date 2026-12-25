@@ -9,6 +9,8 @@ import {
   errorText,
   getBootstrap,
   getGame,
+  getRequest,
+  getTask,
   invokeLogical,
   isApiResponse,
   launchGame,
@@ -81,6 +83,8 @@ describe('IPC 命令映射与入参', () => {
       ['unlinkGame', { gameId: 'g1', requestId: 'r1' }, { gameId: 'g1', unlinked: true }],
       ['launchGame', { gameId: 'g1', requestId: 'r2' }, { gameId: 'g1', launched: true }],
       ['openLocation', { gameId: 'g1' }, { opened: true }],
+      ['getTask', { taskId: 't1' }, { taskId: 't1' }],
+      ['getRequest', { requestId: 'r1' }, { requestId: 'r1' }],
     ]
     const fakeInvoke = vi.fn(async () => ({ ok: true, data: { throughFake: true } }))
     for (const [logical, input] of cases) {
@@ -99,6 +103,8 @@ describe('IPC 命令映射与入参', () => {
       'unlink_game',
       'launch_game',
       'open_location',
+      'get_task',
+      'get_request',
     ])
     for (const [index, [logical, input]] of cases.entries()) {
       expect(fakeInvoke.mock.calls[index]).toEqual([COMMAND_NAMES[logical], { input }])
@@ -136,6 +142,8 @@ describe('IPC 命令映射与入参', () => {
     await unlinkGame({ gameId: 'g1', requestId: 'request-1' })
     await launchGame({ gameId: 'g1', requestId: 'request-2' })
     await openLocation({ gameId: 'g1' })
+    await getTask({ taskId: 'task-1' })
+    await getRequest({ requestId: 'request-1' })
     expect(mockedInvoke.mock.calls.map(([command]) => command)).toEqual([
       'list_games',
       'begin_edit',
@@ -146,6 +154,8 @@ describe('IPC 命令映射与入参', () => {
       'unlink_game',
       'launch_game',
       'open_location',
+      'get_task',
+      'get_request',
     ])
     expect(mockedInvoke.mock.calls.every(([, args]) => Object.keys(args ?? {}).join() === 'input')).toBe(true)
   })

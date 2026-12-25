@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import ActionDialog from './components/ActionDialog.vue'
 import GameDetail from './components/GameDetail.vue'
 import GameEditor from './components/GameEditor.vue'
@@ -7,11 +8,18 @@ import GameList from './components/GameList.vue'
 import StorageDialog from './components/StorageDialog.vue'
 import TaskStrip from './components/TaskStrip.vue'
 import * as ipc from './ipc/client'
-import type { GameDetail as GameDetailModel, GameSummary, TaskView } from './ipc/contracts'
+import type {
+  GameDetail as GameDetailModel,
+  GameSummary,
+  TaskChangedEvent,
+  TaskView,
+} from './ipc/contracts'
 import { createLibraryStore } from './state/library'
+import { createTaskStore } from './state/tasks'
 
 const store = createLibraryStore()
 const { state } = store
+const taskStore = createTaskStore({ getTask: (taskId) => ipc.getTask({ taskId }) })
 
 const editor = ref<{ key: number; gameId: string | null; game: GameDetailModel | null } | null>(null)
 const unlinkTarget = ref<{ gameId: string; name: string } | null>(null)
@@ -24,9 +32,11 @@ const selectedGame = computed<GameSummary | null>(() =>
 const selectedDetail = computed<GameDetailModel | null>(() =>
   state.selectedGameId ? (state.detailsById[state.selectedGameId] ?? null) : null,
 )
+const allTasks = computed<TaskView[]>(() => Object.values(taskStore.state.tasksById))
 const activeTasks = computed<TaskView[]>(() =>
-  Object.values(state.tasksById).filter((task) => task.state !== 'FINISHED'),
+  allTasks.value.filter((task) => task.state !== 'FINISHED'),
 )
+let unlistenTasks: UnlistenFn | null = null
 const storageLabel = computed(() => {
   switch (state.storage.state) {
     case 'CONNECTED':
@@ -41,8 +51,23 @@ const storageLabel = computed(() => {
 })
 
 onMounted(async () => {
-  await store.load()
+  // 先发起事件订阅，再拉取快照；taskStore 按 taskId + seq 合并，缺失序号会重新核对。
+  const subscription = listen<TaskChangedEvent>('taskChanged', (event) => {
+    void taskStore.applyEvent(event.payload)
+  }).catch(() => null)
+  await reloadLibrary()
+  unlistenTasks = await subscription
 })
+
+onBeforeUnmount(() => {
+  unlistenTasks?.()
+})
+
+async function reloadLibrary() {
+  const boot = await store.load()
+  if (boot) taskStore.applyBootstrap(boot.tasks)
+  return boot
+}
 
 async function openAdd(): Promise<void> {
   store.setNotice(null)
@@ -60,7 +85,7 @@ async function openEdit(gameId: string): Promise<void> {
 
 async function onSaved(gameId: string): Promise<void> {
   editor.value = null
-  await store.load()
+  await reloadLibrary()
   await store.selectGame(gameId)
   store.setNotice('游戏已保存到本地库')
 }
@@ -96,7 +121,7 @@ async function confirmUnlink(): Promise<void> {
     await ipc.unlinkGame({ gameId: target.gameId, requestId: ipc.createRequestId() })
     store.forgetGame(target.gameId)
     unlinkTarget.value = null
-    await store.load()
+    await reloadLibrary()
     store.setNotice(`已将“${target.name}”移出列表；游戏文件和存档没有被删除`)
   } catch (error) {
     store.setNotice(ipc.errorText(error))
@@ -149,7 +174,7 @@ async function confirmUnlink(): Promise<void> {
       <h1>无法读取本地游戏库</h1>
       <p>{{ state.fatalError }}</p>
       <p class="muted">为避免覆盖已有数据，GameHub 没有创建空库。请修复或恢复数据文件后重试。</p>
-      <button class="btn btn-primary" type="button" @click="store.load()">重试读取</button>
+      <button class="btn btn-primary" type="button" @click="reloadLibrary()">重试读取</button>
     </main>
 
     <main v-else-if="!state.gameOrder.length" class="empty-library">
@@ -189,7 +214,7 @@ async function confirmUnlink(): Promise<void> {
         @change-icon="openEdit"
       />
       <section class="detail-pane" aria-live="polite">
-        <TaskStrip v-if="activeTasks.length" :tasks="activeTasks" />
+        <TaskStrip v-if="allTasks.length" :tasks="allTasks" />
         <div v-if="state.detailLoadingId === state.selectedGameId && !selectedDetail" class="detail-loading">
           <div class="skeleton skeleton-hero"></div>
           <div class="skeleton skeleton-line wide"></div>

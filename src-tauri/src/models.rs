@@ -498,6 +498,18 @@ pub struct OpenLocationResult {
     pub opened: bool,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetTaskInput {
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetRequestInput {
+    pub request_id: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
