@@ -26,14 +26,16 @@ use crate::jobs::{
 use crate::models::*;
 use crate::saves::clear::{clear_local, undo_clear, ExclusiveOpenProbe, RecoveryToken};
 use crate::saves::codes as save_codes;
-use crate::saves::manifest::{parse_manifest, SnapshotFile, ARCHIVE_FILE_NAME, MANIFEST_FILE_NAME};
+use crate::saves::manifest::{
+    parse_manifest, SnapshotFile, SnapshotManifest, ARCHIVE_FILE_NAME, MANIFEST_FILE_NAME,
+};
 use crate::saves::package::{
     create_snapshot, stage_package, verify_package, verify_staged, SnapshotMeta, StagedSnapshot,
 };
 use crate::saves::restore::{
     execute_restore, inspect_restore_journal, preview_restore, read_restore_journal,
-    recover_restore, DirectoryStrategy, JournalRecord, RestoreAction, RestoreJournalState,
-    RestorePlan, RestoreTarget,
+    recover_restore, verify_restore_result, DirectoryStrategy, JournalRecord, RestoreAction,
+    RestoreJournalState, RestorePlan, RestoreTarget,
 };
 use crate::saves::scan::{scan_roots, ScannedSave};
 use crate::saves::util::{join_relative_path, sha256_bytes, SaveLimits};
@@ -1223,8 +1225,10 @@ impl AppService {
         }
     }
 
-    /// 安全取消：只允许没有在途副作用、没有未写回业务状态的保守任务。
-    /// 任何存在步骤意图、正在执行或仍需“继续剩余安全步骤”的任务都明确拒绝，不谎报已取消。
+    /// 安全取消：只允许没有任何步骤记录的 CHECKING 任务（重启后还没开始任何步骤）。
+    /// `begin_step` 先于任何文件/进程副作用落盘，所以 `steps.is_empty()` 才能证明没有已发生
+    /// 的副作用、也没有待写回的业务状态。已有 Completed/Failed 步骤（例如 CLEAR 已清文件但
+    /// 还没写 `saveState=NEW_GAME`、RESTORE/UNDO 已应用）必须交给 resumeTask 收尾，不能取消。
     pub fn cancel_task(&mut self, input: TaskIdInput) -> AppResult<TaskView> {
         self.reap_processes();
         self.check_ready()?;
@@ -1257,6 +1261,11 @@ impl AppService {
                 if has_open_step {
                     return Err(cannot_cancel(
                         "任务存在“意图已记录、结果未确认”的步骤，必须先用 resumeTask 核对；不会把它标成已取消",
+                    ));
+                }
+                if !log.steps.is_empty() {
+                    return Err(cannot_cancel(
+                        "任务已有完成或已记录的步骤（文件可能已被清空/恢复/撤销，或还有状态待写回），不能取消；请用 resumeTask 核对并完成剩余安全步骤",
                     ));
                 }
                 let event =
@@ -1958,7 +1967,8 @@ fn execute_restore_action(
         .rev()
         .any(|step| step.kind == KIND_RESTORE && step.status == StepStatus::Completed)
     {
-        return finish_restore_remaining(service, store, task_id, action, &game_id, emit);
+        // 步骤结果已落盘但进程在状态写回前中断：重启后写 saveState 前必须重新核对最终文件事实。
+        return finish_restore_remaining(service, store, task_id, action, &game_id, true, emit);
     }
 
     let data_dir = match read_data_dir(service) {
@@ -2036,7 +2046,8 @@ fn execute_restore_action(
                 ..StepOutcome::default()
             };
             complete_step(store, task_id, &step_id, step_outcome, emit)?;
-            finish_restore_remaining(service, store, task_id, action, &game_id, emit)
+            // 刚由 execute_restore 内部核对过恢复结果，这里不重复全量哈希；状态写回后即成功。
+            finish_restore_remaining(service, store, task_id, action, &game_id, false, emit)
         }
         Err(error) if is_rollback_incomplete(&error) => {
             // 目标可能部分改动或回滚未完成：保留步骤意图与回滚日志，等 resumeTask 先核对/回滚。
@@ -2059,8 +2070,21 @@ fn finish_restore_remaining(
     task_id: &str,
     action: JobAction,
     game_id: &str,
+    verify_final: bool,
     emit: &mut dyn FnMut(TaskChangedEvent),
 ) -> AppResult<()> {
+    if verify_final {
+        // 重启后已标记 Completed 的恢复步骤：只读核对目标文件仍等于清单，绝不重放恢复。
+        let verified = (|| -> AppResult<()> {
+            let data_dir = read_data_dir(service)?;
+            let log = store.get_task_log(task_id)?;
+            let preview = restore_preview_from_task(&data_dir, &log.accepted.options)?;
+            verify_committed_restore_facts(&data_dir, game_id, &preview)
+        })();
+        if let Err(error) = verified {
+            return fail_completed_restore_verification(store, task_id, error, emit);
+        }
+    }
     let stored = match read_stored_game(service, game_id) {
         Ok(stored) => stored,
         Err(error) => return finish_failed_with(store, task_id, error, emit),
@@ -2404,11 +2428,13 @@ fn verify_open_step(
                 }
             };
             match summary.state {
-                RestoreJournalState::Committed => complete_restored_step_from_journal(
+                RestoreJournalState::Committed => complete_committed_restore_from_journal(
                     store,
-                    &task_id,
-                    &step.step_id,
+                    log,
+                    step,
                     &rollback_dir,
+                    &data_dir,
+                    &game_id,
                     emit,
                 ),
                 RestoreJournalState::RolledBack => {
@@ -2428,11 +2454,13 @@ fn verify_open_step(
                 RestoreJournalState::Applying | RestoreJournalState::RollbackIncomplete => {
                     match recover_restore(&rollback_dir) {
                         Ok(recovery) if recovery.already_committed => {
-                            complete_restored_step_from_journal(
+                            complete_committed_restore_from_journal(
                                 store,
-                                &task_id,
-                                &step.step_id,
+                                log,
+                                step,
                                 &rollback_dir,
+                                &data_dir,
+                                &game_id,
                                 emit,
                             )
                         }
@@ -2552,6 +2580,134 @@ fn verify_open_step(
             emit,
         ),
     }
+}
+
+/// 从已受理任务的 options 中取回不可变差异预览（previewId + previewDigest 仍须一致）。
+fn restore_preview_from_task(data_dir: &Path, options: &Value) -> AppResult<RestorePlan> {
+    let preview_id = options
+        .get("previewId")
+        .and_then(Value::as_str)
+        .filter(|value| is_safe_segment(value))
+        .ok_or_else(|| preview_error("任务缺少有效的恢复预览标识，无法核对该恢复结果"))?;
+    let preview_digest = options
+        .get("previewDigest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| preview_error("任务缺少恢复预览摘要，无法核对该恢复结果"))?;
+    load_restore_preview(data_dir, preview_id, preview_digest)
+}
+
+/// 读取恢复来源的本地快照清单，并确认它没有被替换（摘要必须等于计划/预览记录的 manifestSha256）。
+fn load_restore_manifest(
+    data_dir: &Path,
+    game_id: &str,
+    preview: &RestorePlan,
+) -> AppResult<SnapshotManifest> {
+    let dir = snapshot_dir(data_dir, game_id, &preview.snapshot_id);
+    let manifest_bytes = fs::read(dir.join(MANIFEST_FILE_NAME)).map_err(|error| {
+        api_error(
+            ERR_SNAPSHOT_NOT_FOUND,
+            format!("无法读取本地快照清单: {error}"),
+            "REPLAN",
+        )
+    })?;
+    if sha256_bytes(&manifest_bytes) != preview.manifest_sha256 {
+        return Err(api_error(
+            save_codes::RESTORE_PLAN_MISMATCH,
+            "本地快照清单在预检后发生变化（摘要不同），无法核对恢复结果",
+            "REPLAN",
+        ));
+    }
+    let manifest = parse_manifest(&manifest_bytes, &SaveLimits::default())?;
+    if manifest.game_id != game_id || manifest.snapshot_id != preview.snapshot_id {
+        return Err(api_error(
+            save_codes::RESTORE_PLAN_MISMATCH,
+            "恢复计划与本地快照清单不一致，无法核对恢复结果",
+            "REPLAN",
+        ));
+    }
+    Ok(manifest)
+}
+
+/// 只读最终事实核验：按清单/计划的目标映射逐文件核对，绝不写文件、绝不重放恢复。
+fn verify_committed_restore_facts(
+    data_dir: &Path,
+    game_id: &str,
+    preview: &RestorePlan,
+) -> AppResult<()> {
+    let manifest = load_restore_manifest(data_dir, game_id, preview)?;
+    verify_restore_result(preview, &manifest)
+}
+
+/// 在途步骤（Intent）已提交 WAL 但最终事实不再等于快照：关闭步骤并结束为失败（可查询）。
+fn fail_restore_intent_verification(
+    store: &JobStore,
+    task_id: &str,
+    step_id: &str,
+    error: ApiError,
+    emit: &mut dyn FnMut(TaskChangedEvent),
+) -> AppResult<()> {
+    let error = api_error(
+        error.code.as_str(),
+        format!(
+            "重启后核对已提交的恢复结果失败：{}。不会再次写入目标文件，也不会把存档状态写为 LOCAL；请按当前实际文件重新预检",
+            error.message
+        ),
+        "REPLAN",
+    )
+    .with_task_id(Some(task_id.to_owned()));
+    let outcome = StepOutcome {
+        failed_items: vec!["RESTORE_VERIFY_FINAL".to_owned()],
+        detail: Some(json!({
+            "finalVerification": "FAILED",
+            "restoredFiles": 0,
+            "rolledBack": false,
+            "stateWritten": false,
+        })),
+        ..StepOutcome::default()
+    };
+    fail_step_then_finish(store, task_id, step_id, outcome, error, emit)
+}
+
+/// 已记录的 Completed 恢复步骤在重启后核对失败：不写 saveState，结束为失败并保留原错误信息。
+fn fail_completed_restore_verification(
+    store: &JobStore,
+    task_id: &str,
+    error: ApiError,
+    emit: &mut dyn FnMut(TaskChangedEvent),
+) -> AppResult<()> {
+    let error = api_error(
+        error.code.as_str(),
+        format!(
+            "重启后核对已完成的恢复结果失败：{}。不会再次写入目标文件，也不会把存档状态写为 LOCAL；请按当前实际文件重新预检",
+            error.message
+        ),
+        "REPLAN",
+    )
+    .with_task_id(Some(task_id.to_owned()));
+    mark_waiting_user(store, task_id, error, emit)?;
+    finish_failed(store, task_id, emit)
+}
+
+/// WAL 状态为 Committed（或恢复流程确认已提交）时，先只读核对目标文件仍是清单内容，
+/// 通过后才补记步骤完成；不通过则失败结束且不写 saveState、不重放恢复。
+fn complete_committed_restore_from_journal(
+    store: &JobStore,
+    log: &TaskLogView,
+    step: &StepRecord,
+    rollback_dir: &Path,
+    data_dir: &Path,
+    game_id: &str,
+    emit: &mut dyn FnMut(TaskChangedEvent),
+) -> AppResult<()> {
+    let task_id = log.task.task_id.as_str();
+    let verified = (|| -> AppResult<()> {
+        let preview = restore_preview_from_task(data_dir, &log.accepted.options)?;
+        verify_committed_restore_facts(data_dir, game_id, &preview)
+    })();
+    if let Err(error) = verified {
+        return fail_restore_intent_verification(store, task_id, &step.step_id, error, emit);
+    }
+    complete_restored_step_from_journal(store, task_id, &step.step_id, rollback_dir, emit)
 }
 
 fn complete_restored_step_from_journal(
@@ -4131,5 +4287,660 @@ mod tests {
             })
             .unwrap();
         assert!(accepted.created);
+    }
+
+    /// 造出“清空后从快照恢复、WAL 已 Committed、步骤仍为 Intent、重启后可用 resumeTask 核对”的现场。
+    fn setup_committed_restore_after_clear(
+        fx: &Fixture,
+        request_id: &str,
+    ) -> (String, String, PathBuf) {
+        let (snapshot_id, backup_task) = fx.backup_now();
+        assert!(backup_task.error.is_none());
+        let clear_plan = fx.plan("CLEAR_LOCAL", None, None).unwrap();
+        let clear_task = fx.run(
+            &clear_plan,
+            &format!("req-clear-setup-{}", Uuid::new_v4()),
+            &["CLEAR_LOCAL"],
+        );
+        assert!(
+            clear_task.error.is_none(),
+            "setup clear failed: {:?}",
+            clear_task.error
+        );
+        assert_eq!(
+            list_summary(&fx.service, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+
+        let plan = fx.plan("RESTORE", Some(&snapshot_id), None).unwrap();
+        let preview_id = plan
+            .plan
+            .options
+            .get("previewId")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned();
+        let digest = plan
+            .plan
+            .options
+            .get("previewDigest")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned();
+        let accepted = fx.accept(&plan, request_id, &["REPLACE_LOCAL"]).unwrap();
+        let task_id = accepted.task.task_id.clone();
+        let preview = load_restore_preview(&fx.data_dir, &preview_id, &digest).unwrap();
+        let staged =
+            ensure_staged_snapshot(&fx.data_dir, &fx.game_id, &preview_id, &preview).unwrap();
+        let rollback_dir = fx.data_dir.join("rollback").join(&task_id);
+        {
+            let store = fx.service.lock().unwrap().job_store().unwrap();
+            store
+                .begin_step(
+                    &task_id,
+                    "restore-files-1",
+                    KIND_RESTORE,
+                    Some(json!({
+                        "previewId": preview_id,
+                        "snapshotId": snapshot_id,
+                        "rollbackDir": rollback_dir.to_string_lossy(),
+                    })),
+                    Utc::now(),
+                )
+                .unwrap();
+        }
+        execute_restore(&preview, &staged, &rollback_dir).unwrap();
+        (task_id, snapshot_id, rollback_dir)
+    }
+
+    #[test]
+    fn cancel_refuses_checking_clear_with_completed_step_and_resume_only_writes_state() {
+        let fx = Fixture::new(&[("a.dat", b"one"), ("b.dat", b"two")]);
+        let plan = fx.plan("CLEAR_LOCAL", None, None).unwrap();
+        let accepted = fx
+            .accept(&plan, "req-cancel-completed-clear", &["CLEAR_LOCAL"])
+            .unwrap();
+        let task_id = accepted.task.task_id.clone();
+        // 模拟 worker：清空成功且 complete_step 已落盘，但在写 saveState=NEW_GAME 前进程崩溃。
+        let stored = {
+            let mut guard = fx.service.lock().unwrap();
+            guard.reap_processes();
+            guard.stored_game(&fx.game_id).unwrap()
+        };
+        let recovery_root = recovery_dir(&fx.data_dir, &fx.game_id);
+        let result = {
+            let store = fx.service.lock().unwrap().job_store().unwrap();
+            store
+                .begin_step(
+                    &task_id,
+                    "clear-local-files-1",
+                    KIND_CLEAR,
+                    Some(json!({
+                        "gameId": fx.game_id,
+                        "recoveryRoot": recovery_root.to_string_lossy(),
+                    })),
+                    Utc::now(),
+                )
+                .unwrap();
+            let mut probe = ExclusiveOpenProbe;
+            clear_local(
+                &stored.roots,
+                &recovery_root,
+                &SaveLimits::default(),
+                &mut probe,
+            )
+            .unwrap()
+        };
+        write_recovery_sidecar(&result.backup_dir, &task_id, &fx.game_id).unwrap();
+        {
+            let store = fx.service.lock().unwrap().job_store().unwrap();
+            store
+                .complete_step(
+                    &task_id,
+                    "clear-local-files-1",
+                    StepOutcome {
+                        retained_items: vec![result.token.as_str().to_owned()],
+                        removed_bytes: result.cleared_bytes,
+                        ..StepOutcome::default()
+                    },
+                    Utc::now(),
+                )
+                .unwrap();
+        }
+        assert!(!fx.saves.join("a.dat").exists());
+
+        let reopened = fx.reopen();
+        let checking = get_task_view(&reopened, &task_id);
+        assert_eq!(checking.state, TaskState::Checking);
+        let log_before = reopened
+            .lock()
+            .unwrap()
+            .job_store()
+            .unwrap()
+            .get_task_log(&task_id)
+            .unwrap();
+        assert_eq!(log_before.steps.len(), 1);
+        assert_eq!(log_before.steps[0].status, StepStatus::Completed);
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::Local
+        );
+
+        // 已有 Completed 副作用步骤：取消必须被拒，任务保持 CHECKING，状态不被误写。
+        let refused = reopened
+            .lock()
+            .unwrap()
+            .cancel_task(TaskIdInput {
+                task_id: task_id.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, ERR_TASK_CANNOT_CANCEL);
+        assert_eq!(
+            get_task_view(&reopened, &task_id).state,
+            TaskState::Checking
+        );
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::Local
+        );
+
+        // resume 只把 saveState 写回 NEW_GAME 并结束，不再次清空/生成第二份恢复包。
+        let mut events = Vec::new();
+        resume_action_task(&reopened, &task_id, &mut |event| events.push(event));
+        let finished = get_task_view(&reopened, &task_id);
+        assert_eq!(finished.state, TaskState::Finished);
+        assert!(
+            finished.error.is_none(),
+            "state-only resume must succeed: {:?}",
+            finished.error
+        );
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+        assert_eq!(
+            detail(&reopened, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+        assert!(!fx.saves.join("a.dat").exists());
+        assert!(!fx.saves.join("b.dat").exists());
+        let bundles = scan_recovery_bundles(&recovery_root);
+        assert_eq!(bundles.len(), 1, "resume 不能再次清空生成第二份恢复包");
+        let log_after = reopened
+            .lock()
+            .unwrap()
+            .job_store()
+            .unwrap()
+            .get_task_log(&task_id)
+            .unwrap();
+        assert_eq!(log_after.steps.len(), 1);
+        assert_eq!(log_after.steps[0].status, StepStatus::Completed);
+        let result = finished.result.clone().unwrap();
+        assert_eq!(
+            result.completed_steps,
+            vec!["clear-local-files-1".to_owned()]
+        );
+        assert_eq!(result.removed_bytes, 6);
+    }
+
+    #[test]
+    fn cancel_refuses_checking_restore_with_completed_step_and_resume_verifies_then_writes_state() {
+        let fx = Fixture::new(&[("a.dat", b"one")]);
+        let (snapshot_id, _) = fx.backup_now();
+        let clear_plan = fx.plan("CLEAR_LOCAL", None, None).unwrap();
+        let clear_task = fx.run(
+            &clear_plan,
+            &format!("req-clear-{}", Uuid::new_v4()),
+            &["CLEAR_LOCAL"],
+        );
+        assert!(clear_task.error.is_none());
+        assert_eq!(
+            list_summary(&fx.service, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+
+        let plan = fx.plan("RESTORE", Some(&snapshot_id), None).unwrap();
+        let preview_id = plan
+            .plan
+            .options
+            .get("previewId")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned();
+        let digest = plan
+            .plan
+            .options
+            .get("previewDigest")
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned();
+        let accepted = fx
+            .accept(&plan, "req-completed-restore", &["REPLACE_LOCAL"])
+            .unwrap();
+        let task_id = accepted.task.task_id.clone();
+        let preview = load_restore_preview(&fx.data_dir, &preview_id, &digest).unwrap();
+        let staged =
+            ensure_staged_snapshot(&fx.data_dir, &fx.game_id, &preview_id, &preview).unwrap();
+        let rollback_dir = fx.data_dir.join("rollback").join(&task_id);
+        {
+            let store = fx.service.lock().unwrap().job_store().unwrap();
+            store
+                .begin_step(
+                    &task_id,
+                    "restore-files-1",
+                    KIND_RESTORE,
+                    Some(json!({
+                        "previewId": preview_id,
+                        "snapshotId": snapshot_id,
+                        "rollbackDir": rollback_dir.to_string_lossy(),
+                    })),
+                    Utc::now(),
+                )
+                .unwrap();
+        }
+        let outcome = execute_restore(&preview, &staged, &rollback_dir).unwrap();
+        {
+            let store = fx.service.lock().unwrap().job_store().unwrap();
+            store
+                .complete_step(
+                    &task_id,
+                    "restore-files-1",
+                    StepOutcome {
+                        restored_files: outcome.restored_files,
+                        removed_bytes: outcome.removed_bytes,
+                        ..StepOutcome::default()
+                    },
+                    Utc::now(),
+                )
+                .unwrap();
+        }
+        assert_eq!(fs::read(fx.saves.join("a.dat")).unwrap(), b"one");
+
+        let reopened = fx.reopen();
+        let checking = get_task_view(&reopened, &task_id);
+        assert_eq!(checking.state, TaskState::Checking);
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+        let refused = reopened
+            .lock()
+            .unwrap()
+            .cancel_task(TaskIdInput {
+                task_id: task_id.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, ERR_TASK_CANNOT_CANCEL);
+        assert_eq!(
+            get_task_view(&reopened, &task_id).state,
+            TaskState::Checking
+        );
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+
+        // resume 先只读核对最终文件事实，再写 LOCAL 并成功；不重放恢复。
+        let mut events = Vec::new();
+        resume_action_task(&reopened, &task_id, &mut |event| events.push(event));
+        let finished = get_task_view(&reopened, &task_id);
+        assert_eq!(finished.state, TaskState::Finished);
+        assert!(
+            finished.error.is_none(),
+            "completed restore resume must succeed after verification: {:?}",
+            finished.error
+        );
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::Local
+        );
+        assert_eq!(fs::read(fx.saves.join("a.dat")).unwrap(), b"one");
+        let journal = read_restore_journal(&rollback_dir).unwrap();
+        assert_eq!(
+            journal
+                .iter()
+                .filter(|record| matches!(record, JournalRecord::Begin { .. }))
+                .count(),
+            1,
+            "不能出现第二次恢复的 WAL"
+        );
+        let log = reopened
+            .lock()
+            .unwrap()
+            .job_store()
+            .unwrap()
+            .get_task_log(&task_id)
+            .unwrap();
+        assert_eq!(log.steps.len(), 1);
+        assert_eq!(log.steps[0].status, StepStatus::Completed);
+    }
+
+    #[test]
+    fn cancel_refuses_checking_undo_with_completed_step_and_resume_only_writes_state() {
+        let fx = Fixture::new(&[("a.dat", b"one")]);
+        let clear_plan = fx.plan("CLEAR_LOCAL", None, None).unwrap();
+        let clear_task = fx.run(&clear_plan, "req-clear-undo", &["CLEAR_LOCAL"]);
+        assert!(clear_task.error.is_none());
+        let recovery_id = clear_task.result.clone().unwrap().retained_items[0].clone();
+        assert_eq!(
+            list_summary(&fx.service, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+        let undo_plan = fx
+            .plan(
+                "UNDO_CLEAR",
+                None,
+                Some(json!({ "recoveryId": recovery_id })),
+            )
+            .unwrap();
+        let accepted = fx.accept(&undo_plan, "req-undo-completed", &[]).unwrap();
+        let task_id = accepted.task.task_id.clone();
+        let recovery_root = recovery_dir(&fx.data_dir, &fx.game_id);
+        {
+            let store = fx.service.lock().unwrap().job_store().unwrap();
+            store
+                .begin_step(
+                    &task_id,
+                    "undo-clear-restore-1",
+                    KIND_UNDO,
+                    Some(json!({
+                        "recoveryId": recovery_id,
+                        "recoveryRoot": recovery_root.to_string_lossy(),
+                        "gameId": fx.game_id,
+                    })),
+                    Utc::now(),
+                )
+                .unwrap();
+        }
+        let token = RecoveryToken::parse(&recovery_id).unwrap();
+        let undo_result = undo_clear(&recovery_root, &token).unwrap();
+        {
+            let store = fx.service.lock().unwrap().job_store().unwrap();
+            store
+                .complete_step(
+                    &task_id,
+                    "undo-clear-restore-1",
+                    StepOutcome {
+                        restored_files: undo_result.restored_files,
+                        ..StepOutcome::default()
+                    },
+                    Utc::now(),
+                )
+                .unwrap();
+        }
+        assert_eq!(fs::read(fx.saves.join("a.dat")).unwrap(), b"one");
+        assert_eq!(
+            list_summary(&fx.service, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+
+        let reopened = fx.reopen();
+        assert_eq!(
+            get_task_view(&reopened, &task_id).state,
+            TaskState::Checking
+        );
+        let refused = reopened
+            .lock()
+            .unwrap()
+            .cancel_task(TaskIdInput {
+                task_id: task_id.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, ERR_TASK_CANNOT_CANCEL);
+        assert_eq!(
+            get_task_view(&reopened, &task_id).state,
+            TaskState::Checking
+        );
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+
+        let mut events = Vec::new();
+        resume_action_task(&reopened, &task_id, &mut |event| events.push(event));
+        let finished = get_task_view(&reopened, &task_id);
+        assert_eq!(finished.state, TaskState::Finished);
+        assert!(
+            finished.error.is_none(),
+            "undo resume must succeed after verification: {:?}",
+            finished.error
+        );
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::Local
+        );
+        assert_eq!(fs::read(fx.saves.join("a.dat")).unwrap(), b"one");
+        let log = reopened
+            .lock()
+            .unwrap()
+            .job_store()
+            .unwrap()
+            .get_task_log(&task_id)
+            .unwrap();
+        assert_eq!(log.steps.len(), 1);
+        assert_eq!(log.steps[0].status, StepStatus::Completed);
+        assert!(recovery_root.join(&recovery_id).exists());
+    }
+
+    #[test]
+    fn resume_rejects_committed_restore_when_restored_file_was_deleted_after_commit() {
+        let fx = Fixture::new(&[("a.dat", b"one"), ("b.dat", b"two")]);
+        let (task_id, _snapshot_id, rollback_dir) =
+            setup_committed_restore_after_clear(&fx, "req-committed-deleted");
+        assert_eq!(fs::read(fx.saves.join("a.dat")).unwrap(), b"one");
+        assert_eq!(
+            list_summary(&fx.service, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+
+        let reopened = fx.reopen();
+        assert_eq!(
+            get_task_view(&reopened, &task_id).state,
+            TaskState::Checking
+        );
+        let journal_before = read_restore_journal(&rollback_dir).unwrap();
+        assert!(journal_before
+            .iter()
+            .any(|record| matches!(record, JournalRecord::Committed { .. })));
+        // WAL 已提交之后，目标文件被删除（普通文件变化，不需要伪造快照）。
+        fs::remove_file(fx.saves.join("a.dat")).unwrap();
+
+        let mut events = Vec::new();
+        resume_action_task(&reopened, &task_id, &mut |event| events.push(event));
+        let finished = get_task_view(&reopened, &task_id);
+        assert_eq!(finished.state, TaskState::Finished);
+        let error = finished
+            .error
+            .clone()
+            .expect("deleted restored file must fail final verification");
+        assert_eq!(error.code, save_codes::RESTORE_VERIFY_FAILED);
+        assert_eq!(error.next, "REPLAN");
+        let result = finished.result.clone().unwrap();
+        assert!(result
+            .failed_items
+            .contains(&"RESTORE_VERIFY_FINAL".to_owned()));
+        assert_eq!(result.completed_steps, Vec::<String>::new());
+        assert_eq!(result.restored_files, 0);
+
+        // 不得写 LOCAL、不得重写用户文件、不得重放恢复。
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+        assert_eq!(
+            detail(&reopened, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+        assert!(!fx.saves.join("a.dat").exists());
+        assert_eq!(fs::read(fx.saves.join("b.dat")).unwrap(), b"two");
+        let journal_after = read_restore_journal(&rollback_dir).unwrap();
+        assert_eq!(
+            journal_after
+                .iter()
+                .filter(|record| matches!(record, JournalRecord::Begin { .. }))
+                .count(),
+            1,
+            "失败核对后不能再次执行恢复"
+        );
+        let log = reopened
+            .lock()
+            .unwrap()
+            .job_store()
+            .unwrap()
+            .get_task_log(&task_id)
+            .unwrap();
+        assert_eq!(log.steps.len(), 1);
+        assert_eq!(log.steps[0].status, StepStatus::Failed);
+        assert_eq!(
+            log.steps[0].outcome.as_ref().unwrap().failed_items,
+            vec!["RESTORE_VERIFY_FINAL".to_owned()]
+        );
+        // 终态之后 resumeTask 不能再重跑。
+        let again = reopened
+            .lock()
+            .unwrap()
+            .prepare_resume(&TaskIdInput {
+                task_id: task_id.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(again.code, jobs::ERR_TASK_STATE_CONFLICT);
+    }
+
+    #[test]
+    fn resume_rejects_committed_restore_when_restored_file_was_modified_after_commit() {
+        let fx = Fixture::new(&[("a.dat", b"one"), ("b.dat", b"two")]);
+        let (task_id, _snapshot_id, rollback_dir) =
+            setup_committed_restore_after_clear(&fx, "req-committed-modified");
+        let reopened = fx.reopen();
+        assert_eq!(
+            get_task_view(&reopened, &task_id).state,
+            TaskState::Checking
+        );
+        // WAL 已提交之后，用户/游戏写入了另一版内容（长度与摘要都不同）。
+        write_file(&fx.saves, "a.dat", b"user-new-progress");
+        let expected_bytes = fs::read(fx.saves.join("a.dat")).unwrap();
+
+        let mut events = Vec::new();
+        resume_action_task(&reopened, &task_id, &mut |event| events.push(event));
+        let finished = get_task_view(&reopened, &task_id);
+        assert_eq!(finished.state, TaskState::Finished);
+        let error = finished
+            .error
+            .clone()
+            .expect("modified restored file must fail final verification");
+        assert_eq!(error.code, save_codes::RESTORE_VERIFY_FAILED);
+        assert!(error.message.contains("指纹不匹配"), "{}", error.message);
+        let result = finished.result.clone().unwrap();
+        assert!(result
+            .failed_items
+            .contains(&"RESTORE_VERIFY_FINAL".to_owned()));
+        assert_eq!(result.completed_steps, Vec::<String>::new());
+        // 不覆盖用户新内容、不写 LOCAL、不重放恢复。
+        assert_eq!(fs::read(fx.saves.join("a.dat")).unwrap(), expected_bytes);
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+        assert_eq!(fs::read(fx.saves.join("b.dat")).unwrap(), b"two");
+        let journal_after = read_restore_journal(&rollback_dir).unwrap();
+        assert_eq!(
+            journal_after
+                .iter()
+                .filter(|record| matches!(record, JournalRecord::Begin { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn resume_rejects_committed_restore_when_restored_file_became_a_directory() {
+        let fx = Fixture::new(&[("a.dat", b"one")]);
+        let (task_id, _snapshot_id, _rollback_dir) =
+            setup_committed_restore_after_clear(&fx, "req-committed-type-change");
+        let reopened = fx.reopen();
+        assert_eq!(
+            get_task_view(&reopened, &task_id).state,
+            TaskState::Checking
+        );
+        // 类型变化：已恢复文件的位置被替换成同名目录。
+        fs::remove_file(fx.saves.join("a.dat")).unwrap();
+        fs::create_dir(fx.saves.join("a.dat")).unwrap();
+        fs::write(fx.saves.join("a.dat").join("junk.txt"), b"junk").unwrap();
+
+        let mut events = Vec::new();
+        resume_action_task(&reopened, &task_id, &mut |event| events.push(event));
+        let finished = get_task_view(&reopened, &task_id);
+        assert_eq!(finished.state, TaskState::Finished);
+        let error = finished
+            .error
+            .clone()
+            .expect("type change must fail final verification");
+        assert!(
+            error.code == save_codes::RESTORE_TARGET_KIND_MISMATCH
+                || error.code == save_codes::RESTORE_TARGET_CONFLICT
+                || error.code == save_codes::RESTORE_VERIFY_FAILED,
+            "unexpected code {}",
+            error.code
+        );
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+        assert!(fx.saves.join("a.dat").is_dir());
+        assert_eq!(
+            fs::read(fx.saves.join("a.dat").join("junk.txt")).unwrap(),
+            b"junk"
+        );
+    }
+
+    #[test]
+    fn resume_accepts_committed_restore_when_targets_still_match_after_clear() {
+        let fx = Fixture::new(&[("a.dat", b"one")]);
+        let (task_id, _snapshot_id, rollback_dir) =
+            setup_committed_restore_after_clear(&fx, "req-committed-ok");
+        let reopened = fx.reopen();
+        assert_eq!(
+            get_task_view(&reopened, &task_id).state,
+            TaskState::Checking
+        );
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::NewGame
+        );
+        let mut events = Vec::new();
+        resume_action_task(&reopened, &task_id, &mut |event| events.push(event));
+        let finished = get_task_view(&reopened, &task_id);
+        assert_eq!(finished.state, TaskState::Finished);
+        assert!(
+            finished.error.is_none(),
+            "unchanged committed restore must still succeed: {:?}",
+            finished.error
+        );
+        let result = finished.result.clone().unwrap();
+        assert_eq!(result.restored_files, 1);
+        assert!(result.failed_items.is_empty());
+        assert_eq!(
+            list_summary(&reopened, &fx.game_id).save_state,
+            SaveState::Local
+        );
+        assert_eq!(fs::read(fx.saves.join("a.dat")).unwrap(), b"one");
+        let journal = read_restore_journal(&rollback_dir).unwrap();
+        assert_eq!(
+            journal
+                .iter()
+                .filter(|record| matches!(record, JournalRecord::Begin { .. }))
+                .count(),
+            1,
+            "正例也只能执行一次恢复"
+        );
+        let log = reopened
+            .lock()
+            .unwrap()
+            .job_store()
+            .unwrap()
+            .get_task_log(&task_id)
+            .unwrap();
+        assert_eq!(log.steps.len(), 1);
+        assert_eq!(log.steps[0].status, StepStatus::Completed);
     }
 }

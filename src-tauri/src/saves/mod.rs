@@ -47,10 +47,10 @@ pub use package::{
 };
 pub use restore::{
     execute_restore, execute_restore_with_hooks, inspect_restore_journal, preview_restore,
-    read_restore_journal, recover_restore, recover_restore_with_hooks, DirectoryStrategy,
-    JournalRecord, NoopRestoreHooks, RestoreAction, RestoreCheckpoint, RestoreHooks, RestoreItem,
-    RestoreJournalState, RestoreJournalSummary, RestoreOutcome, RestorePlan, RestoreRecovery,
-    RestoreTarget, RollbackBackup,
+    read_restore_journal, recover_restore, recover_restore_with_hooks, verify_restore_result,
+    DirectoryStrategy, JournalRecord, NoopRestoreHooks, RestoreAction, RestoreCheckpoint,
+    RestoreHooks, RestoreItem, RestoreJournalState, RestoreJournalSummary, RestoreOutcome,
+    RestorePlan, RestoreRecovery, RestoreTarget, RollbackBackup,
 };
 pub use scan::{canonicalize_roots, scan_roots, ScannedFile, ScannedRoot, ScannedSave};
 pub use util::{

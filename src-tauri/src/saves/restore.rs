@@ -9,9 +9,9 @@ use crate::saves::codes;
 use crate::saves::manifest::{ManifestRootKind, SnapshotFile, SnapshotManifest};
 use crate::saves::package::{verify_staged, StagedSnapshot};
 use crate::saves::util::{
-    copy_regular_file_verified, fail, hash_file, is_link_like, join_relative_path,
-    normalize_absolute_path, path_relative_to_slash, prepare_empty_dir, walk_regular_files,
-    PathNormError, WalkCodes,
+    copy_regular_file_verified, fail, hash_file, is_link_like, is_safe_relative_path,
+    join_relative_path, normalize_absolute_path, path_relative_to_slash, prepare_empty_dir,
+    walk_regular_files, PathNormError, WalkCodes,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1797,6 +1797,224 @@ fn verify_restored_targets(plan: &RestorePlan, manifest: &SnapshotManifest) -> A
                                     "RETRY_OR_RESTORE",
                                 );
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 重启后对“WAL 已标记 Committed”的恢复事务做只读最终事实核验，不写任何文件、不重放恢复。
+///
+/// 核对口径：
+/// * 从清单的 `rootId -> 目标` 映射重新解析目标路径（规范化时拒绝经过链接/重解析点的上级路径）；
+/// * 清单中每个文件都必须仍存在、是普通文件（不经过符号链接/重解析点），大小与 SHA-256 一致；
+/// * 目录根按计划策略核对：`MERGE` 只要求清单登记的文件一致（快照外文件本就允许存在），
+///   `REPLACE` 还要求目录内文件集合与清单完全一致（旧的多余文件必须已删除）；
+/// * 计划中的 `DELETE` 项目标必须不存在；计划的 Create/Replace 项必须与清单登记一致，
+///   防止计划被改写后指向清单之外的目标。
+///
+/// 任何缺失、类型变化、链接、越界或摘要不一致都会返回错误，调用方不得把任务标成成功。
+pub fn verify_restore_result(plan: &RestorePlan, manifest: &SnapshotManifest) -> AppResult<()> {
+    if plan.snapshot_id != manifest.snapshot_id {
+        return fail(
+            codes::RESTORE_PLAN_MISMATCH,
+            format!(
+                "恢复计划与快照清单不是同一个 snapshotId（{} / {}）",
+                plan.snapshot_id, manifest.snapshot_id
+            ),
+            "REVIEW_TASK",
+        );
+    }
+    let verify_failed =
+        |message: String| ApiError::new(codes::RESTORE_VERIFY_FAILED, message, "REVIEW_TASK");
+
+    // 计划里的写入项必须能在清单中找到且指纹与清单完全一致；否则计划已不可信。
+    for item in &plan.items {
+        if matches!(item.action, RestoreAction::Create | RestoreAction::Replace) {
+            let Some(file) = manifest
+                .files
+                .iter()
+                .find(|file| file.root_id == item.root_id && file.path == item.path)
+            else {
+                return fail(
+                    codes::RESTORE_PLAN_MISMATCH,
+                    format!("恢复计划包含清单外的文件: {}/{}", item.root_id, item.path),
+                    "REVIEW_TASK",
+                );
+            };
+            if item.snapshot_size != Some(file.size)
+                || item.snapshot_sha256.as_deref() != Some(file.sha256.as_str())
+            {
+                return fail(
+                    codes::RESTORE_PLAN_MISMATCH,
+                    format!(
+                        "恢复计划中 {}/{} 的大小或摘要与清单不一致",
+                        item.root_id, item.path
+                    ),
+                    "REVIEW_TASK",
+                );
+            }
+        }
+    }
+
+    for root in &manifest.roots {
+        let Some(target) = plan
+            .targets
+            .iter()
+            .find(|target| target.root_id == root.root_id)
+        else {
+            return Err(verify_failed(format!(
+                "最终核对缺少 root {} 的目标映射",
+                root.root_id
+            )));
+        };
+        // 重新规范化目标根：上级路径若是链接/重解析点或不可读，直接拒绝（不跟随）。
+        let normalized = normalize_target(&target.path)?;
+        match root.kind {
+            ManifestRootKind::File => {
+                let Some(file) = manifest
+                    .files
+                    .iter()
+                    .find(|file| file.root_id == root.root_id)
+                else {
+                    return Err(verify_failed(format!(
+                        "单文件根 {} 缺少清单文件记录",
+                        root.root_id
+                    )));
+                };
+                match inspect_path_code(&normalized)? {
+                    None => {
+                        return Err(verify_failed(format!(
+                            "恢复后文件不存在: {}",
+                            normalized.display()
+                        )))
+                    }
+                    Some((size, sha)) if size != file.size || sha != file.sha256 => {
+                        return Err(verify_failed(format!(
+                            "恢复后文件指纹不匹配: {}",
+                            normalized.display()
+                        )))
+                    }
+                    Some(_) => {}
+                }
+            }
+            ManifestRootKind::Directory => {
+                let desired: Vec<&SnapshotFile> = manifest
+                    .files
+                    .iter()
+                    .filter(|file| file.root_id == root.root_id)
+                    .collect();
+                for file in &desired {
+                    // 中间目录若被替换为链接/普通文件，或最后一段变成目录，都会在这里被拒绝。
+                    check_desired_path(&normalized, &file.path)?;
+                }
+                let strategy = target.directory_strategy.unwrap_or(plan.default_strategy);
+                match strategy {
+                    DirectoryStrategy::Replace => {
+                        let current = match fs::symlink_metadata(&normalized) {
+                            Ok(meta) if is_link_like(&meta) => {
+                                return Err(verify_failed(format!(
+                                    "恢复后目标根变成链接: {}",
+                                    normalized.display()
+                                )))
+                            }
+                            Ok(meta) if meta.is_dir() => walk_target_files(&normalized)?,
+                            Ok(_) => {
+                                return Err(verify_failed(format!(
+                                    "恢复后目标根不是目录: {}",
+                                    normalized.display()
+                                )))
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                                if desired.is_empty() {
+                                    BTreeMap::new()
+                                } else {
+                                    return Err(verify_failed(format!(
+                                        "恢复后目标目录不存在: {}",
+                                        normalized.display()
+                                    )));
+                                }
+                            }
+                            Err(error) => {
+                                return Err(verify_failed(format!(
+                                    "无法核对恢复结果 {}: {error}",
+                                    normalized.display()
+                                )))
+                            }
+                        };
+                        if current.len() != desired.len() {
+                            return Err(verify_failed(format!(
+                                "恢复后目标目录文件数 {} 与快照 {} 不一致: {}",
+                                current.len(),
+                                desired.len(),
+                                normalized.display()
+                            )));
+                        }
+                        for file in &desired {
+                            let Some(entry) = current.get(&file.path.to_lowercase()) else {
+                                return Err(verify_failed(format!(
+                                    "恢复后缺少文件: {}/{}",
+                                    file.root_id, file.path
+                                )));
+                            };
+                            if entry.size != file.size || entry.sha256 != file.sha256 {
+                                return Err(verify_failed(format!(
+                                    "恢复后文件指纹不匹配: {}/{}",
+                                    file.root_id, file.path
+                                )));
+                            }
+                        }
+                    }
+                    DirectoryStrategy::Merge => {
+                        for file in &desired {
+                            let path = join_relative_path(&normalized, &file.path);
+                            match inspect_path_code(&path)? {
+                                None => {
+                                    return Err(verify_failed(format!(
+                                        "恢复后缺少文件: {}",
+                                        path.display()
+                                    )))
+                                }
+                                Some((size, sha)) if size != file.size || sha != file.sha256 => {
+                                    return Err(verify_failed(format!(
+                                        "恢复后文件指纹不匹配: {}",
+                                        path.display()
+                                    )))
+                                }
+                                Some(_) => {}
+                            }
+                        }
+                    }
+                }
+                // REPLACE 策略下被删除的旧文件必须确实不存在（不把新产生的同名文件当成功）。
+                for item in plan.items.iter().filter(|item| {
+                    item.root_id == root.root_id && item.action == RestoreAction::Delete
+                }) {
+                    if !is_safe_relative_path(&item.path) {
+                        return fail(
+                            codes::RESTORE_PLAN_MISMATCH,
+                            format!("恢复计划中的删除项路径不合法: {}", item.path),
+                            "REVIEW_TASK",
+                        );
+                    }
+                    check_desired_path(&normalized, &item.path)?;
+                    let path = join_relative_path(&normalized, &item.path);
+                    match fs::symlink_metadata(&path) {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Ok(_) => {
+                            return Err(verify_failed(format!(
+                                "恢复后应删除的文件仍存在: {}",
+                                path.display()
+                            )))
+                        }
+                        Err(error) => {
+                            return Err(verify_failed(format!(
+                                "无法核对应该删除的文件 {}: {error}",
+                                path.display()
+                            )))
                         }
                     }
                 }
