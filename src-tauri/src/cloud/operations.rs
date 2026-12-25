@@ -4,6 +4,7 @@
 //! 密码只在发送请求时通过 `DpapiCredentialSource` 解密并以 Basic 头使用；不进入
 //! 配置、日志、错误文本或任何返回结构。
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -24,12 +25,14 @@ use crate::saves::manifest::{parse_manifest, SnapshotManifest};
 use crate::saves::package::{stage_package, verify_package};
 use crate::saves::util::{sha256_bytes, sha256_file, SaveLimits};
 use crate::storage::{
-    read_protected_password_hex_file, unprotect_password_hex, validate_password,
+    is_readable_snapshot_directory_name, read_protected_password_hex_file,
+    snapshot_directory_matches_id, unprotect_password_hex, validate_password,
     write_protected_password_file, write_protected_password_hex_file, CredentialError,
     DpapiCredentialSource, ExpectedObject, ListChildrenRequest, LoopbackHttpTransport,
     PublishedSnapshot, PutCondition, PutOutcome, QuarkWebDavConfig, RemoteEntry, RemoteKind,
     SafeSegment, ScopedPath, Sha256Hex, SnapshotLayout, StorageError, StorageErrorKind,
     StorageProvider, StreamingStorageProvider, WebDavProvider, MAX_LIST_LIMIT,
+    SNAPSHOT_ARCHIVE_FILE, SNAPSHOT_MANIFEST_FILE,
 };
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -564,26 +567,54 @@ fn safe_id(value: &str, kind: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn snapshots_dir_path(config: &QuarkWebDavConfig, game_id: &str) -> AppResult<ScopedPath> {
-    safe_id(game_id, "gameId")?;
-    config
-        .scope()
-        .resolve(&format!("{CLOUD_GAMES_ROOT}/{game_id}/snapshots"))
-        .map_err(cloud_storage_error)
+fn cloud_snapshot_not_found() -> ApiError {
+    api_error(
+        "CLOUD_SNAPSHOT_INCOMPLETE",
+        "云端快照缺少可验证的 manifest.json 或 save.zip，未列为可用版本",
+        "REFRESH",
+    )
 }
 
-fn snapshot_paths(
+/// 一个已在远端定位到的快照目录（旧版稳定 ID 目录或新版可读目录）。
+#[derive(Clone)]
+struct SnapshotDirectory {
+    game_directory: String,
+    snapshot_directory: String,
+    archive_path: ScopedPath,
+    manifest_path: ScopedPath,
+}
+
+/// 只按目录名解析快照目录中的对象路径；目录段在这里再次做严格形状校验，
+/// manifest 的 gameId/snapshotId 与目录的匹配由 `inspect_cloud_snapshot` 核对。
+fn snapshot_directory_paths(
     config: &QuarkWebDavConfig,
-    game_id: &str,
-    snapshot_id: &str,
-) -> AppResult<crate::storage::ScopedSnapshotPaths> {
-    safe_id(game_id, "gameId")?;
-    safe_id(snapshot_id, "snapshotId")?;
-    let layout = SnapshotLayout::new(game_id, snapshot_id).map_err(cloud_storage_error)?;
-    config
+    game_directory: &str,
+    snapshot_directory: &str,
+) -> AppResult<SnapshotDirectory> {
+    if !is_readable_snapshot_directory_name(game_directory)
+        || !is_readable_snapshot_directory_name(snapshot_directory)
+    {
+        return Err(api_error(
+            "CLOUD_SNAPSHOT_NAME_INVALID",
+            "云端快照目录名不是安全的可读目录或稳定标识，已跳过且不会访问",
+            "REFRESH",
+        ));
+    }
+    let base = format!("{CLOUD_GAMES_ROOT}/{game_directory}/snapshots/{snapshot_directory}");
+    let archive_path = config
         .scope()
-        .snapshot_paths(&layout)
-        .map_err(cloud_storage_error)
+        .resolve_readable(&format!("{base}/{SNAPSHOT_ARCHIVE_FILE}"))
+        .map_err(cloud_storage_error)?;
+    let manifest_path = config
+        .scope()
+        .resolve_readable(&format!("{base}/{SNAPSHOT_MANIFEST_FILE}"))
+        .map_err(cloud_storage_error)?;
+    Ok(SnapshotDirectory {
+        game_directory: game_directory.to_owned(),
+        snapshot_directory: snapshot_directory.to_owned(),
+        archive_path,
+        manifest_path,
+    })
 }
 
 fn is_missing_collection(error: &StorageError) -> bool {
@@ -635,20 +666,22 @@ fn list_all_children(
 struct ValidatedCloudSnapshot {
     info: CloudSnapshotInfo,
     manifest: SnapshotManifest,
+    location: SnapshotDirectory,
 }
 
 /// Validate one cloud snapshot from its manifest and archive stat only. This never
-/// downloads the archive body and never trusts an unparseable manifest.
+/// downloads the archive body and never trusts an unparseable manifest. The manifest
+/// fields are authoritative for `gameId`/`snapshotId`, but must agree with the directory
+/// name (legacy exact ID or readable `prefix__stableId`).
 fn inspect_cloud_snapshot(
     provider: &mut AppWebDavProvider,
-    config: &QuarkWebDavConfig,
     binding_id: &str,
-    game_id: &str,
-    snapshot_id: &str,
+    location: &SnapshotDirectory,
+    expected_game_id: Option<&str>,
+    expected_snapshot_id: Option<&str>,
 ) -> AppResult<ValidatedCloudSnapshot> {
-    let paths = snapshot_paths(config, game_id, snapshot_id)?;
     let manifest_bytes = provider
-        .get_bounded(paths.manifest(), 16 * 1024 * 1024)
+        .get_bounded(&location.manifest_path, 16 * 1024 * 1024)
         .map_err(|error| {
             if error.code() == "OBJECT_NOT_FOUND" {
                 api_error(
@@ -667,9 +700,27 @@ fn inspect_cloud_snapshot(
             "REFRESH",
         )
     })?;
-    if manifest.game_id != game_id
-        || manifest.snapshot_id != snapshot_id
-        || manifest.archive.path != "save.zip"
+    if SafeSegment::parse(&manifest.game_id).is_err()
+        || SafeSegment::parse(&manifest.snapshot_id).is_err()
+    {
+        return Err(api_error(
+            "CLOUD_SNAPSHOT_INVALID",
+            "云端清单的 gameId/snapshotId 不是合法稳定标识，该快照不列为恢复候选",
+            "REFRESH",
+        ));
+    }
+    if expected_game_id.is_some_and(|expected| manifest.game_id != expected)
+        || expected_snapshot_id.is_some_and(|expected| manifest.snapshot_id != expected)
+    {
+        return Err(api_error(
+            "CLOUD_SNAPSHOT_INVALID",
+            "云端清单的 gameId/snapshotId 与请求的快照不一致，该快照不列为恢复候选",
+            "REFRESH",
+        ));
+    }
+    if manifest.archive.path != SNAPSHOT_ARCHIVE_FILE
+        || !snapshot_directory_matches_id(&location.game_directory, &manifest.game_id)
+        || !snapshot_directory_matches_id(&location.snapshot_directory, &manifest.snapshot_id)
     {
         return Err(api_error(
             "CLOUD_SNAPSHOT_INVALID",
@@ -678,7 +729,7 @@ fn inspect_cloud_snapshot(
         ));
     }
     let archive_meta = provider
-        .stat(paths.archive())
+        .stat(&location.archive_path)
         .map_err(cloud_storage_error)?
         .ok_or_else(|| {
             api_error(
@@ -716,7 +767,11 @@ fn inspect_cloud_snapshot(
         binding_id: binding_id.to_owned(),
         source: CloudSnapshotSource::Cloud,
     };
-    Ok(ValidatedCloudSnapshot { info, manifest })
+    Ok(ValidatedCloudSnapshot {
+        info,
+        manifest,
+        location: location.clone(),
+    })
 }
 
 fn snapshot_error_is_soft(error: &ApiError) -> bool {
@@ -737,74 +792,186 @@ fn snapshot_error_is_soft(error: &ApiError) -> bool {
     )
 }
 
-struct CloudGameDiscovery {
-    directory_present: bool,
-    snapshots: Vec<CloudSnapshotInfo>,
-    manifests: Vec<SnapshotManifest>,
-    warnings: Vec<CloudWarning>,
-}
-
-fn discover_cloud_game(
-    provider: &mut AppWebDavProvider,
-    config: &QuarkWebDavConfig,
-    binding_id: &str,
-    game_id: &str,
-) -> AppResult<CloudGameDiscovery> {
-    let directory = snapshots_dir_path(config, game_id)?;
-    let Some(entries) = list_all_children(provider, &directory)? else {
-        return Ok(CloudGameDiscovery {
-            directory_present: false,
-            snapshots: Vec::new(),
-            manifests: Vec::new(),
-            warnings: Vec::new(),
-        });
-    };
-    let mut items: Vec<ValidatedCloudSnapshot> = Vec::new();
-    let mut warnings = Vec::new();
-    for entry in entries {
-        if entry.kind != RemoteKind::Collection {
-            continue;
-        }
-        if SafeSegment::parse(&entry.name).is_err() {
-            warnings.push(
-                CloudWarning::new(
-                    "CLOUD_SNAPSHOT_NAME_INVALID",
-                    "云端快照目录名不是安全标识，已跳过且不会访问",
-                )
-                .for_snapshot(game_id, &entry.name),
-            );
-            continue;
-        }
-        match inspect_cloud_snapshot(provider, config, binding_id, game_id, &entry.name) {
-            Ok(item) => items.push(item),
-            Err(error) if snapshot_error_is_soft(&error) => warnings.push(
-                CloudWarning::new(&error.code, error.message).for_snapshot(game_id, &entry.name),
-            ),
-            Err(error) => return Err(error),
-        }
-    }
+fn sort_validated_snapshots(items: &mut [ValidatedCloudSnapshot]) {
     items.sort_by(|left, right| {
         let lt = chrono::DateTime::parse_from_rfc3339(&left.info.created_at).ok();
         let rt = chrono::DateTime::parse_from_rfc3339(&right.info.created_at).ok();
         rt.cmp(&lt)
             .then_with(|| right.info.created_at.cmp(&left.info.created_at))
             .then_with(|| right.info.snapshot_id.cmp(&left.info.snapshot_id))
+            .then_with(|| {
+                left.location
+                    .game_directory
+                    .cmp(&right.location.game_directory)
+            })
+            .then_with(|| {
+                left.location
+                    .snapshot_directory
+                    .cmp(&right.location.snapshot_directory)
+            })
     });
+}
+
+/// The same snapshotId may exist in more than one valid directory (for example a legacy
+/// directory and a readable directory written before/after a rename). Keep one valid
+/// copy: the first after the deterministic newest-first ordering.
+fn dedupe_validated_snapshots(items: Vec<ValidatedCloudSnapshot>) -> Vec<ValidatedCloudSnapshot> {
+    let mut seen: HashSet<String> = HashSet::new();
+    items
+        .into_iter()
+        .filter(|item| seen.insert(item.info.snapshot_id.clone()))
+        .collect()
+}
+
+struct GameDirectoryDiscovery {
+    directory_present: bool,
+    items: Vec<ValidatedCloudSnapshot>,
+    warnings: Vec<CloudWarning>,
+}
+
+/// Inspect every snapshot directory under one game directory (legacy or readable).
+/// `expected_game_id` is `Some` for `list_cloud_snapshots`, `None` when discovering all
+/// games. Manifest ids are authoritative; a manifest that does not match the directory
+/// name (or the requested game) is skipped with a warning, never grouped into a game.
+fn discover_game_directory(
+    provider: &mut AppWebDavProvider,
+    config: &QuarkWebDavConfig,
+    binding_id: &str,
+    game_directory: &str,
+    expected_game_id: Option<&str>,
+) -> AppResult<GameDirectoryDiscovery> {
+    let snapshots_dir = config
+        .scope()
+        .resolve_readable(&format!("{CLOUD_GAMES_ROOT}/{game_directory}/snapshots"))
+        .map_err(cloud_storage_error)?;
+    let Some(entries) = list_all_children(provider, &snapshots_dir)? else {
+        return Ok(GameDirectoryDiscovery {
+            directory_present: false,
+            items: Vec::new(),
+            warnings: Vec::new(),
+        });
+    };
+    let warning_game_id = expected_game_id.unwrap_or(game_directory);
+    let mut items: Vec<ValidatedCloudSnapshot> = Vec::new();
+    let mut warnings = Vec::new();
+    for entry in entries {
+        if entry.kind != RemoteKind::Collection {
+            continue;
+        }
+        let snapshot_directory = entry.name;
+        if !is_readable_snapshot_directory_name(&snapshot_directory) {
+            warnings.push(
+                CloudWarning::new(
+                    "CLOUD_SNAPSHOT_NAME_INVALID",
+                    "云端快照目录名不是安全的可读目录或稳定标识，已跳过且不会访问",
+                )
+                .for_snapshot(warning_game_id, &snapshot_directory),
+            );
+            continue;
+        }
+        let location = match snapshot_directory_paths(config, game_directory, &snapshot_directory) {
+            Ok(location) => location,
+            Err(error) if snapshot_error_is_soft(&error) => {
+                warnings.push(
+                    CloudWarning::new(&error.code, error.message)
+                        .for_snapshot(warning_game_id, &snapshot_directory),
+                );
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        match inspect_cloud_snapshot(provider, binding_id, &location, expected_game_id, None) {
+            Ok(item) => items.push(item),
+            Err(error) if snapshot_error_is_soft(&error) => warnings.push(
+                CloudWarning::new(&error.code, error.message)
+                    .for_snapshot(warning_game_id, &snapshot_directory),
+            ),
+            Err(error) => return Err(error),
+        }
+    }
+    sort_validated_snapshots(&mut items);
+    let items = dedupe_validated_snapshots(items);
+    Ok(GameDirectoryDiscovery {
+        directory_present: true,
+        items,
+        warnings,
+    })
+}
+
+struct CloudGameDiscovery {
+    directory_present: bool,
+    snapshots: Vec<CloudSnapshotInfo>,
+    warnings: Vec<CloudWarning>,
+}
+
+/// Discover all complete snapshots of `game_id` across every legacy and readable game
+/// directory in the bound account. Different directories (old name, new name, legacy
+/// fixed layout) are grouped by the stable `gameId` read from each manifest.
+fn discover_cloud_game(
+    provider: &mut AppWebDavProvider,
+    config: &QuarkWebDavConfig,
+    binding_id: &str,
+    game_id: &str,
+) -> AppResult<CloudGameDiscovery> {
+    let games_dir = config
+        .scope()
+        .resolve(CLOUD_GAMES_ROOT)
+        .map_err(cloud_storage_error)?;
+    let Some(entries) = list_all_children(provider, &games_dir)? else {
+        return Ok(CloudGameDiscovery {
+            directory_present: false,
+            snapshots: Vec::new(),
+            warnings: Vec::new(),
+        });
+    };
+    let mut items: Vec<ValidatedCloudSnapshot> = Vec::new();
+    let mut warnings = Vec::new();
+    let mut directory_present = false;
+    for entry in entries {
+        if entry.kind != RemoteKind::Collection {
+            continue;
+        }
+        if !snapshot_directory_matches_id(&entry.name, game_id) {
+            continue;
+        }
+        if !is_readable_snapshot_directory_name(&entry.name) {
+            warnings.push(
+                CloudWarning::new(
+                    "CLOUD_GAME_NAME_INVALID",
+                    "云端游戏目录名不是安全的可读目录或稳定标识，已跳过且不会访问",
+                )
+                .for_game(game_id),
+            );
+            continue;
+        }
+        match discover_game_directory(provider, config, binding_id, &entry.name, Some(game_id)) {
+            Ok(discovery) => {
+                directory_present |= discovery.directory_present;
+                warnings.extend(discovery.warnings);
+                items.extend(discovery.items);
+            }
+            Err(error) if snapshot_error_is_soft(&error) => {
+                warnings.push(CloudWarning::new(&error.code, error.message).for_game(game_id))
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    sort_validated_snapshots(&mut items);
+    let items = dedupe_validated_snapshots(items);
     let mut snapshots = Vec::with_capacity(items.len());
-    let mut manifests = Vec::with_capacity(items.len());
     for item in items {
         snapshots.push(item.info);
-        manifests.push(item.manifest);
     }
     Ok(CloudGameDiscovery {
-        directory_present: true,
+        directory_present,
         snapshots,
-        manifests,
         warnings,
     })
 }
 
 /// List structurally complete snapshots for one game in the bound account directory.
+/// Both legacy `{gameId}/snapshots/{snapshotId}` directories and readable
+/// `{name}__{gameId}/snapshots/{time}__{snapshotId}` directories are inspected.
 /// The whole archive is not downloaded here; `inspect_cloud_snapshot` requires a valid
 /// manifest and an archive whose size matches. Missing/empty game directories are valid
 /// "no backup" results and update the offline cloud index accordingly.
@@ -837,9 +1004,89 @@ pub fn list_cloud_snapshots(
     })
 }
 
-/// Discover cloud games that have at least one structurally complete snapshot. The
-/// latest complete snapshot supplies display metadata and root labels only; these labels
-/// are never interpreted as local filesystem paths.
+/// Locate and validate one snapshot by stable gameId/snapshotId across all matching
+/// legacy/readable directories. Returns the deterministic newest-first valid candidate
+/// (the same ordering used by listings); soft per-directory failures are skipped.
+fn locate_cloud_snapshot(
+    provider: &mut AppWebDavProvider,
+    config: &QuarkWebDavConfig,
+    binding_id: &str,
+    game_id: &str,
+    snapshot_id: &str,
+) -> AppResult<ValidatedCloudSnapshot> {
+    let games_dir = config
+        .scope()
+        .resolve(CLOUD_GAMES_ROOT)
+        .map_err(cloud_storage_error)?;
+    let Some(entries) = list_all_children(provider, &games_dir)? else {
+        return Err(cloud_snapshot_not_found());
+    };
+    let mut game_directories: Vec<String> = entries
+        .into_iter()
+        .filter(|entry| {
+            entry.kind == RemoteKind::Collection
+                && is_readable_snapshot_directory_name(&entry.name)
+                && snapshot_directory_matches_id(&entry.name, game_id)
+        })
+        .map(|entry| entry.name)
+        .collect();
+    game_directories.sort();
+    let mut valid: Vec<ValidatedCloudSnapshot> = Vec::new();
+    let mut first_soft: Option<ApiError> = None;
+    for game_directory in game_directories {
+        let snapshots_dir = config
+            .scope()
+            .resolve_readable(&format!("{CLOUD_GAMES_ROOT}/{game_directory}/snapshots"))
+            .map_err(cloud_storage_error)?;
+        let Some(snapshot_entries) = list_all_children(provider, &snapshots_dir)? else {
+            continue;
+        };
+        let mut snapshot_directories: Vec<String> = snapshot_entries
+            .into_iter()
+            .filter(|entry| {
+                entry.kind == RemoteKind::Collection
+                    && is_readable_snapshot_directory_name(&entry.name)
+                    && snapshot_directory_matches_id(&entry.name, snapshot_id)
+            })
+            .map(|entry| entry.name)
+            .collect();
+        snapshot_directories.sort();
+        for snapshot_directory in snapshot_directories {
+            let location =
+                match snapshot_directory_paths(config, &game_directory, &snapshot_directory) {
+                    Ok(location) => location,
+                    Err(error) => {
+                        if first_soft.is_none() {
+                            first_soft = Some(error);
+                        }
+                        continue;
+                    }
+                };
+            match inspect_cloud_snapshot(
+                provider,
+                binding_id,
+                &location,
+                Some(game_id),
+                Some(snapshot_id),
+            ) {
+                Ok(item) => valid.push(item),
+                Err(error) if snapshot_error_is_soft(&error) => {
+                    if first_soft.is_none() {
+                        first_soft = Some(error);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    sort_validated_snapshots(&mut valid);
+    if let Some(first) = valid.into_iter().next() {
+        return Ok(first);
+    }
+    Err(first_soft.unwrap_or_else(cloud_snapshot_not_found))
+}
+
+/// Read the validated manifest of one cloud snapshot by stable gameId/snapshotId.
 pub fn read_cloud_manifest(
     data_dir: &Path,
     binding_id: Option<&str>,
@@ -851,7 +1098,7 @@ pub fn read_cloud_manifest(
     let record = require_operational_binding(data_dir, binding_id)?;
     let config = config_for_record(&record)?;
     let mut provider = provider_for_record(data_dir, &record)?;
-    Ok(inspect_cloud_snapshot(
+    Ok(locate_cloud_snapshot(
         &mut provider,
         &config,
         &record.binding_id,
@@ -861,9 +1108,10 @@ pub fn read_cloud_manifest(
     .manifest)
 }
 
-/// Discover cloud games that have at least one structurally complete snapshot. The
-/// latest complete snapshot supplies display metadata and root labels only; these labels
-/// are never interpreted as local filesystem paths.
+/// Discover cloud games that have at least one structurally complete snapshot. All
+/// matching directories (legacy and readable, old and new game names) are grouped by the
+/// manifest's stable `gameId`. The latest complete snapshot supplies display metadata
+/// and root labels only; these labels are never interpreted as local filesystem paths.
 pub fn list_cloud_games(
     data_dir: &Path,
     input: ListCloudGamesInput,
@@ -887,45 +1135,60 @@ pub fn list_cloud_games(
             listed_at: now_rfc3339(),
         });
     };
-    let mut games = Vec::new();
     let mut warnings = Vec::new();
+    let mut groups: Vec<(String, Vec<ValidatedCloudSnapshot>)> = Vec::new();
     for entry in entries {
         if entry.kind != RemoteKind::Collection {
             continue;
         }
-        if SafeSegment::parse(&entry.name).is_err() {
+        if !is_readable_snapshot_directory_name(&entry.name) {
             warnings.push(
                 CloudWarning::new(
                     "CLOUD_GAME_NAME_INVALID",
-                    "云端游戏目录名不是安全标识，已跳过且不会访问",
+                    "云端游戏目录名不是安全的可读目录或稳定标识，已跳过且不会访问",
                 )
                 .for_game(&entry.name),
             );
             continue;
         }
-        let discovery =
-            match discover_cloud_game(&mut provider, &config, &record.binding_id, &entry.name) {
-                Ok(discovery) => discovery,
-                Err(error) if snapshot_error_is_soft(&error) => {
-                    warnings
-                        .push(CloudWarning::new(&error.code, error.message).for_game(&entry.name));
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
+        let discovery = match discover_game_directory(
+            &mut provider,
+            &config,
+            &record.binding_id,
+            &entry.name,
+            None,
+        ) {
+            Ok(discovery) => discovery,
+            Err(error) if snapshot_error_is_soft(&error) => {
+                warnings.push(CloudWarning::new(&error.code, error.message).for_game(&entry.name));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         warnings.extend(discovery.warnings);
-        let Some(latest) = discovery.snapshots.first() else {
+        for item in discovery.items {
+            let game_id = item.info.game_id.clone();
+            match groups.iter_mut().find(|(existing, _)| *existing == game_id) {
+                Some((_, items)) => items.push(item),
+                None => groups.push((game_id, vec![item])),
+            }
+        }
+    }
+    let mut games = Vec::new();
+    for (game_id, mut items) in groups {
+        sort_validated_snapshots(&mut items);
+        let items = dedupe_validated_snapshots(items);
+        let Some(latest) = items.first() else {
             continue;
         };
-        let Some(latest_manifest) = discovery.manifests.first() else {
-            continue;
-        };
-        let total_bytes = discovery
-            .snapshots
+        let snapshots: Vec<CloudSnapshotInfo> =
+            items.iter().map(|item| item.info.clone()).collect();
+        let total_bytes = snapshots
             .iter()
             .try_fold(0u64, |sum, snapshot| sum.checked_add(snapshot.archive_size))
             .unwrap_or(u64::MAX);
-        let roots = latest_manifest
+        let roots = latest
+            .manifest
             .roots
             .iter()
             .map(|root| CloudRootInfo {
@@ -937,22 +1200,22 @@ pub fn list_cloud_games(
         record_cloud_snapshots(
             data_dir,
             &record.binding_id,
-            &entry.name,
-            Some(&latest.game_name),
-            discovery.snapshots.clone(),
+            &game_id,
+            Some(&latest.info.game_name),
+            snapshots.clone(),
         )?;
         games.push(CloudGameInfo {
-            game_id: latest.game_id.clone(),
-            game_name: latest.game_name.clone(),
+            game_id: latest.info.game_id.clone(),
+            game_name: latest.info.game_name.clone(),
             binding_id: record.binding_id.clone(),
-            snapshot_count: discovery.snapshots.len(),
-            latest_snapshot_id: latest.snapshot_id.clone(),
-            latest_created_at: latest.created_at.clone(),
-            latest_total_bytes: latest.total_bytes,
-            latest_archive_size: latest.archive_size,
+            snapshot_count: snapshots.len(),
+            latest_snapshot_id: latest.info.snapshot_id.clone(),
+            latest_created_at: latest.info.created_at.clone(),
+            latest_total_bytes: latest.info.total_bytes,
+            latest_archive_size: latest.info.archive_size,
             total_bytes,
             roots,
-            snapshots: discovery.snapshots,
+            snapshots,
         });
     }
     games.sort_by(|left, right| {
@@ -994,10 +1257,9 @@ pub fn download_cloud_snapshot_to_cache(
     safe_id(snapshot_id, "snapshotId")?;
     let record = require_operational_binding(data_dir, binding_id)?;
     let config = config_for_record(&record)?;
-    let paths = snapshot_paths(&config, game_id, snapshot_id)?;
-    let (initial, manifest_sha256) = {
+    let (mut snapshot, manifest, location, manifest_sha256) = {
         let mut provider = provider_for_record(data_dir, &record)?;
-        let initial = inspect_cloud_snapshot(
+        let initial = locate_cloud_snapshot(
             &mut provider,
             &config,
             &record.binding_id,
@@ -1005,9 +1267,8 @@ pub fn download_cloud_snapshot_to_cache(
             snapshot_id,
         )?;
         let digest = initial.info.manifest_sha256.clone();
-        (initial, digest)
+        (initial.info, initial.manifest, initial.location, digest)
     };
-    let manifest = initial.manifest;
     let expected_size = manifest.archive.size;
     let expected_sha = manifest.archive.sha256.clone();
 
@@ -1027,7 +1288,7 @@ pub fn download_cloud_snapshot_to_cache(
         // not trusted. Manifest bytes must be byte-identical to what listing inspected.
         let mut provider = provider_for_record(data_dir, &record)?;
         let manifest_bytes = provider
-            .get_bounded(paths.manifest(), 16 * 1024 * 1024)
+            .get_bounded(&location.manifest_path, 16 * 1024 * 1024)
             .map_err(cloud_storage_error)?;
         if sha256_bytes(&manifest_bytes) != manifest_sha256 {
             return Err(api_error(
@@ -1051,7 +1312,7 @@ pub fn download_cloud_snapshot_to_cache(
             .map_err(|_| cloud_io_error("无法创建云快照归档临时文件"))?;
         let readback_result = {
             let mut sink: &mut dyn Write = &mut archive_file;
-            provider.readback_streaming(paths.archive(), &expected, Some(&mut sink))
+            provider.readback_streaming(&location.archive_path, &expected, Some(&mut sink))
         };
         match readback_result {
             Ok(_) => {}
@@ -1119,7 +1380,6 @@ pub fn download_cloud_snapshot_to_cache(
     }
 
     let verified_at = now_rfc3339();
-    let mut snapshot = initial.info;
     snapshot.manifest_sha256 = manifest_sha256.clone();
     snapshot.archive_sha256 = expected_sha.clone();
     // Record only after the full verified cache exists on disk.
@@ -1237,18 +1497,22 @@ pub fn upload_snapshot_package(
             "REPACK_SNAPSHOT",
         ));
     }
-    let layout = SnapshotLayout::new(&manifest.game_id, &manifest.snapshot_id)
-        .map_err(cloud_storage_error)?;
+    // 新上传始终写入可读目录（游戏名__gameId / 时间__snapshotId）；旧目录不迁移、
+    // 不改名，后续发现会按 manifest 的稳定 gameId 把新旧目录归为同一游戏。
+    let layout = SnapshotLayout::readable(
+        &manifest.game_id,
+        &manifest.snapshot_id,
+        &manifest.game_name,
+        &manifest.created_at,
+    )
+    .map_err(cloud_storage_error)?;
     let paths = config
         .scope()
         .snapshot_paths(&layout)
         .map_err(cloud_storage_error)?;
     let snapshot_dir = config
         .scope()
-        .resolve(&format!(
-            "{CLOUD_GAMES_ROOT}/{}/snapshots/{}",
-            manifest.game_id, manifest.snapshot_id
-        ))
+        .resolve_readable(layout.directory_relative().as_str())
         .map_err(cloud_storage_error)?;
     let mut provider = provider_for_record(data_dir, &record)?;
     provider
