@@ -92,6 +92,11 @@ const allTasks = computed<TaskView[]>(() =>
     (task) => task.state !== 'FINISHED' || !dismissedTaskIds.value.has(task.taskId),
   ),
 )
+const selectedGameTasks = computed<TaskView[]>(() =>
+  state.selectedGameId
+    ? allTasks.value.filter((task) => task.gameId === state.selectedGameId)
+    : [],
+)
 const activeTasks = computed<TaskView[]>(() =>
   allTasks.value.filter((task) => task.state !== 'FINISHED'),
 )
@@ -664,8 +669,8 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       />
       <section class="detail-pane" aria-live="polite">
         <TaskStrip
-          v-if="allTasks.length"
-          :tasks="allTasks"
+          v-if="selectedGameTasks.length"
+          :tasks="selectedGameTasks"
           :action-busy-task-id="taskActionBusyId"
           :action-errors="taskActionErrors"
           :retry-launch-busy-id="retryLaunchBusyId"

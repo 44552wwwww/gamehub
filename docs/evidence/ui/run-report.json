@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-25T15:04:27.070Z",
+  "generatedAt": "2026-12-25T15:15:52.791Z",
   "node": "v24.16.0",
   "browser": "Microsoft Edge headless via playwright-core",
   "edgeExecutable": "msedge.exe",
@@ -170,7 +170,7 @@
       "file": "docs/evidence/ui/14-detail-900x600.png",
       "width": 900,
       "height": 600,
-      "bytes": 303119,
+      "bytes": 303376,
       "viewport": "900x600"
     },
     {
@@ -219,7 +219,7 @@
       "file": "docs/evidence/ui/21-running-game-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 389222,
+      "bytes": 389223,
       "viewport": "1120x720"
     },
     {
@@ -296,7 +296,7 @@
       "file": "docs/evidence/ui/32-recovered-task-cannot-cancel-1120x720.png",
       "width": 1120,
       "height": 720,
-      "bytes": 394994,
+      "bytes": 395027,
       "viewport": "1120x720"
     },
     {

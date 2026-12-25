@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.vue'
 import GameEditor from '../components/GameEditor.vue'
-import type { Bootstrap, GameDetail, GameSummary, StorageStatus } from '../ipc/contracts'
+import type { Bootstrap, GameDetail, GameSummary, StorageStatus, TaskView } from '../ipc/contracts'
 
 vi.mock('../ipc/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ipc/client')>()
@@ -218,6 +218,49 @@ describe('App 空库与纯文本渲染', () => {
     expect(wrapper.find('.game-item-name').text()).toBe('雾谷纪行：重制版')
     // 初次读取 1 次 + 保存后强制刷新 1 次；旧详情缓存不能让界面停在旧值。
     expect(ipc.getGame).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+})
+
+describe('任务提示归属当前游戏', () => {
+  it('只显示当前选中游戏的已结束任务，切到别的游戏隐藏该成功提示，游戏列表仍标记其他游戏的运行中任务', async () => {
+    const game1 = summary('游戏一')
+    const game2 = { ...summary('游戏二'), gameId: 'game-2' }
+    const boot = bootstrap([game1, game2])
+    const finished: TaskView = {
+      taskId: 'task-cloud-ok-game-1', requestId: 'req-finished', gameId: 'game-1', bindingId: null, snapshotId: null,
+      action: 'CLOUD_BACKUP', state: 'FINISHED', seq: 5, progress: null, error: null,
+      result: { completedSteps: ['cloud-backup-package-1', 'cloud-backup-upload-1', 'cloud-backup-readback-1'], retainedItems: [], failedItems: [], removedBytes: 0, restoredFiles: 0, launchState: '' },
+    }
+    const runningOther: TaskView = {
+      taskId: 'task-running-game-2', requestId: 'req-running', gameId: 'game-2', bindingId: null, snapshotId: null,
+      action: 'CLOUD_BACKUP', state: 'RUNNING', seq: 3, progress: null, error: null, result: null,
+    }
+    boot.tasks = [finished, runningOther]
+    vi.mocked(ipc.getBootstrap).mockResolvedValue(boot)
+    vi.mocked(ipc.getGame).mockImplementation(async (input) => ({
+      game: { ...detail(input.gameId === 'game-2' ? '游戏二' : '游戏一'), gameId: input.gameId },
+    }))
+    const wrapper = mount(App, { attachTo: document.body })
+    await settle()
+    expect(wrapper.find('.game-detail h1').text()).toBe('游戏一')
+    expect(wrapper.find('.task-strip').exists()).toBe(true)
+    expect(wrapper.find('.task-strip').text()).toContain('上传云备份（保留本地）')
+    // Other game's running task is marked on its game-list card while game 1 is selected.
+    expect(wrapper.findAll('.game-item')[1]!.find('.task-pulse').exists()).toBe(true)
+
+    await wrapper.findAll('.game-item')[1]!.trigger('click')
+    await settle()
+    expect(wrapper.find('.game-detail h1').text()).toBe('游戏二')
+    // Game 1's finished success row is hidden. Game 2's own running task may show here.
+    expect(wrapper.findAll('.task-strip-row')).toHaveLength(1)
+    expect(wrapper.find('.task-strip-row').attributes('data-state')).toBe('RUNNING')
+
+    await wrapper.findAll('.game-item')[0]!.trigger('click')
+    await settle()
+    expect(wrapper.find('.task-strip').exists()).toBe(true)
+    expect(wrapper.findAll('.task-strip-row')).toHaveLength(1)
+    expect(wrapper.find('.task-strip-row').attributes('data-state')).toBe('FINISHED')
     wrapper.unmount()
   })
 })
