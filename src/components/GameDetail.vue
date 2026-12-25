@@ -1,0 +1,309 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import type { GameAction, GameDetail, PrimaryAction, StorageStatus } from '../ipc/contracts'
+
+const props = defineProps<{
+  game: GameDetail
+  storage: StorageStatus
+}>()
+
+const emit = defineEmits<{
+  launch: [gameId: string]
+  edit: [gameId: string]
+  changePoster: [gameId: string]
+  openLocation: [gameId: string]
+  unlink: [gameId: string]
+}>()
+
+const moreOpen = ref(false)
+const expandedPaths = ref(new Set<string>())
+
+watch(
+  () => props.game.gameId,
+  () => {
+    moreOpen.value = false
+    expandedPaths.value = new Set()
+  },
+)
+
+const labels: Record<PrimaryAction, string> = {
+  LAUNCH: '开始游戏',
+  LAUNCH_ONLY: '开始游戏',
+  START_NEW: '开始新游戏',
+  RESTORE_AND_LAUNCH: '恢复并启动',
+  RELINK: '重新关联',
+  RUNNING: '运行中',
+  CHOOSE_PROGRESS: '选择进度',
+  CHECK_PATH: '检查路径',
+  CONNECT_STORAGE: '重新连接网盘',
+}
+
+const primaryLabel = computed(() => labels[props.game.primaryAction])
+const primaryDisabled = computed(
+  () =>
+    props.game.primaryAction === 'RUNNING' ||
+    props.game.primaryAction === 'CHOOSE_PROGRESS' ||
+    props.game.primaryAction === 'CHECK_PATH',
+)
+
+const primaryNote = computed(() => {
+  switch (props.game.primaryAction) {
+    case 'RUNNING':
+      return '游戏正在运行'
+    case 'CHOOSE_PROGRESS':
+      return '本地与云端进度不同，需要你选择要使用的版本'
+    case 'CHECK_PATH':
+      return '曾经有进度但当前找不到，需要检查存档位置'
+    case 'RESTORE_AND_LAUNCH':
+      return '先从云端恢复并核对，再启动游戏'
+    case 'CONNECT_STORAGE':
+      return '存档仅在云端，重新连接网盘后才能恢复'
+    case 'START_NEW':
+      return '本地存档已清空，可以从头开始'
+    case 'RELINK':
+      return '请重新选择本机游戏程序'
+    default:
+      return ''
+  }
+})
+
+const localProgressText = computed(() => {
+  switch (props.game.saveState) {
+    case 'NOT_CONFIGURED':
+      return '仅启动，未管理存档'
+    case 'LOCAL':
+      return `${props.game.roots.length} 个存档位置已登记`
+    case 'NEW_GAME':
+      return '已主动清空，等待开始新游戏'
+    case 'OFFLOADED':
+      return '仅云端保留'
+    case 'MISSING':
+      return '本地进度缺失'
+    case 'UNKNOWN':
+      return '本地进度待检查'
+    default:
+      return '未检查'
+  }
+})
+
+const cloudText = computed(() => {
+  if (props.storage.state !== 'CONNECTED') return '未连接'
+  switch (props.game.cloudState) {
+    case 'AVAILABLE':
+      return '有可用备份'
+    case 'NO_BACKUP':
+      return '暂无备份'
+    case 'UNKNOWN':
+      return '待检查'
+    default:
+      return '未检查'
+  }
+})
+
+const glyph = computed(() => Array.from(props.game.name.trim())[0] ?? 'G')
+const posterPosition = computed(
+  () => `${Math.round(props.game.posterFocus.x * 100)}% ${Math.round(props.game.posterFocus.y * 100)}%`,
+)
+
+function allows(action: GameAction): boolean {
+  return props.game.allowedActions.includes(action)
+}
+
+function onPrimary(): void {
+  if (primaryDisabled.value) return
+  const action = props.game.primaryAction
+  if (action === 'RELINK') {
+    emit('edit', props.game.gameId)
+    return
+  }
+  if (action === 'CONNECT_STORAGE') return
+  if (allows('LAUNCH') || action === 'LAUNCH_ONLY' || action === 'START_NEW') {
+    emit('launch', props.game.gameId)
+  }
+}
+
+function togglePath(key: string): void {
+  const next = new Set(expandedPaths.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expandedPaths.value = next
+}
+
+function toggleMore(): void {
+  moreOpen.value = !moreOpen.value
+}
+
+function pick(action: 'edit' | 'location' | 'unlink'): void {
+  moreOpen.value = false
+  if (action === 'edit') emit('edit', props.game.gameId)
+  else if (action === 'location') emit('openLocation', props.game.gameId)
+  else emit('unlink', props.game.gameId)
+}
+</script>
+
+<template>
+  <article class="game-detail">
+    <div class="hero">
+      <img
+        v-if="game.posterUrl"
+        class="hero-poster"
+        :src="game.posterUrl"
+        :style="{ objectPosition: posterPosition }"
+        alt=""
+        draggable="false"
+      />
+      <div v-else class="hero-fallback" aria-hidden="true">
+        <span class="hero-orbit"></span>
+        <span class="hero-letter">{{ glyph }}</span>
+      </div>
+      <div class="hero-shade"></div>
+      <button
+        v-if="allows('CHANGE_POSTER')"
+        class="poster-edit"
+        type="button"
+        title="更换海报"
+        @click="emit('changePoster', game.gameId)"
+      >
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+          <path d="M4 17.5V6.2A2.2 2.2 0 0 1 6.2 4h8.4a2.2 2.2 0 0 1 2.2 2.2v6.3M4 17.5l4.7-4.6a1.5 1.5 0 0 1 2.1 0l2.8 2.8M4 17.5V19a1 1 0 0 0 1 1h6.2M15 15l6 6M21 15l-6 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        更换海报
+      </button>
+      <div class="hero-content">
+        <div class="hero-tags">
+          <span class="tag" :class="game.installState === 'INSTALLED' ? 'tag-ready' : 'tag-warn'">
+            {{ game.installState === 'INSTALLED' ? '本机可启动' : '程序缺失' }}
+          </span>
+          <span v-if="game.processState === 'RUNNING'" class="tag tag-live"><i></i>运行中</span>
+        </div>
+        <h1>{{ game.name }}</h1>
+        <div class="hero-actions">
+          <button
+            class="btn btn-primary btn-launch"
+            :class="{ 'is-disabled': primaryDisabled }"
+            type="button"
+            :disabled="primaryDisabled"
+            @click="onPrimary"
+          >
+            <svg v-if="game.primaryAction === 'RUNNING'" viewBox="0 0 24 24" width="17" height="17" fill="none" aria-hidden="true">
+              <rect x="7" y="6" width="3.5" height="12" rx="1" fill="currentColor" /><rect x="13.5" y="6" width="3.5" height="12" rx="1" fill="currentColor" />
+            </svg>
+            <svg v-else-if="game.primaryAction === 'START_NEW' || game.primaryAction === 'RESTORE_AND_LAUNCH'" viewBox="0 0 24 24" width="17" height="17" fill="none" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+              <path d="M8 5.8v12.4a.8.8 0 0 0 1.2.7l10.1-6.2a.8.8 0 0 0 0-1.4L9.2 5.1A.8.8 0 0 0 8 5.8Z" fill="currentColor" />
+            </svg>
+            {{ primaryLabel }}
+          </button>
+          <span v-if="primaryNote" class="primary-note">{{ primaryNote }}</span>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="game.installState === 'MISSING'" class="relink-banner">
+      <span class="banner-icon" aria-hidden="true">!</span>
+      <div>
+        <strong>找不到已登记的游戏程序</strong>
+        <p>游戏文件可能已移动或卸载。重新选择本机程序后，存档规则和配图会保留。</p>
+      </div>
+      <button v-if="allows('EDIT')" class="btn btn-secondary btn-small" type="button" @click="emit('edit', game.gameId)">重新关联</button>
+    </div>
+
+    <section class="detail-body">
+      <div class="status-grid">
+        <div class="status-card">
+          <div class="status-label">
+            <span class="status-icon status-icon-green" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M4 8.5c0-1 .7-1.8 1.7-1.9l2.8-.3c.7-.1 1.3.2 1.8.7l1 1.1h6.9A1.8 1.8 0 0 1 20 9.9v7.3a1.8 1.8 0 0 1-1.8 1.8H5.8A1.8 1.8 0 0 1 4 17.2V8.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path d="M4.3 10h15.4" stroke="currentColor" stroke-width="1.6" /></svg>
+            </span>
+            本地进度
+          </div>
+          <strong>{{ localProgressText }}</strong>
+          <span v-if="game.roots.length" class="muted">{{ game.roots.length }} 个已登记位置</span>
+          <span v-else class="muted">没有配置存档规则</span>
+        </div>
+        <div class="status-card">
+          <div class="status-label">
+            <span class="status-icon status-icon-blue" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M7.4 18.2a4.2 4.2 0 0 1-.5-8.4A5.6 5.6 0 0 1 17.6 10a4.1 4.1 0 1 1-.3 8.2H7.4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /></svg>
+            </span>
+            云端备份
+          </div>
+          <strong>{{ cloudText }}</strong>
+          <span class="muted">{{ storage.state === 'CONNECTED' ? (storage.provider ?? '') : '尚未连接真实网盘' }}</span>
+        </div>
+        <div class="status-card">
+          <div class="status-label">
+            <span class="status-icon status-icon-violet" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M12 7v5l3 2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.6" /></svg>
+            </span>
+            备份时间
+          </div>
+          <strong>尚无备份</strong>
+          <span class="muted">首次云端备份后显示</span>
+        </div>
+        <div class="status-card">
+          <div class="status-label">
+            <span class="status-icon status-icon-amber" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </span>
+            传输状态
+          </div>
+          <strong>空闲</strong>
+          <span class="muted">没有进行中的任务</span>
+        </div>
+      </div>
+
+      <div class="info-panel">
+        <div class="info-row">
+          <span class="info-key">游戏程序</span>
+          <button
+            class="path-button"
+            :class="{ expanded: expandedPaths.has('program') }"
+            type="button"
+            :title="game.programPath"
+            @click="togglePath('program')"
+          >
+            <span>{{ game.programPath }}</span>
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true"><path d="m6 8 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+        </div>
+        <div v-for="root in game.roots" :key="root.rootId" class="info-row">
+          <span class="info-key">{{ root.kind === 'DIRECTORY' ? '存档目录' : '存档文件' }}</span>
+          <button
+            class="path-button"
+            :class="{ expanded: expandedPaths.has(root.rootId) }"
+            type="button"
+            :title="root.path"
+            @click="togglePath(root.rootId)"
+          >
+            <span>{{ root.path }}</span>
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true"><path d="m6 8 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+        </div>
+        <div v-if="!game.roots.length" class="info-row info-row-muted">
+          <span class="info-key">存档规则</span>
+          <span>未登记存档位置，GameHub 只负责启动游戏，不读取或改动存档。</span>
+        </div>
+      </div>
+
+      <div class="detail-footer">
+        <div class="detail-footer-left">
+          <button v-if="allows('CHANGE_POSTER')" class="btn btn-secondary" type="button" @click="emit('changePoster', game.gameId)">更换海报</button>
+          <button v-if="allows('EDIT')" class="btn btn-quiet-bordered" type="button" @click="emit('edit', game.gameId)">编辑游戏</button>
+        </div>
+        <div class="more-wrap">
+          <button class="btn btn-quiet-bordered" type="button" :aria-expanded="moreOpen" aria-haspopup="menu" @click="toggleMore">
+            更多 <span aria-hidden="true">⌄</span>
+          </button>
+          <div v-if="moreOpen" class="more-menu" role="menu">
+            <button v-if="allows('EDIT')" type="button" role="menuitem" @click="pick('edit')">编辑游戏与外观</button>
+            <button v-if="allows('OPEN_LOCATION')" type="button" role="menuitem" @click="pick('location')">{{ game.installState === 'INSTALLED' ? '打开程序位置' : '打开登记位置' }}</button>
+            <button v-if="allows('UNLINK')" class="danger-item" type="button" role="menuitem" @click="pick('unlink')">移出列表</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </article>
+</template>

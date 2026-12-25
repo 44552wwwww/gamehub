@@ -1,0 +1,163 @@
+import { invoke } from '@tauri-apps/api/core'
+import {
+  COMMAND_NAMES,
+  type ApiResponse,
+  type ArtworkPreview,
+  type BeginEditInput,
+  type BeginEditResult,
+  type Bootstrap,
+  type CancelEditInput,
+  type CancelEditResult,
+  type CommandInputMap,
+  type CommandResultMap,
+  type GetGameInput,
+  type GetGameResult,
+  type LaunchGameResult,
+  type ListGamesResult,
+  type LogicalCommand,
+  type OpenLocationInput,
+  type OpenLocationResult,
+  type PickLocalInput,
+  type PickLocalResult,
+  type PreviewArtworkInput,
+  type RequestInput,
+  type SaveGameInput,
+  type SaveGameResult,
+  type UnlinkGameInput,
+  type UnlinkGameResult,
+} from './contracts'
+
+/** 业务失败：后端已给出可判定的 code，不代表传输失败。 */
+export class IpcBusinessError extends Error {
+  readonly code: string
+  readonly next: string
+  readonly taskId: string | null
+
+  constructor(error: { code: string; message: string; next: string; taskId: string | null }) {
+    super(error.message)
+    this.name = 'IpcBusinessError'
+    this.code = error.code
+    this.next = error.next
+    this.taskId = error.taskId
+  }
+}
+
+/** 传输异常：没有拿到结构化响应，不能推断请求未被受理。 */
+export class IpcTransportError extends Error {
+  readonly cause: unknown
+
+  constructor(cause: unknown) {
+    const detail = cause instanceof Error ? cause.message : String(cause ?? '')
+    super(detail ? `无法与 GameHub 本地后端通信：${detail}` : '无法与 GameHub 本地后端通信')
+    this.name = 'IpcTransportError'
+    this.cause = cause
+  }
+}
+
+export function isApiResponse(value: unknown): value is ApiResponse<unknown> {
+  if (typeof value !== 'object' || value === null) return false
+  const candidate = value as Record<string, unknown>
+  if (candidate.ok === true) return 'data' in candidate
+  if (candidate.ok !== false) return false
+  const error = candidate.error
+  if (typeof error !== 'object' || error === null) return false
+  const e = error as Record<string, unknown>
+  return (
+    typeof e.code === 'string' &&
+    typeof e.message === 'string' &&
+    typeof e.next === 'string' &&
+    (e.taskId === null || typeof e.taskId === 'string')
+  )
+}
+
+/** 把后端两分支响应解包为 data，业务失败抛 IpcBusinessError。 */
+export function unwrapResponse<T>(raw: unknown): T {
+  if (!isApiResponse(raw)) {
+    throw new IpcTransportError('后端响应不符合 GameHub IPC 契约')
+  }
+  if (!raw.ok) {
+    throw new IpcBusinessError(raw.error)
+  }
+  return raw.data as T
+}
+
+type InvokeFn = (command: string, args?: Record<string, unknown>) => Promise<unknown>
+
+/**
+ * 唯一 IPC 出口。组件只能调用下面的业务函数，不能直接 invoke。
+ * 此函数导出仅用于单元测试注入；业务代码不要使用。
+ */
+export async function invokeLogical<K extends LogicalCommand>(
+  command: K,
+  input: CommandInputMap[K],
+  invokeFn: InvokeFn = invoke,
+): Promise<CommandResultMap[K]> {
+  const backendCommand: (typeof COMMAND_NAMES)[K] = COMMAND_NAMES[command]
+  let raw: unknown
+  try {
+    raw = await invokeFn(backendCommand, { input })
+  } catch (cause) {
+    if (cause instanceof IpcBusinessError || cause instanceof IpcTransportError) throw cause
+    throw new IpcTransportError(cause)
+  }
+  return unwrapResponse<CommandResultMap[K]>(raw)
+}
+
+export async function getBootstrap(): Promise<Bootstrap> {
+  return invokeLogical('getBootstrap', {})
+}
+
+export async function listGames(): Promise<ListGamesResult> {
+  return invokeLogical('listGames', {})
+}
+
+export async function getGame(input: GetGameInput): Promise<GetGameResult> {
+  return invokeLogical('getGame', input)
+}
+
+export async function beginEdit(input: BeginEditInput): Promise<BeginEditResult> {
+  return invokeLogical('beginEdit', input)
+}
+
+export async function cancelEdit(input: CancelEditInput): Promise<CancelEditResult> {
+  return invokeLogical('cancelEdit', input)
+}
+
+export async function pickLocal(input: PickLocalInput): Promise<PickLocalResult> {
+  return invokeLogical('pickLocal', input)
+}
+
+export async function previewArtwork(input: PreviewArtworkInput): Promise<ArtworkPreview> {
+  return invokeLogical('previewArtwork', input)
+}
+
+export async function saveGame(input: SaveGameInput): Promise<SaveGameResult> {
+  return invokeLogical('saveGame', input)
+}
+
+export async function unlinkGame(input: UnlinkGameInput): Promise<UnlinkGameResult> {
+  return invokeLogical('unlinkGame', input)
+}
+
+export async function launchGame(input: RequestInput): Promise<LaunchGameResult> {
+  return invokeLogical('launchGame', input)
+}
+
+export async function openLocation(input: OpenLocationInput): Promise<OpenLocationResult> {
+  return invokeLogical('openLocation', input)
+}
+
+export function createRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `request-${crypto.randomUUID()}`
+  }
+  return `request-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+/** 仅 UI 辅助。按钮是否可用始终以后端 allowedActions 为准。 */
+export function errorText(error: unknown): string {
+  if (error instanceof IpcBusinessError) return error.message
+  if (error instanceof IpcTransportError) return error.message
+  if (error instanceof Error) return error.message
+  return '发生未知错误'
+}
