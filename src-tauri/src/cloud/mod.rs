@@ -6,6 +6,8 @@
 
 mod bindings;
 mod operations;
+#[cfg(test)]
+mod tests;
 mod types;
 
 pub use bindings::{

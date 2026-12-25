@@ -28,15 +28,15 @@ enum Node {
 }
 
 #[derive(Clone, Debug)]
-struct RecordedRequest {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
-    body_len: usize,
+pub(crate) struct RecordedRequest {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body_len: usize,
 }
 
 impl RecordedRequest {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
@@ -138,7 +138,7 @@ impl Response {
     }
 }
 
-struct TestDavServer {
+pub(crate) struct TestDavServer {
     address: SocketAddr,
     state: Arc<Mutex<ServerState>>,
     stop: Arc<AtomicBool>,
@@ -146,7 +146,7 @@ struct TestDavServer {
 }
 
 impl TestDavServer {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback test listener");
         listener
             .set_nonblocking(true)
@@ -182,12 +182,28 @@ impl TestDavServer {
         }
     }
 
-    fn base_url(&self) -> String {
+    pub(crate) fn base_url(&self) -> String {
         format!("http://{}", self.address)
     }
 
-    fn add_collection(&self, path: &str) {
+    pub(crate) fn add_collection(&self, path: &str) {
         self.state.lock().unwrap().add_collection(path);
+    }
+
+    /// 测试夹具：直接放入一个文件对象（并补齐父集合）。仅供云端发现/兼容性测试
+    /// 构造旧格式、损坏或不匹配的远端目录，不经过生产写入路径。
+    pub(crate) fn add_file(&self, path: &str, body: &[u8]) {
+        let mut state = self.state.lock().unwrap();
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            state.add_collection(parent);
+        }
+        state.resources.insert(
+            path.to_owned(),
+            Node::File {
+                body: body.to_vec(),
+                etag: format!("\"{}\"", &sha256_hex(body)[..16]),
+            },
+        );
     }
 
     fn set_required_authorization(&self, authorization: Option<&str>) {
@@ -206,11 +222,11 @@ impl TestDavServer {
         });
     }
 
-    fn requests(&self) -> Vec<RecordedRequest> {
+    pub(crate) fn requests(&self) -> Vec<RecordedRequest> {
         self.state.lock().unwrap().requests.clone()
     }
 
-    fn count(&self, method: &str, path: &str) -> usize {
+    pub(crate) fn count(&self, method: &str, path: &str) -> usize {
         self.state
             .lock()
             .unwrap()
@@ -220,7 +236,7 @@ impl TestDavServer {
             .count()
     }
 
-    fn stored_body(&self, path: &str) -> Option<Vec<u8>> {
+    pub(crate) fn stored_body(&self, path: &str) -> Option<Vec<u8>> {
         match self.state.lock().unwrap().resources.get(path) {
             Some(Node::File { body, .. }) => Some(body.clone()),
             _ => None,
@@ -310,7 +326,7 @@ fn multistatus_xml(items: &[(String, Node)]) -> String {
         String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">");
     for (key, node) in items {
         xml.push_str("<D:response><D:href>/");
-        xml.push_str(&xml_escape(key));
+        xml.push_str(&xml_escape(&super::config::encode_cloud_path(key)));
         if matches!(node, Node::Collection) {
             xml.push('/');
         }
@@ -473,7 +489,10 @@ fn handle_connection(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_ascii_uppercase();
     let target = parts.next().unwrap_or("").to_owned();
-    let path = target.trim_start_matches('/').to_owned();
+    let path = match super::config::decode_request_path(target.trim_start_matches('/')) {
+        Some(decoded) => decoded,
+        None => return write_http_response(&mut writer, 400, &[], b"bad request target"),
+    };
 
     let mut headers = Vec::new();
     loop {

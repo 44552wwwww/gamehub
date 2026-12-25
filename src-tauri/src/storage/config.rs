@@ -1,12 +1,16 @@
 use crate::storage::crypto::account_ref;
 use crate::storage::error::{StorageError, StorageResult};
-use crate::storage::layout::{ScopedSnapshotPaths, SnapshotLayout};
+use crate::storage::layout::{
+    is_readable_snapshot_directory_name, ScopedSnapshotPaths, SnapshotLayout,
+};
 use crate::storage::provider::{IdentityEvidence, StorageIdentity};
 use std::fmt;
 
 pub const PROVIDER_ID: &str = "quark-webdav-loopback";
 pub const ACCOUNTS_NAMESPACE: &str = "accounts";
 pub const MAX_SAFE_SEGMENT_LEN: usize = 128;
+/// 可读目录段（游戏名/时间戳 + 稳定 ID）的字节上限。
+pub const MAX_READABLE_SEGMENT_BYTES: usize = 512;
 pub const MAX_CLOUD_PATH_LEN: usize = 2048;
 pub const MAX_ACCOUNT_ID_LEN: usize = 1024;
 
@@ -180,17 +184,32 @@ pub fn parse_loopback_request_url(url: &str) -> StorageResult<(LoopbackEndpoint,
         return Err(invalid());
     }
     // Origin 与路径之间必须恰好是一个 `/`；路径不能为空，也不能以 `/` 开头。
-    let (authority, path) = rest.split_once('/').ok_or_else(invalid)?;
-    if authority.is_empty() || path.is_empty() {
+    let (authority, raw_path) = rest.split_once('/').ok_or_else(invalid)?;
+    if authority.is_empty() || raw_path.is_empty() {
         return Err(invalid());
     }
     let endpoint =
         LoopbackEndpoint::parse(&format!("http://{authority}")).map_err(|_| invalid())?;
-    let path = CloudPath::parse_with(
-        path,
+    // 请求目标允许 UTF-8 百分号编码（可读中文/空格目录）。只接受规范形式：
+    // 解码后用同一编码器重新编码必须逐字节等于原请求目标，因此 `%2e%2e`、
+    // `%2f`、`%41` 等非规范或编码穿越形式仍被拒绝。
+    let decoded = decode_request_path(raw_path).ok_or_else(invalid)?;
+    let path = CloudPath::parse_readable_with(
+        &decoded,
         "INVALID_REQUEST_URL",
-        "请求路径必须是规范、相对、正斜杠分隔的回环 WebDAV 路径，不能含空段、..、反斜杠或百分号编码",
+        "请求路径必须是规范、相对、正斜杠分隔的回环 WebDAV 路径，不能含空段、..、反斜杠或控制字符",
     )?;
+    // 请求 URL 只由本引擎生成的路径构成：每段还必须是通过严格形状校验的可读目录段
+    // （或旧版 ASCII 安全段），因此 `.hidden`、首尾空白/点、Windows 非法字符仍被拒绝。
+    if path
+        .segments()
+        .any(|segment| !is_readable_snapshot_directory_name(segment))
+    {
+        return Err(invalid());
+    }
+    if encode_cloud_path(path.as_str()) != raw_path {
+        return Err(invalid());
+    }
     Ok((endpoint, path))
 }
 
@@ -207,6 +226,23 @@ fn is_safe_segment(value: &str) -> bool {
     bytes
         .iter()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~'))
+}
+
+/// 可读路径段：用于本引擎生成的“可读名__稳定ID”目录（可含中文、空格等）。
+/// 只拒绝真正的路径危险：控制字符、路径分隔符、`.`/`..`、空值与超长。
+/// 生成名称还要经过 `storage::layout` 的严格校验；这里只是线协议层的最后防线，
+/// 让列表端点可以返回并跳过异常目录，而不是让一个异常目录破坏整个列表。
+fn is_readable_segment(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_READABLE_SEGMENT_BYTES {
+        return false;
+    }
+    if value == "." || value == ".." {
+        return false;
+    }
+    !value
+        .chars()
+        .any(|character| character.is_control() || matches!(character, '/' | '\\'))
 }
 
 /// 规范路径段：ASCII 字母数字开头，之后只允许 `-_.~`；不含 `/`、`\`、`%`、
@@ -285,6 +321,41 @@ impl CloudPath {
             return Err(StorageError::non_retryable(code, message));
         }
         if relative.split('/').any(|segment| !is_safe_segment(segment)) {
+            return Err(StorageError::non_retryable(code, message));
+        }
+        Ok(Self {
+            value: relative.to_owned(),
+        })
+    }
+
+    /// 解析可能包含可读中文/空格目录段的相对路径。所有段都必须是可读路径段：
+    /// 非空、不含控制字符或路径分隔符、不是 `.`/`..`、长度有界。`%` 等编码字符
+    /// 在调用前必须已经解码；重新编码由请求构造层负责。
+    pub fn parse_readable(relative: &str) -> StorageResult<Self> {
+        Self::parse_readable_with(
+            relative,
+            "INVALID_CLOUD_PATH",
+            "云端可读路径必须是规范的相对路径：不能为空、不能以 / 开头或结尾、不能有空段、..、反斜杠或控制字符",
+        )
+    }
+
+    pub(crate) fn parse_readable_with(
+        relative: &str,
+        code: &'static str,
+        message: &'static str,
+    ) -> StorageResult<Self> {
+        if relative.is_empty()
+            || relative.len() > MAX_CLOUD_PATH_LEN
+            || relative.starts_with('/')
+            || relative.ends_with('/')
+            || relative.contains('\\')
+        {
+            return Err(StorageError::non_retryable(code, message));
+        }
+        if relative
+            .split('/')
+            .any(|segment| !is_readable_segment(segment))
+        {
             return Err(StorageError::non_retryable(code, message));
         }
         Ok(Self {
@@ -437,6 +508,20 @@ impl WebDavScope {
         })
     }
 
+    /// 与 [`Self::resolve`] 相同，但允许可读目录段（中文、空格等）。仅用于本引擎
+    /// 校验过布局的路径；路径仍被限制在当前账号根内，不会产生越界。
+    pub(crate) fn resolve_readable(&self, relative: &str) -> StorageResult<ScopedPath> {
+        let relative = CloudPath::parse_readable_with(
+            relative,
+            "INVALID_OPERATION_PATH",
+            "操作路径必须是当前绑定目录下的规范相对路径；不允许绝对路径、空段、..、反斜杠或控制字符",
+        )?;
+        Ok(ScopedPath {
+            scope_root: self.account_root.clone(),
+            full: self.account_root.join(&relative),
+        })
+    }
+
     pub(crate) fn scoped_from_full(&self, full: &CloudPath) -> Option<ScopedPath> {
         if full.starts_with(&self.account_root) {
             Some(ScopedPath {
@@ -450,10 +535,62 @@ impl WebDavScope {
 
     /// 固定快照布局解析成当前账号根下的两个具体对象路径。
     pub fn snapshot_paths(&self, layout: &SnapshotLayout) -> StorageResult<ScopedSnapshotPaths> {
-        let archive = self.resolve(layout.archive_relative().as_str())?;
-        let manifest = self.resolve(layout.manifest_relative().as_str())?;
+        let archive = self.resolve_readable(layout.archive_relative().as_str())?;
+        let manifest = self.resolve_readable(layout.manifest_relative().as_str())?;
         Ok(ScopedSnapshotPaths::new(archive, manifest))
     }
+}
+
+/// 把已校验的云端相对路径编码成 HTTP 请求目标：只保留 RFC 3986 unreserved
+/// 字符和 `/`，其余（中文 UTF-8 字节、空格等）编码为大写 `%XX`。旧 ASCII
+/// 安全路径保持逐字节不变。
+pub(crate) fn encode_cloud_path(relative: &str) -> String {
+    let mut encoded = String::with_capacity(relative.len());
+    for byte in relative.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            encoded.push(*byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push(
+                char::from_digit((byte >> 4) as u32, 16)
+                    .unwrap_or('0')
+                    .to_ascii_uppercase(),
+            );
+            encoded.push(
+                char::from_digit((byte & 0x0f) as u32, 16)
+                    .unwrap_or('0')
+                    .to_ascii_uppercase(),
+            );
+        }
+    }
+    encoded
+}
+
+pub(crate) fn decode_request_path(value: &str) -> Option<String> {
+    fn hex(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = value.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            output.push(hex(bytes[index + 1])? * 16 + hex(bytes[index + 2])?);
+            index += 3;
+        } else {
+            output.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(output).ok()
 }
 
 /// 回环 WebDAV 配置：端点、测试前缀、账号绑定。**没有凭证字段**；凭据只在
@@ -923,5 +1060,59 @@ mod tests {
                 "must reject scoped path {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn readable_cloud_paths_round_trip_through_percent_encoded_request_urls() {
+        // Chinese/spaces are preserved as readable path segments and percent-encoded on
+        // the wire; ASCII safe paths remain byte-identical.
+        let relative =
+            "GameHubTests/accounts/abc/GameHub/v1/games/王国之泪 重制版__game-1/snapshots/2026-12-25_21-30-00__snap-1/save.zip";
+        let encoded = encode_cloud_path(relative);
+        assert!(encoded.contains("%E7%8E%8B%E5%9B%BD%E4%B9%8B%E6%B3%AA"));
+        assert!(encoded.contains("%20"));
+        assert_eq!(
+            encode_cloud_path("GameHub/v1/games/game-1/snapshots/snap-1/save.zip"),
+            "GameHub/v1/games/game-1/snapshots/snap-1/save.zip"
+        );
+        let (_, parsed) =
+            parse_loopback_request_url(&format!("http://127.0.0.1:5244/{encoded}")).unwrap();
+        assert_eq!(parsed.as_str(), relative);
+        assert_eq!(
+            CloudPath::parse_readable(relative).unwrap().as_str(),
+            relative
+        );
+        // Original strict parser stays ASCII-safe-only and keeps rejecting the readable form.
+        assert!(CloudPath::parse(relative).is_err());
+
+        // Raw (unencoded) Unicode and non-canonical percent encodings are rejected.
+        for bad in [
+            format!("http://127.0.0.1:5244/{relative}"),
+            "http://127.0.0.1:5244/GameHub/%41".to_owned(),
+            "http://127.0.0.1:5244/GameHub/a%2fb".to_owned(),
+        ] {
+            assert_eq!(
+                parse_loopback_request_url(&bad).unwrap_err().code(),
+                "INVALID_REQUEST_URL",
+                "must reject {bad:?}"
+            );
+        }
+        // Readable resolution keeps the account confinement of the existing resolver.
+        let config =
+            QuarkWebDavConfig::new("http://127.0.0.1:5244", "GameHubTests/t01", "account-1")
+                .unwrap();
+        let readable = config
+            .scope()
+            .resolve_readable("GameHub/v1/games/王国之泪__game-1/save.zip")
+            .unwrap();
+        assert!(readable.full_path().starts_with(config.scope().root()));
+        assert_eq!(
+            readable.relative_path(),
+            "GameHub/v1/games/王国之泪__game-1/save.zip"
+        );
+        assert!(config
+            .scope()
+            .resolve_readable("GameHub/v1/../../escape")
+            .is_err());
     }
 }

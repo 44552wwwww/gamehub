@@ -18,7 +18,7 @@ mod transport;
 mod webdav;
 
 #[cfg(test)]
-mod http_tests;
+pub(crate) mod http_tests;
 #[cfg(test)]
 mod webdav_tests;
 
@@ -36,9 +36,12 @@ pub use credentials::{
 pub use crypto::Sha256Hex;
 pub use error::{StorageError, StorageErrorKind, StorageResult};
 pub use layout::{
-    publish_snapshot, publish_snapshot_streaming, PublishedSnapshot, SafeId, ScopedSnapshotPaths,
-    SnapshotLayout, CLOUD_LAYOUT_ROOT, CLOUD_LAYOUT_VERSION, SNAPSHOT_ARCHIVE_FILE,
-    SNAPSHOT_MANIFEST_FILE,
+    is_readable_snapshot_directory_name, publish_snapshot, publish_snapshot_streaming,
+    sanitize_snapshot_game_name, snapshot_directory_matches_id, snapshot_wall_clock_timestamp,
+    PublishedSnapshot, SafeId, ScopedSnapshotPaths, SnapshotLayout, CLOUD_LAYOUT_ROOT,
+    CLOUD_LAYOUT_VERSION, DEFAULT_SNAPSHOT_GAME_NAME, MAX_SNAPSHOT_GAME_NAME_CHARS,
+    READABLE_DIRECTORY_SEPARATOR, SNAPSHOT_ARCHIVE_FILE, SNAPSHOT_MANIFEST_FILE,
+    SNAPSHOT_TIME_DIRECTORY_FORMAT,
 };
 pub use provider::{
     Capability, DownloadedObject, IdentityEvidence, ListChildrenRequest, ListCursor, ListPage,

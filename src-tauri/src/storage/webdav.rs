@@ -4,7 +4,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 
-use super::config::{CloudPath, LoopbackEndpoint, QuarkWebDavConfig, ScopedPath, WebDavScope};
+use super::config::{
+    encode_cloud_path, CloudPath, LoopbackEndpoint, QuarkWebDavConfig, ScopedPath, WebDavScope,
+};
 use super::crypto::{Sha256, Sha256Hex};
 use super::dav_xml::parse_multistatus;
 use super::error::{StorageError, StorageErrorKind, StorageResult};
@@ -113,14 +115,17 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
     }
 
     fn url_for(&self, path: &CloudPath) -> String {
+        // 可读目录段（中文、空格等）必须按 UTF-8 百分号编码进入 HTTP 请求目标；
+        // 旧 ASCII 安全路径编码后逐字节不变。
+        let encoded = encode_cloud_path(path.as_str());
         match self.config.mount_path() {
             Some(mount) => format!(
                 "{}/{}/{}",
                 self.config.endpoint().as_origin(),
                 mount.as_str(),
-                path.as_str()
+                encoded
             ),
-            None => format!("{}/{}", self.config.endpoint().as_origin(), path.as_str()),
+            None => format!("{}/{}", self.config.endpoint().as_origin(), encoded),
         }
     }
 
@@ -1182,7 +1187,7 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
             if decoded.is_empty() {
                 return Err(href_rejected());
             }
-            let relative = CloudPath::parse_with(
+            let relative = CloudPath::parse_readable_with(
                 decoded,
                 "DAV_HREF_REJECTED",
                 "网盘返回的 href 不是绑定目录下的规范路径",
@@ -1233,12 +1238,12 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
         let parsed: Vec<CloudPath> = candidates
             .iter()
             .filter_map(|candidate| {
-                CloudPath::parse_with(candidate, "DAV_HREF_REJECTED", message).ok()
+                CloudPath::parse_readable_with(candidate, "DAV_HREF_REJECTED", message).ok()
             })
             .collect();
         let Some(first) = parsed.first() else {
             // 没有任何可解析的候选：调用统一的解析器返回错误。
-            return CloudPath::parse_with(trimmed, "DAV_HREF_REJECTED", message);
+            return CloudPath::parse_readable_with(trimmed, "DAV_HREF_REJECTED", message);
         };
         let matches_request = |candidate: &CloudPath| {
             candidate == request_full
