@@ -1,12 +1,12 @@
 {
-    "schemaVersion":  "1.5",
-    "generatedAt":  "2026-12-25T23:24:55.7844287+08:00",
+    "schemaVersion":  "1.6",
+    "generatedAt":  "2026-12-25T23:34:04.7427801+08:00",
     "delivery":  "final",
-    "version":  "0.3.4",
-    "repository":  "https://github.com/44552wwww/gamehub",
+    "version":  "0.3.5",
+    "repository":  "https://github.com/44552wwwww/gamehub",
     "branch":  "master",
-    "codeCheckpointCommit":  "d338ef8500683787e2248b93c22aa3ffa8ac54ec",
-    "buildLog":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3.4-build.log",
+    "codeCheckpointCommit":  "63f0e60873d2b32dd54d4b3f10ba4f17d584fa64",
+    "buildLog":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3.5-build.log",
     "commands":  [
                      "pnpm tauri build",
                      "pnpm typecheck",
@@ -33,69 +33,70 @@
                                              "checks":  386
                                          },
                         "vitest":  {
-                                       "tests":  85,
+                                       "tests":  86,
                                        "files":  14
                                    }
                     },
     "features":  [
-                     "0.3.1 removed overlay poster change button",
-                     "0.3.2 manifest create-only retry and interrupted-upload manifest repair, never resends archive",
-                     "0.3.3 finished task rows dismissible with persisted X",
-                     "0.3.4 task strip filtered to selected game; active pulses still global",
-                     "0.3.4 upload optimization: create-first snapshot MKCOL, skip redundant parent PROPFIND before archive/manifest PUT, direct known-location verify (2 GETs, no rediscovery), no immediate cloud list refresh after CLOUD_BACKUP",
-                     "0.3.4 outer read-only verify retry waits 2/5/10/20/30s only after transient failure"
+                     "0.3.4 upload optimization remains included: create-first directory, skip redundant parent PROPFIND, direct verification 2 GET, transient read retry",
+                     "0.3.5 task strip shows indeterminate progress bar and PACKING/UPLOADING/VERIFYING hints; determinate only for real byte progress",
+                     "0.3.5 backend game summary includes cloudLatestBackupAt from cached verified cloud snapshot createdAt",
+                     "0.3.5 backup time card reads real index value; transfer status reads selected active task"
                  ],
-    "rateLimitHypothesis":  {
-                                "observed":  "shared quota across GET/PUT/PROPFIND/PUT; first 500 after about 10-20 WebDAV requests in a burst; each PUT/PROPFIND fans out multiple Quark API calls; clears in tens of seconds",
-                                "optimizedExistingGameRequests":  "MKCOL -\u003e visibility PROPFIND -\u003e PUT save.zip -\u003e PUT manifest -\u003e GET manifest -\u003e GET archive = 6 WebDAV requests vs prior 10 before verify plus discovery",
-                                "confidence":  "black-box inference, not official threshold",
-                                "test":  "repeated_upload_uses_create_first_directory_and_direct_verification_without_rediscovery"
-                            },
-    "speedNote":  {
-                      "normalPathExtraWait":  false,
-                      "has2GiBRecord":  false,
-                      "has500MBRecord":  false,
-                      "note":  "500MB upload time not measured; 10s requires ~400 Mbps sustained upload plus readback verification; no guarantee"
-                  },
+    "realVerificationAfterOptimization":  {
+                                              "finishedAt":  "2026-12-25T23:26:28+08:00",
+                                              "startedAt":  "2026-12-25T23:25:51+08:00",
+                                              "rateLimit500DuringTask":  0,
+                                              "webdavRequestsForSnapshotBeforeLaterAccess":  9,
+                                              "state":  "FINISHED",
+                                              "taskId":  "task-7885111f-c0cb-40f4-a461-c75787eb324d",
+                                              "note":  "First upload for this game directory chain: one 409 MKCOL parent-missing fallback, then directories created; archive/manifest PUT 201; verify two GET 200; no 500 rate limit in this run",
+                                              "completedSteps":  [
+                                                                     "cloud-backup-package-1",
+                                                                     "cloud-backup-upload-1",
+                                                                     "cloud-backup-readback-1"
+                                                                 ],
+                                              "snapshotId":  "snap-ae1f4bf2-82e6-4f00-9585-a5e82ee2db2f"
+                                          },
     "artifacts":  [
                       {
                           "name":  "gamehub.exe",
                           "path":  "D:\\GameHub-env\\release\\final\\gamehub.exe",
-                          "bytes":  14801408,
-                          "sha256":  "5b000ed9050a1bf3f772ed9eb9fbbeae64b033e8ddab091396f455bc5433751e",
+                          "bytes":  14775808,
+                          "sha256":  "eb6fcebe48302dd3ffb35e865fb523a63c3c92031c90c60597308aa75cc792fe",
                           "authenticode":  "NotSigned"
                       },
                       {
-                          "name":  "GameHub_0.3.4_x64_en-US.msi",
-                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.4_x64_en-US.msi",
-                          "bytes":  65236992,
-                          "sha256":  "7e2582b87c3975e03ce83e866a492f1f2f235ba7055092cbf5ee5bbb38c70642",
+                          "name":  "GameHub_0.3.5_x64_en-US.msi",
+                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.5_x64_en-US.msi",
+                          "bytes":  65241088,
+                          "sha256":  "e87c466df2fc78ccfa0d1dba4d0b74d943b4190d1a163622663a82ca1b635906",
                           "authenticode":  "NotSigned"
                       },
                       {
-                          "name":  "GameHub_0.3.4_x64-setup.exe",
-                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.4_x64-setup.exe",
-                          "bytes":  45209423,
-                          "sha256":  "73b6ee2934811ac6ce04e655be52c3ff4e39b9f28db0210776cbc4ed3e36cd6e",
+                          "name":  "GameHub_0.3.5_x64-setup.exe",
+                          "path":  "D:\\GameHub-env\\release\\final\\GameHub_0.3.5_x64-setup.exe",
+                          "bytes":  45226296,
+                          "sha256":  "1c0209e9b68933477d70ee5cb0d8369d664258ac612d6e8341584dab1310c0cb",
                           "authenticode":  "NotSigned"
                       }
                   ],
     "smokeTest":  {
                       "aliveAfterSeconds":  5,
                       "mainWindowTitle":  "GameHub",
-                      "pid":  20396,
+                      "pid":  37512,
                       "remainingGameHubProcesses":  0,
                       "dataEntries":  0
                   },
     "limitations":  [
-                        "No new real OpenList upload after optimization; request reductions and retries verified with loopback fault injection",
-                        "Latest real task task-5f... had completed successfully before upgrade (verification succeeded after user continued)",
-                        "No 500MB/2GiB real measurement",
-                        "Existing other 0.3.0 boundaries remain"
+                        "Verify progress indicator is indeterminate during upload/verify; no true byte-level progress from OpenList",
+                        "No 500MB/2GiB measurement",
+                        "Exact Quark rate limit threshold unknown; black-box inference only",
+                        "Other 0.3.0 boundaries unchanged; NotSigned"
                     ],
     "logs":  {
-                 "rust":  "D:\\\\GameHub-env\\\\logs\\\\master-0.3.4-rust-tests.log",
-                 "build":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3.4-build.log",
-                 "cloud":  "D:\\\\GameHub-env\\\\logs\\\\cloud-request-optimization-tests.log"
+                 "rust":  "D:\\\\GameHub-env\\\\logs\\\\master-0.3.5-rust-tests.log",
+                 "ui":  "D:\\\\GameHub-env\\\\logs\\\\ui-0.3.5-final.log",
+                 "build":  "D:\\\\GameHub-env\\\\release\\\\final\\\\logs\\\\final-0.3.5-build.log"
              }
 }
