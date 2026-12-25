@@ -179,7 +179,7 @@ const rows = computed(() =>
 
     return {
       task,
-      title: ACTION_TEXT[task.action] ?? task.action,
+    title: task.action === 'OFFLOAD' ? '旧版上传任务（已停用）' : (ACTION_TEXT[task.action] ?? task.action),
       status: outcome ? OUTCOME_TEXT[outcome] : (STATE_TEXT[task.state] ?? task.state),
       phaseText,
       percent,
