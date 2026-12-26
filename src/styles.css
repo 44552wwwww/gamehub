@@ -4082,3 +4082,21 @@ html[data-theme="light"] .task-strip {
     grid-template-columns: 1fr;
   }
 }
+
+/* 0.4.0 UX polish: quick action and newest-backup badge */
+.status-card-action {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+.snapshot-badge.is-latest {
+  border-color: rgba(255, 201, 112, 0.45);
+  background: rgba(255, 201, 112, 0.12);
+  color: #ffd58f;
+}
+html[data-theme="light"] .snapshot-badge.is-latest {
+  border-color: rgba(164, 105, 16, 0.35);
+  background: rgba(255, 191, 71, 0.16);
+  color: #8a4b00;
+}

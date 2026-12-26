@@ -125,16 +125,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       >
         <header class="editor-head">
           <div>
-            <p class="eyebrow">本地存档</p>
-            <h2 id="local-saves-title">本地存档 · {{ game.name }}</h2>
+            <p class="eyebrow">备份与恢复</p>
+            <h2 id="local-saves-title">备份与恢复 · {{ game.name }}</h2>
           </div>
-          <button class="icon-button" type="button" aria-label="关闭本地存档" @click="emit('close')">×</button>
+          <button class="icon-button" type="button" aria-label="关闭备份与恢复" @click="emit('close')">×</button>
         </header>
 
         <div class="local-saves-scroll">
-          <p class="local-saves-scope">本地快照（仅本机，不是网盘）</p>
+          <p class="local-saves-scope">本地快照与云端备份分开列出</p>
           <p class="local-saves-copy">
-            快照保存在本机应用数据目录，不会上传；这里的列表不代表网盘已连接，也不会显示云端快照。
+            本地快照保存在本机应用数据目录；云端快照来自已连接网盘并经完整校验。两类备份互不混用。
           </p>
 
           <div v-if="actionError" class="form-error local-saves-action-error" role="alert">
@@ -240,10 +240,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               </div>
               <p v-if="cloudConnected && cloudLoading && !cloudLoaded" class="local-saves-loading" role="status">正在读取云端完整快照列表…</p>
               <ul v-if="cloudConnected && cloudSnapshots.length" class="snapshot-list">
-                <li v-for="snapshot in cloudSnapshots" :key="snapshot.snapshotId" class="snapshot-item" data-testid="cloud-snapshot-item">
+                <li v-for="(snapshot, snapshotIndex) in cloudSnapshots" :key="snapshot.snapshotId" class="snapshot-item" data-testid="cloud-snapshot-item">
                   <div class="snapshot-main">
                     <div class="snapshot-line">
                       <strong>{{ formatDateTime(snapshot.createdAt) }}</strong>
+                      <span v-if="snapshotIndex === 0" class="snapshot-badge is-latest">最新</span>
                       <span class="snapshot-badge is-cloud">云端</span>
                     </div>
                     <p class="snapshot-meta">{{ formatBytes(snapshot.totalBytes) }} · {{ snapshot.fileCount }} 个文件 · 归档 {{ formatBytes(snapshot.archiveSize) }}</p>

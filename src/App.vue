@@ -180,6 +180,17 @@ watch(
       lastTaskStates.set(task.taskId, task.state)
       if (task.state === 'FINISHED' && previous && previous !== 'FINISHED') {
         void refreshAfterTask(task)
+        if (
+          task.action === 'CLOUD_BACKUP' &&
+          !task.error &&
+          task.result &&
+          task.result.failedItems.length === 0 &&
+          task.result.completedSteps.length > 0
+        ) {
+          // Successful uploads are already visible in the detail status; don't leave the
+          // technical task strip pinned on screen. Failures/WAITING_USER stay until handled.
+          window.setTimeout(() => dismissTask(task.taskId), 6000)
+        }
       }
     }
   },
@@ -429,8 +440,10 @@ function beginUndoClear(recoveryId: string): void {
   })
 }
 
-function beginCloudBackup(): void {
-  const game = localSavesGame.value
+function beginCloudBackup(gameId?: string): void {
+  const game = gameId
+    ? (state.detailsById[gameId] ?? state.gamesById[gameId] ?? null)
+    : localSavesGame.value
   if (!game) return
   void requestPlan({ gameId: game.gameId, gameName: game.name, action: 'CLOUD_BACKUP' })
 }
@@ -729,6 +742,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           @open-local-saves="openLocalSaves"
           @open-storage="storageOpen = true"
           @delete-game="openDeleteGame"
+          @cloud-backup="beginCloudBackup"
         />
         <div v-else-if="selectedGame" class="detail-loading" role="status">
           <p class="muted">正在读取“{{ selectedGame.name }}”的详情…</p>

@@ -33,6 +33,7 @@ const emit = defineEmits<{
   openLocalSaves: [gameId: string]
   openStorage: []
   deleteGame: [gameId: string]
+  cloudBackup: [gameId: string]
 }>()
 
 const moreOpen = ref(false)
@@ -402,6 +403,15 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
           </div>
           <strong>{{ cloudText }}</strong>
           <span class="muted">{{ storage.state === 'CONNECTED' ? (storage.provider ?? '') : '尚未连接真实网盘' }}</span>
+          <button
+            v-if="allows('CLOUD_BACKUP') && storage.state === 'CONNECTED'"
+            class="btn btn-primary btn-small status-card-action"
+            type="button"
+            data-testid="quick-cloud-backup"
+            @click="emit('cloudBackup', game.gameId)"
+          >
+            备份到云端
+          </button>
         </div>
         <div class="status-card">
           <div class="status-label">
@@ -475,14 +485,14 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M5 7.2A2.2 2.2 0 0 1 7.2 5h7.9L19 8.9v7.9a2.2 2.2 0 0 1-2.2 2.2H7.2A2.2 2.2 0 0 1 5 16.8V7.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /><path d="M8.5 5v4.2h6V5M8.5 19v-5.6h7V19" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /></svg>
             </span>
             <div>
-              <h2 id="local-saves-entry-title">本地存档</h2>
-              <p class="local-saves-entry-scope">本地快照（仅本机，不是网盘）</p>
+              <h2 id="local-saves-entry-title">备份与恢复</h2>
+              <p class="local-saves-entry-scope">本地快照与云端备份</p>
             </div>
           </div>
           <p class="local-saves-entry-summary" data-testid="local-saves-summary">{{ localSavesSummary }}</p>
           <p class="local-saves-entry-note">上传云备份只新增云端快照，不会删除本地存档</p>
         </div>
-        <button class="btn btn-quiet-bordered btn-small" type="button" @click="emit('openLocalSaves', game.gameId)">本地存档</button>
+        <button class="btn btn-quiet-bordered btn-small" type="button" @click="emit('openLocalSaves', game.gameId)">打开备份与恢复</button>
       </section>
 
       <div class="detail-footer">

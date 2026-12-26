@@ -142,6 +142,12 @@ function formatElapsed(seconds: number): string {
   const minutes = Math.floor(safe / 60)
   return `${String(minutes).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`
 }
+function humanizeTaskError(message: string): string {
+  return message
+    .replaceAll('resumeTask', '“继续核对”')
+    .replaceAll('只读回读/隔离解包校验', '云端完整性校验')
+    .replaceAll('只读回读', '云端校验')
+}
 
 /**
  * 终态不能只看 FINISHED：先看 error，再看 result 的失败项与已完成步骤。
@@ -221,7 +227,11 @@ const rows = computed(() =>
     const details: string[] = []
     const result = task.result
     if (result) {
-      if (result.completedSteps.length > 0) details.push(`已完成步骤：${result.completedSteps.join('、')}`)
+      const humanSteps = result.completedSteps.filter((step) => !step.startsWith('cloud-backup-'))
+      if (humanSteps.length > 0) details.push(`已完成步骤：${humanSteps.join('、')}`)
+      else if (task.action === 'CLOUD_BACKUP' && result.completedSteps.length > 0) {
+        details.push('已备份到云端并完成完整性校验')
+      }
       if (result.failedItems.length > 0) details.push(`未完成项：${result.failedItems.join('、')}`)
       if (result.removedBytes > 0) details.push(`已移除 ${formatBytes(result.removedBytes)}`)
       if (result.restoredFiles > 0) details.push(`已恢复 ${result.restoredFiles} 个文件`)
@@ -230,7 +240,7 @@ const rows = computed(() =>
       if (launchState) details.push(`启动状态：${launchState}`)
     }
 
-    const errorText = task.error?.message?.trim() ?? ''
+    const errorText = humanizeTaskError(task.error?.message?.trim() ?? '')
     const recoverable = typeof task.recoverableErrorCode === 'string' ? task.recoverableErrorCode.trim() : ''
     const needsRetryLaunch = needsLaunchRetry(task)
 
