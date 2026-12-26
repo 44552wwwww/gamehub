@@ -313,11 +313,37 @@ pub fn disconnect_storage(
 }
 
 #[tauri::command]
-pub fn list_cloud_snapshots(
+pub async fn list_cloud_snapshots(
     state: State<'_, AppState>,
     input: ListCloudSnapshotsInput,
-) -> ApiResponse<ListCloudSnapshotsResult> {
-    with_service(state, |service| service.list_cloud_snapshots(input))
+) -> Result<ApiResponse<ListCloudSnapshotsResult>, String> {
+    // Remote discovery can wait many seconds on OpenList/Quark. Run it on the blocking
+    // pool instead of the UI/command thread so the dialog and window stay responsive.
+    let service = state.service.clone();
+    Ok(
+        match tauri::async_runtime::spawn_blocking(move || {
+            let mut service = match service.lock() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    return ApiResponse::failure(ApiError::new(
+                        "BACKEND_UNAVAILABLE",
+                        "GameHub 本地后端状态异常，请重新启动应用",
+                        "RESTART_APP",
+                    ))
+                }
+            };
+            ApiResponse::from_result(service.list_cloud_snapshots(input))
+        })
+        .await
+        {
+            Ok(response) => response,
+            Err(_) => ApiResponse::failure(ApiError::new(
+                "BACKEND_UNAVAILABLE",
+                "读取云端快照的后台任务异常退出，请重试",
+                "RETRY",
+            )),
+        },
+    )
 }
 
 #[tauri::command]

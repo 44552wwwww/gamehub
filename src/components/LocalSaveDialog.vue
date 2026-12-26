@@ -206,7 +206,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <section class="local-saves-section cloud-snapshots-section" aria-labelledby="cloud-snapshots-title" data-testid="cloud-snapshots-section">
               <div class="local-saves-section-head">
                 <h3 id="cloud-snapshots-title">云端快照</h3>
-                <span class="local-saves-count">{{ cloudSnapshots.length }} 个</span>
+                <span class="local-saves-count">{{ cloudLoaded ? `${cloudSnapshots.length} 个` : '未加载' }}</span>
                 <button
                   class="btn btn-quiet-bordered btn-small"
                   type="button"

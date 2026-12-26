@@ -346,9 +346,6 @@ function openLocalSaves(gameId: string): void {
   // GameHub and are refreshed on task completion; remote cloud discovery can take
   // seconds on Quark/OpenList and must never hold up opening the dialog.
   void store.loadLocalSaves(gameId)
-  window.setTimeout(() => {
-    if (localSavesGameId.value === gameId) void store.loadCloudSnapshots(gameId, true)
-  }, 30)
 }
 
 async function openDeleteGame(gameId: string): Promise<void> {
