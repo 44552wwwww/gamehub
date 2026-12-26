@@ -141,6 +141,8 @@ const localSavesView = computed(() => {
 })
 
 let unlistenTasks: UnlistenFn | null = null
+let processPollTimer: ReturnType<typeof setInterval> | null = null
+let processPollBusy = false
 const storageLabel = computed(() => {
   switch (state.storage.state) {
     case 'CONNECTED':
@@ -190,10 +192,30 @@ onMounted(async () => {
   }).catch(() => null)
   await reloadLibrary()
   unlistenTasks = await subscription
+  // The backend reaps tracked processes when getBootstrap/getGame is called. Without a
+  // poll, a game that exited while its detail stayed open remained RUNNING forever and
+  // its playtime session was never closed. Poll only while some game is RUNNING/UNKNOWN.
+  processPollTimer = setInterval(() => {
+    if (processPollBusy) return
+    const running = Object.values(state.gamesById).filter(
+      (game) => game.processState === 'RUNNING' || game.processState === 'UNKNOWN',
+    )
+    if (!running.length) return
+    processPollBusy = true
+    void (async () => {
+      try {
+        for (const game of running) await store.refreshGame(game.gameId)
+      } finally {
+        processPollBusy = false
+      }
+    })()
+  }, 2000)
 })
 
 onBeforeUnmount(() => {
   unlistenTasks?.()
+  if (processPollTimer) clearInterval(processPollTimer)
+  processPollTimer = null
 })
 
 async function reloadLibrary() {
