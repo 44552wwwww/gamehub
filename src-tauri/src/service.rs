@@ -301,6 +301,7 @@ impl AppService {
             None
         };
         let playtime = crate::playtime::PlaytimeStore::open(&data_dir);
+        crate::external_openlist::ensure_started(&data_dir);
         let mut service = Self {
             data_dir,
             library,

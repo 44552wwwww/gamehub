@@ -3,6 +3,7 @@ mod artwork;
 pub mod cloud;
 mod commands;
 pub mod embedded_openlist;
+mod external_openlist;
 mod error;
 pub mod game_delete;
 pub mod jobs;
