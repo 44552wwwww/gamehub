@@ -339,11 +339,16 @@ async function confirmUnlink(): Promise<void> {
 // 本地存档：列表、预检与确认
 // ---------------------------------------------------------------------------
 
-async function openLocalSaves(gameId: string): Promise<void> {
+function openLocalSaves(gameId: string): void {
   localActionError.value = null
   localSavesGameId.value = gameId
-  await store.loadLocalSaves(gameId, true)
-  await store.loadCloudSnapshots(gameId, true)
+  // Show the dialog from cached state immediately. Local saves only change through
+  // GameHub and are refreshed on task completion; remote cloud discovery can take
+  // seconds on Quark/OpenList and must never hold up opening the dialog.
+  void store.loadLocalSaves(gameId)
+  window.setTimeout(() => {
+    if (localSavesGameId.value === gameId) void store.loadCloudSnapshots(gameId, true)
+  }, 30)
 }
 
 async function openDeleteGame(gameId: string): Promise<void> {
