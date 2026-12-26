@@ -4100,3 +4100,28 @@ html[data-theme="light"] .snapshot-badge.is-latest {
   background: rgba(255, 191, 71, 0.16);
   color: #8a4b00;
 }
+
+/* 0.4.2: Let the full-screen backdrop own scrolling so the backup dialog is usable by
+   wheel/touch on every window height; avoids a flex child refusing to scroll. */
+.modal-backdrop.local-saves-backdrop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 24px 16px;
+}
+.local-saves-backdrop .local-saves-dialog {
+  max-height: none;
+  margin: auto;
+  overflow: visible;
+}
+.local-saves-backdrop .local-saves-scroll {
+  flex: none;
+  min-height: auto;
+  overflow: visible;
+}
+
+.status-card-clickable { cursor: pointer; transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease; }
+.status-card-clickable:hover { border-color: rgba(104, 176, 255, 0.52); transform: translateY(-1px); box-shadow: 0 14px 30px rgba(2, 12, 27, 0.24); }
+.status-card-clickable:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }

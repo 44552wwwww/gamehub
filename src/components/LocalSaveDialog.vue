@@ -115,7 +115,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 <template>
   <Teleport to="body">
-    <div class="modal-backdrop" @mousedown.self="onBackdrop">
+    <div class="modal-backdrop local-saves-backdrop" @mousedown.self="onBackdrop">
       <section
         class="local-saves-dialog"
         role="dialog"

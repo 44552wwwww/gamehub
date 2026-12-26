@@ -394,7 +394,15 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
           <span v-if="game.roots.length" class="muted">{{ game.roots.length }} 个已登记位置</span>
           <span v-else class="muted">没有配置存档规则</span>
         </div>
-        <div class="status-card">
+        <div
+          class="status-card status-card-clickable"
+          role="button"
+          tabindex="0"
+          :aria-label="`打开 ${game.name} 的备份与恢复`"
+          @click="emit('openLocalSaves', game.gameId)"
+          @keydown.enter.prevent="emit('openLocalSaves', game.gameId)"
+          @keydown.space.prevent="emit('openLocalSaves', game.gameId)"
+        >
           <div class="status-label">
             <span class="status-icon status-icon-blue" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M7.4 18.2a4.2 4.2 0 0 1-.5-8.4A5.6 5.6 0 0 1 17.6 10a4.1 4.1 0 1 1-.3 8.2H7.4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /></svg>
@@ -408,7 +416,7 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
             class="btn btn-primary btn-small status-card-action"
             type="button"
             data-testid="quick-cloud-backup"
-            @click="emit('cloudBackup', game.gameId)"
+            @click.stop="emit('cloudBackup', game.gameId)"
           >
             备份到云端
           </button>
