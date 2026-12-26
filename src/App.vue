@@ -410,15 +410,25 @@ async function requestPlan(request: PlanRequest): Promise<void> {
   const seq = ++planRequestSeq
   try {
     const plan = await ipc.planAction(planInputFor(request))
+    const dialogRequest = localSavesGameId.value === request.gameId
+    const quickCloudRequest = localSavesGameId.value === null && request.action === 'CLOUD_BACKUP'
     // 弹窗已关闭、取消了确认，或这份响应不属于当前打开的本地存档弹窗。
-    if (seq !== planRequestSeq || localSavesGameId.value !== request.gameId) return
+    if (seq !== planRequestSeq || !(dialogRequest || quickCloudRequest)) return
     confirmError.value = null
     confirmErrorCanReplan.value = false
     pendingConfirm.value = { request, plan }
   } catch (error) {
-    if (seq !== planRequestSeq || localSavesGameId.value !== request.gameId) return
+    if (seq !== planRequestSeq) return
+    const dialogRequest = localSavesGameId.value === request.gameId
+    const quickCloudRequest = localSavesGameId.value === null && request.action === 'CLOUD_BACKUP'
+    if (!(dialogRequest || quickCloudRequest)) return
+    const info = actionErrorInfo(error)
+    if (quickCloudRequest && !dialogRequest) {
+      store.setNotice(info.message)
+      return
+    }
     // 预检失败不弹确认框、不调用 startAction；错误以纯文本留在本地存档弹窗内。
-    localActionError.value = actionErrorInfo(error).message
+    localActionError.value = info.message
   }
 }
 
