@@ -4125,3 +4125,7 @@ html[data-theme="light"] .snapshot-badge.is-latest {
 .status-card-clickable { cursor: pointer; transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease; }
 .status-card-clickable:hover { border-color: rgba(104, 176, 255, 0.52); transform: translateY(-1px); box-shadow: 0 14px 30px rgba(2, 12, 27, 0.24); }
 .status-card-clickable:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+/* Big Picture: keep the fullscreen scene alive underneath every modal/dialog. */
+.app-shell.is-big-picture .modal-backdrop { z-index: 3000; }
+.app-shell.is-big-picture .toast { z-index: 3200; bottom: 30px; right: 30px; }

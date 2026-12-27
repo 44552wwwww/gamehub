@@ -124,6 +124,16 @@ const bigPictureGames = computed(() =>
     })
     .filter((game): game is NonNullable<typeof game> => game !== null),
 )
+const bigPictureBlocked = computed(() =>
+  Boolean(
+    localSavesGameId.value ||
+      editor.value ||
+      unlinkTarget.value ||
+      storageOpen.value ||
+      deleteGameId.value ||
+      pendingConfirm.value,
+  ),
+)
 const activeTasks = computed<TaskView[]>(() =>
   allTasks.value.filter((task) => task.state !== 'FINISHED'),
 )
@@ -373,14 +383,28 @@ async function launchFromBigPicture(gameId: string): Promise<void> {
   }
 }
 
-async function backupFromBigPicture(gameId: string): Promise<void> {
-  await closeBigPicture()
+function backupFromBigPicture(gameId: string): void {
   openLocalSaves(gameId)
 }
 
-async function editFromBigPicture(gameId: string): Promise<void> {
-  await closeBigPicture()
-  await openEdit(gameId)
+function editFromBigPicture(gameId: string): void {
+  void openEdit(gameId)
+}
+
+function addFromBigPicture(): void {
+  openAdd()
+}
+
+function storageFromBigPicture(): void {
+  storageOpen.value = true
+}
+
+function deleteFromBigPicture(gameId: string): void {
+  void openDeleteGame(gameId)
+}
+
+function unlinkFromBigPicture(gameId: string): void {
+  askUnlink(gameId)
 }
 
 async function onOpenLocation(gameId: string): Promise<void> {
@@ -698,7 +722,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
 </script>
 
 <template>
-  <div class="app-shell">
+<div class="app-shell" :class="{ 'is-big-picture': bigPictureOpen }">
     <header class="topbar" data-tauri-drag-region>
       <button class="brand" type="button" aria-label="GameHub 首页" @click="store.selectGame(state.gameOrder[0] ?? null)">
         <span class="brand-mark" aria-hidden="true">
@@ -911,10 +935,15 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       v-if="bigPictureOpen"
       :games="bigPictureGames"
       :initial-game-id="state.selectedGameId"
+      :blocked="bigPictureBlocked"
       @close="closeBigPicture"
       @launch="launchFromBigPicture"
       @open-local-saves="backupFromBigPicture"
       @edit="editFromBigPicture"
+      @add-game="addFromBigPicture"
+      @open-storage="storageFromBigPicture"
+      @delete-game="deleteFromBigPicture"
+      @unlink-game="unlinkFromBigPicture"
     />
 
     <DeleteGameDialog

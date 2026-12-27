@@ -22,6 +22,7 @@ interface BigPictureGame {
 const props = defineProps<{
   games: BigPictureGame[]
   initialGameId?: string | null
+  blocked?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -29,6 +30,10 @@ const emit = defineEmits<{
   launch: [gameId: string]
   openLocalSaves: [gameId: string]
   edit: [gameId: string]
+  addGame: []
+  openStorage: []
+  deleteGame: [gameId: string]
+  unlinkGame: [gameId: string]
 }>()
 
 const selectedIndex = ref(
@@ -210,12 +215,35 @@ function editSelected(): void {
   emit('edit', selected.value.gameId)
 }
 
+function addGame(): void {
+  sound('confirm')
+  emit('addGame')
+}
+
+function openStorage(): void {
+  sound('confirm')
+  emit('openStorage')
+}
+
+function deleteSelected(): void {
+  if (!selected.value) return
+  sound('back')
+  emit('deleteGame', selected.value.gameId)
+}
+
+function unlinkSelected(): void {
+  if (!selected.value) return
+  sound('back')
+  emit('unlinkGame', selected.value.gameId)
+}
+
 function close(): void {
   sound('back')
   emit('close')
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (props.blocked) return
   const key = event.key.toLowerCase()
   if (['arrowleft', 'arrowup', 'arrowright', 'arrowdown', 'enter', 'escape', ' ', 'x', 'y'].includes(key)) {
     event.stopPropagation()
@@ -241,6 +269,7 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
     return
   }
   if (name) gamepadName.value = name
+  if (props.blocked) return
   if (action === 'activate') launchSelected()
   else if (action === 'back' || action === 'start') close()
   else if (action === 'backup') openBackup()
@@ -370,6 +399,12 @@ function statusLabel(game: BigPictureGame): string {
             <span class="bp-key bp-key-y" aria-hidden="true">{{ glyphs.y }}</span> 编辑游戏
           </button>
         </div>
+        <div class="bp-secondary">
+          <button type="button" @click="addGame"><span aria-hidden="true">＋</span> 添加游戏</button>
+          <button type="button" @click="openStorage"><span aria-hidden="true">☁</span> 云盘与同步</button>
+          <button class="is-danger" type="button" @click="deleteSelected"><span aria-hidden="true">×</span> 删除游戏…</button>
+          <button type="button" @click="unlinkSelected"><span aria-hidden="true">↗</span> 移出列表</button>
+        </div>
       </main>
       <main v-else class="bp-main"><h1 class="bp-title">游戏库是空的</h1></main>
 
@@ -472,7 +507,12 @@ function statusLabel(game: BigPictureGame): string {
 .bp-title { max-width: 85%; margin: 11px 0 0; color: #fff; font-size: clamp(44px, 6.3vw, 92px); font-weight: 780; letter-spacing: -0.055em; line-height: 1.04; text-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
 .bp-subtitle { display: flex; gap: 20px; margin: 23px 0 0; color: #c2d4ec; font-size: 15px; }
 .bp-subtitle span + span { padding-left: 20px; border-left: 1px solid rgba(217, 235, 255, 0.28); }
-.bp-actions { display: flex; gap: 13px; margin-top: 34px; }
+.bp-actions { display: flex; flex-wrap: wrap; gap: 13px; margin-top: 34px; }
+.bp-secondary { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.bp-secondary button { padding: 6px 11px; border: 1px solid rgba(205, 229, 255, 0.13); border-radius: 8px; background: rgba(5, 17, 33, 0.34); color: #a8c0dd; font-size: 11px; cursor: pointer; transition: color 140ms ease, border-color 140ms ease, background 140ms ease; }
+.bp-secondary button span { margin-right: 4px; color: #88b8e6; }
+.bp-secondary button:hover { border-color: rgba(135, 209, 255, 0.42); background: rgba(19, 48, 78, 0.65); color: #e2f0ff; }
+.bp-secondary button.is-danger:hover { border-color: rgba(255, 153, 153, 0.42); background: rgba(74, 30, 39, 0.48); color: #ffc6c6; }
 .bp-action { display: inline-flex; align-items: center; gap: 9px; padding: 11px 21px 11px 14px; border: 1px solid rgba(219, 237, 255, 0.24); border-radius: 15px; background: rgba(8, 24, 46, 0.55); color: #e7f1ff; font-size: 15px; font-weight: 650; cursor: pointer; transition: transform 150ms ease, border-color 150ms ease, background 150ms ease; }
 .bp-action:hover { transform: translateY(-1px); border-color: rgba(143, 210, 255, 0.72); background: rgba(21, 49, 83, 0.72); }
 .bp-action-primary { border-color: #60e2ad; background: linear-gradient(135deg, #3cda9b, #27bc90); color: #04281e; box-shadow: 0 12px 28px rgba(22, 210, 154, 0.2); }
