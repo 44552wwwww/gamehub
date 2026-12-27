@@ -1,0 +1,343 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+
+interface BigPictureGame {
+  gameId: string
+  name: string
+  iconUrl: string | null
+  posterUrl?: string | null
+  installState: string
+  processState: string
+  saveState: string
+  cloudState: string
+  playtimeSeconds?: number
+  lastPlayedAt?: string | null
+}
+
+const props = defineProps<{
+  games: BigPictureGame[]
+  initialGameId?: string | null
+}>()
+
+const emit = defineEmits<{
+  close: []
+  launch: [gameId: string]
+  openLocalSaves: [gameId: string]
+  edit: [gameId: string]
+}>()
+
+const selectedIndex = ref(
+  Math.max(0, props.games.findIndex((game) => game.gameId === props.initialGameId)),
+)
+const selected = computed(() => props.games[selectedIndex.value] ?? null)
+const now = ref(new Date())
+const gamepadName = ref('')
+const muted = ref(false)
+
+let clockTimer: ReturnType<typeof setInterval> | null = null
+let animationFrame: number | null = null
+let lastNavigateAt = 0
+const previousButtons = new Set<number>()
+let audioContext: AudioContext | null = null
+
+function tone(frequency: number, duration = 0.06, offset = 0): void {
+  if (muted.value) return
+  try {
+    const AudioCtor = window.AudioContext
+    if (!AudioCtor) return
+    if (!audioContext) audioContext = new AudioCtor()
+    void audioContext.resume()
+    const start = audioContext.currentTime + offset
+    const oscillator = audioContext.createOscillator()
+    const gain = audioContext.createGain()
+    oscillator.type = 'sine'
+    oscillator.frequency.setValueAtTime(frequency, start)
+    gain.gain.setValueAtTime(0.0001, start)
+    gain.gain.exponentialRampToValueAtTime(0.055, start + 0.01)
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration)
+    oscillator.connect(gain)
+    gain.connect(audioContext.destination)
+    oscillator.start(start)
+    oscillator.stop(start + duration + 0.02)
+  } catch {
+    // Audio is optional; a missing/blocked AudioContext must never break navigation.
+  }
+}
+
+function sound(kind: 'move' | 'confirm' | 'back' | 'launch'): void {
+  if (kind === 'move') tone(520, 0.045)
+  if (kind === 'confirm') tone(760, 0.07)
+  if (kind === 'back') tone(360, 0.07)
+  if (kind === 'launch') {
+    tone(620, 0.09)
+    tone(930, 0.15, 0.09)
+  }
+}
+
+function move(delta: number): void {
+  if (!props.games.length) return
+  selectedIndex.value = (selectedIndex.value + delta + props.games.length) % props.games.length
+  sound('move')
+}
+
+function launchSelected(): void {
+  if (!selected.value) return
+  sound('launch')
+  emit('launch', selected.value.gameId)
+}
+
+function openBackup(): void {
+  if (!selected.value) return
+  sound('confirm')
+  emit('openLocalSaves', selected.value.gameId)
+}
+
+function editSelected(): void {
+  if (!selected.value) return
+  sound('confirm')
+  emit('edit', selected.value.gameId)
+}
+
+function close(): void {
+  sound('back')
+  emit('close')
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  const key = event.key.toLowerCase()
+  if (['arrowleft', 'arrowup', 'arrowright', 'arrowdown', 'enter', 'escape', ' ', 'x', 'y'].includes(key)) {
+    event.stopPropagation()
+  }
+  if (event.repeat) return
+  if (key === 'arrowleft' || key === 'arrowup') move(-1)
+  else if (key === 'arrowright' || key === 'arrowdown') move(1)
+  else if (key === 'enter' || key === ' ') launchSelected()
+  else if (key === 'escape') close()
+  else if (key === 'x') openBackup()
+  else if (key === 'y') editSelected()
+}
+
+function pollGamepad(): void {
+  animationFrame = window.requestAnimationFrame(pollGamepad)
+  if (typeof navigator.getGamepads !== 'function') return
+  const pads = navigator.getGamepads()
+  const pad = Array.from(pads).find((item): item is Gamepad => Boolean(item?.connected))
+  if (pad) gamepadName.value = pad.id.split(' (')[0] ?? pad.id
+  const active = new Set<number>()
+  if (!pad) {
+    previousButtons.clear()
+    return
+  }
+  for (let index = 0; index < pad.buttons.length; index += 1) {
+    if (!pad.buttons[index]?.pressed) continue
+    active.add(index)
+    if (previousButtons.has(index)) continue
+    if (index === 0) launchSelected()
+    else if (index === 1 || index === 8 || index === 9) close()
+    else if (index === 2) openBackup()
+    else if (index === 3) editSelected()
+    else if (index === 12 || index === 14) move(-1)
+    else if (index === 13 || index === 15) move(1)
+  }
+  const nowMs = performance.now()
+  const [axisX = 0, axisY = 0] = pad.axes
+  const activeAt = Math.max(Math.abs(axisX), Math.abs(axisY))
+  if (activeAt > 0.65 && nowMs - lastNavigateAt > 240) {
+    lastNavigateAt = nowMs
+    if (Math.abs(axisX) >= Math.abs(axisY)) move(axisX > 0 ? 1 : -1)
+    else move(axisY > 0 ? 1 : -1)
+  }
+  previousButtons.clear()
+  for (const index of active) previousButtons.add(index)
+}
+
+watch(
+  () => props.games.map((game) => game.gameId).join('|'),
+  () => {
+    if (!props.games.length) selectedIndex.value = 0
+    else if (selectedIndex.value >= props.games.length) selectedIndex.value = props.games.length - 1
+  },
+)
+
+onMounted(() => {
+  clockTimer = setInterval(() => {
+    now.value = new Date()
+  }, 1000)
+  window.addEventListener('keydown', onKeydown, true)
+  if (typeof window.requestAnimationFrame === 'function') animationFrame = window.requestAnimationFrame(pollGamepad)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown, true)
+  if (animationFrame !== null) window.cancelAnimationFrame(animationFrame)
+  if (clockTimer) clearInterval(clockTimer)
+  void audioContext?.close()
+})
+
+function formatPlaytime(seconds = 0): string {
+  if (!seconds) return '尚无游戏记录'
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  if (hours > 0) return `${hours} 小时 ${minutes} 分钟`
+  return minutes > 0 ? `${minutes} 分钟` : `${seconds} 秒`
+}
+
+function statusLabel(game: BigPictureGame): string {
+  if (game.processState === 'RUNNING') return '正在游戏'
+  if (game.installState !== 'INSTALLED') return '程序缺失'
+  if (game.cloudState === 'AVAILABLE') return '已云备份'
+  return game.saveState === 'LOCAL' ? '本地进度' : '等待设置'
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <div class="big-picture" role="dialog" aria-modal="true" aria-label="GameHub 大屏模式">
+      <div
+        v-if="selected"
+        class="bp-backdrop"
+        :style="selected.posterUrl ? { backgroundImage: `url(${selected.posterUrl})` } : undefined"
+      ></div>
+      <div class="bp-vignette"></div>
+
+      <header class="bp-header">
+        <div class="bp-brand">
+          <span class="bp-brand-dot"></span> GameHub <small>大屏模式</small>
+        </div>
+        <div class="bp-header-right">
+          <span class="bp-clock">{{ now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</span>
+          <span class="bp-gamepad" :class="{ 'is-on': Boolean(gamepadName) }">
+            {{ gamepadName ? `手柄：${gamepadName}` : '手柄未连接 · 可用键盘' }}
+          </span>
+          <button class="bp-sound" type="button" :aria-pressed="muted" @click="muted = !muted">
+            {{ muted ? '音效已关' : '音效开启' }}
+          </button>
+          <button class="bp-exit" type="button" @click="close">退出大屏</button>
+        </div>
+      </header>
+
+      <main v-if="selected" class="bp-main">
+        <div class="bp-kicker">YOUR LIBRARY</div>
+        <h1 class="bp-title">{{ selected.name }}</h1>
+        <p class="bp-subtitle">
+          <span>{{ statusLabel(selected) }}</span>
+          <span>本机游戏</span>
+          <span>已玩 {{ formatPlaytime(selected.playtimeSeconds) }}</span>
+        </p>
+        <div class="bp-actions">
+          <button class="bp-action bp-action-primary" type="button" @click="launchSelected">
+            <span class="bp-play-icon" aria-hidden="true">▶</span> 开始游戏
+          </button>
+          <button class="bp-action" type="button" @click="openBackup">备份与恢复</button>
+          <button class="bp-action" type="button" @click="editSelected">编辑游戏</button>
+        </div>
+      </main>
+      <main v-else class="bp-main"><h1 class="bp-title">游戏库是空的</h1></main>
+
+      <footer class="bp-footer">
+        <div v-if="games.length" class="bp-games">
+          <button
+            v-for="(game, index) in games"
+            :key="game.gameId"
+            class="bp-game-card"
+            :class="{ 'is-active': index === selectedIndex }"
+            type="button"
+            :aria-current="index === selectedIndex ? 'true' : undefined"
+            :aria-label="`选择 ${game.name}`"
+            @click="selectedIndex = index; sound('move')"
+            @dblclick="selectedIndex = index; launchSelected()"
+          >
+            <span class="bp-game-art">
+              <img v-if="game.iconUrl" :src="game.iconUrl" alt="" draggable="false" />
+              <span v-else>{{ game.name.slice(0, 1) }}</span>
+            </span>
+            <span class="bp-game-copy">
+              <strong>{{ game.name }}</strong>
+              <small>{{ statusLabel(game) }}<template v-if="game.processState === 'RUNNING'"> · 进行中</template></small>
+            </span>
+            <span v-if="game.processState === 'RUNNING'" class="bp-game-live" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div class="bp-hints">
+          <span><b>方向键 / 左摇杆</b> 切换游戏</span>
+          <span><b>A / Enter</b> 开始游戏</span>
+          <span><b>X</b> 备份与恢复</span>
+          <span><b>Y</b> 编辑游戏</span>
+          <span><b>B / Esc</b> 退出大屏</span>
+        </div>
+      </footer>
+    </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.big-picture {
+  position: fixed;
+  z-index: 2000;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #f4f8ff;
+  background: #07111f;
+  font-family: inherit;
+  user-select: none;
+}
+.bp-backdrop {
+  position: absolute;
+  inset: -4%;
+  background-position: center;
+  background-size: cover;
+  filter: blur(5px) saturate(1.08);
+  opacity: 0.56;
+  transform: scale(1.04);
+  transition: background-image 420ms ease;
+}
+.bp-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 28% 38%, rgba(6, 20, 42, 0.08), rgba(3, 11, 24, 0.7) 70%),
+    linear-gradient(180deg, rgba(3, 12, 26, 0.6) 0%, rgba(3, 12, 26, 0.08) 35%, rgba(3, 12, 26, 0.9) 100%);
+  pointer-events: none;
+}
+.bp-header { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; padding: 28px 46px; }
+.bp-brand { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 800; letter-spacing: -0.03em; }
+.bp-brand small { margin-left: 3px; padding-left: 11px; border-left: 1px solid rgba(231, 243, 255, 0.28); color: #a7bcd8; font-size: 12px; font-weight: 500; letter-spacing: 0.08em; }
+.bp-brand-dot { width: 10px; height: 10px; border-radius: 50%; background: #69e6b4; box-shadow: 0 0 18px #69e6b4; }
+.bp-header-right { display: flex; align-items: center; gap: 14px; color: #a9bcd8; font-size: 12px; }
+.bp-clock { color: #f1f7ff; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.bp-gamepad.is-on { color: #8cf0c2; }
+.bp-sound, .bp-exit { padding: 7px 13px; border: 1px solid rgba(229, 243, 255, 0.18); border-radius: 999px; background: rgba(9, 23, 44, 0.48); color: #cfe1fb; font-size: 11px; cursor: pointer; }
+.bp-sound:hover, .bp-exit:hover { border-color: rgba(128, 208, 255, 0.7); background: rgba(23, 59, 95, 0.72); }
+.bp-main { position: relative; z-index: 2; display: flex; flex: 1; flex-direction: column; justify-content: center; padding: 10px 70px 40px; }
+.bp-kicker { color: #7ad9ff; font-size: 12px; font-weight: 700; letter-spacing: 0.24em; }
+.bp-title { max-width: 85%; margin: 11px 0 0; color: #fff; font-size: clamp(44px, 6.3vw, 92px); font-weight: 780; letter-spacing: -0.055em; line-height: 1.04; text-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
+.bp-subtitle { display: flex; gap: 20px; margin: 23px 0 0; color: #c2d4ec; font-size: 15px; }
+.bp-subtitle span + span { padding-left: 20px; border-left: 1px solid rgba(217, 235, 255, 0.28); }
+.bp-actions { display: flex; gap: 13px; margin-top: 34px; }
+.bp-action { padding: 13px 24px; border: 1px solid rgba(219, 237, 255, 0.24); border-radius: 12px; background: rgba(8, 24, 46, 0.55); color: #e7f1ff; font-size: 15px; font-weight: 650; cursor: pointer; transition: transform 150ms ease, border-color 150ms ease, background 150ms ease; }
+.bp-action:hover { transform: translateY(-1px); border-color: rgba(143, 210, 255, 0.72); background: rgba(21, 49, 83, 0.72); }
+.bp-action-primary { border-color: #60e2ad; background: linear-gradient(135deg, #3cda9b, #27bc90); color: #04281e; box-shadow: 0 12px 28px rgba(22, 210, 154, 0.2); }
+.bp-action-primary:hover { border-color: #9bf6d2; background: linear-gradient(135deg, #5ee7b4, #38c7a0); }
+.bp-play-icon { margin-right: 7px; font-size: 12px; }
+.bp-footer { position: relative; z-index: 2; padding: 0 46px 26px; }
+.bp-games { display: flex; gap: 12px; overflow-x: auto; padding: 11px 1px 13px; scrollbar-width: thin; }
+.bp-game-card { display: flex; align-items: center; gap: 11px; min-width: 220px; padding: 10px 12px; border: 1px solid rgba(229, 243, 255, 0.16); border-radius: 15px; background: rgba(6, 18, 35, 0.62); color: #e7f2ff; text-align: left; cursor: pointer; transition: border-color 150ms ease, background 150ms ease, transform 150ms ease; }
+.bp-game-card:hover { transform: translateY(-2px); background: rgba(16, 40, 69, 0.78); }
+.bp-game-card.is-active { border-color: #6ee8c0; background: rgba(21, 64, 83, 0.82); box-shadow: 0 0 0 1px rgba(110, 232, 192, 0.35), 0 12px 26px rgba(0, 0, 0, 0.3); transform: translateY(-2px); }
+.bp-game-art { display: grid; flex: 0 0 44px; width: 44px; height: 44px; place-items: center; overflow: hidden; border-radius: 11px; background: linear-gradient(145deg, #234a76, #11233e); color: #9adfff; font-size: 20px; font-weight: 700; }
+.bp-game-art img { width: 100%; height: 100%; object-fit: cover; }
+.bp-game-copy { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.bp-game-copy strong { overflow: hidden; max-width: 150px; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.bp-game-copy small { color: #9ab6d8; font-size: 10.5px; }
+.bp-game-live { width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: #69e6b4; box-shadow: 0 0 10px #69e6b4; }
+.bp-hints { display: flex; flex-wrap: wrap; gap: 8px 24px; padding-top: 10px; border-top: 1px solid rgba(219, 237, 255, 0.13); color: #8fa9ca; font-size: 11px; }
+.bp-hints b { color: #dceaff; font-weight: 650; }
+@media (max-height: 640px) {
+  .bp-header { padding-top: 18px; padding-bottom: 18px; }
+  .bp-main { padding-bottom: 15px; }
+  .bp-title { font-size: clamp(36px, 5vw, 62px); }
+  .bp-actions { margin-top: 20px; }
+}
+</style>

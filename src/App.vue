@@ -10,6 +10,7 @@ import LocalSaveDialog from './components/LocalSaveDialog.vue'
 import DeleteGameDialog from './components/DeleteGameDialog.vue'
 import StorageDialog from './components/StorageDialog.vue'
 import TaskStrip from './components/TaskStrip.vue'
+import BigPicture from './components/BigPicture.vue'
 import * as ipc from './ipc/client'
 import { listenTaskChanged } from './ipc/events'
 import type {
@@ -32,6 +33,8 @@ const { state } = store
 const theme = ref<AppTheme>(readTheme())
 applyTheme(theme.value)
 const dismissedTaskIds = ref<Set<string>>(readDismissedTaskIds())
+const bigPictureOpen = ref(false)
+let bigPictureRunningGameId: string | null = null
 function toggleTheme(): void {
   theme.value = theme.value === 'dark' ? 'light' : 'dark'
   applyTheme(theme.value)
@@ -99,6 +102,27 @@ const selectedGameTasks = computed<TaskView[]>(() =>
 )
 const selectedActiveTask = computed<TaskView | null>(
   () => selectedGameTasks.value.find((task) => task.state !== 'FINISHED') ?? null,
+)
+const bigPictureGames = computed(() =>
+  state.gameOrder
+    .map((gameId) => {
+      const summary = state.gamesById[gameId]
+      if (!summary) return null
+      const detail = state.detailsById[gameId]
+      return {
+        gameId,
+        name: summary.name,
+        iconUrl: summary.iconUrl,
+        posterUrl: detail?.posterUrl ?? null,
+        installState: summary.installState,
+        processState: summary.processState,
+        saveState: summary.saveState,
+        cloudState: summary.cloudState,
+        playtimeSeconds: (detail ?? summary).playtimeSeconds ?? 0,
+        lastPlayedAt: (detail ?? summary).lastPlayedAt ?? null,
+      }
+    })
+    .filter((game): game is NonNullable<typeof game> => game !== null),
 )
 const activeTasks = computed<TaskView[]>(() =>
   allTasks.value.filter((task) => task.state !== 'FINISHED'),
@@ -216,6 +240,19 @@ onMounted(async () => {
     void (async () => {
       try {
         for (const game of running) await store.refreshGame(game.gameId)
+        if (
+          bigPictureRunningGameId &&
+          state.gamesById[bigPictureRunningGameId]?.processState !== 'RUNNING'
+        ) {
+          bigPictureRunningGameId = null
+          try {
+            const win = getCurrentWindow()
+            await win.unminimize()
+            await win.setFocus()
+          } catch {
+            // Fullscreen/big-picture restoration is best-effort on unsupported hosts.
+          }
+        }
       } finally {
         processPollBusy = false
       }
@@ -302,6 +339,48 @@ async function onLaunch(gameId: string): Promise<void> {
   } catch (error) {
     store.setNotice(ipc.errorText(error))
   }
+}
+
+async function openBigPicture(): Promise<void> {
+  bigPictureOpen.value = true
+  void Promise.all(state.gameOrder.map((gameId) => store.refreshGame(gameId)))
+  try {
+    await getCurrentWindow().setFullscreen(true)
+  } catch {
+    // CSS fullscreen overlay still works if the host denies native fullscreen.
+  }
+}
+
+async function closeBigPicture(): Promise<void> {
+  bigPictureOpen.value = false
+  bigPictureRunningGameId = null
+  try {
+    await getCurrentWindow().setFullscreen(false)
+  } catch {
+    // ignore unsupported host
+  }
+}
+
+async function launchFromBigPicture(gameId: string): Promise<void> {
+  await onLaunch(gameId)
+  if (state.gamesById[gameId]?.processState === 'RUNNING') {
+    bigPictureRunningGameId = gameId
+    try {
+      await getCurrentWindow().minimize()
+    } catch {
+      // The game still launches; big-picture overlay remains visible if minimize is denied.
+    }
+  }
+}
+
+async function backupFromBigPicture(gameId: string): Promise<void> {
+  await closeBigPicture()
+  openLocalSaves(gameId)
+}
+
+async function editFromBigPicture(gameId: string): Promise<void> {
+  await closeBigPicture()
+  await openEdit(gameId)
 }
 
 async function onOpenLocation(gameId: string): Promise<void> {
@@ -648,6 +727,15 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           <span class="status-dot" aria-hidden="true"></span>{{ storageLabel }}
         </button>
         <button
+          class="btn btn-quiet"
+          type="button"
+          data-testid="open-big-picture"
+          title="全屏手柄/大屏模式"
+          @click="openBigPicture"
+        >
+          <span aria-hidden="true">▣</span> 大屏模式
+        </button>
+        <button
           class="btn btn-quiet theme-toggle"
           type="button"
           :aria-label="theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'"
@@ -814,6 +902,16 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @cloud-backup="beginCloudBackup"
       @restore-cloud="(snapshotId) => beginCloudSnapshotAction('RESTORE', snapshotId)"
       @restore-cloud-launch="(snapshotId) => beginCloudSnapshotAction('RESTORE_AND_LAUNCH', snapshotId)"
+    />
+
+    <BigPicture
+      v-if="bigPictureOpen"
+      :games="bigPictureGames"
+      :initial-game-id="state.selectedGameId"
+      @close="closeBigPicture"
+      @launch="launchFromBigPicture"
+      @open-local-saves="backupFromBigPicture"
+      @edit="editFromBigPicture"
     />
 
     <DeleteGameDialog

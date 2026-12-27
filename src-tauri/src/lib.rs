@@ -42,6 +42,16 @@ pub fn run() {
             app.manage(AppState {
                 service: Arc::new(Mutex::new(service)),
             });
+            // Starting OpenList (and probing the port) must never hold up the first window.
+            // Spawn it in the background after the app state is ready.
+            let shared_service = app.state::<AppState>().service.clone();
+            let data_dir = shared_service
+                .lock()
+                .map(|service| service.data_dir.clone())
+                .unwrap_or_default();
+            if !data_dir.as_os_str().is_empty() {
+                std::thread::spawn(move || crate::external_openlist::ensure_started(&data_dir));
+            }
             let recovered_events = {
                 let state = app.state::<AppState>();
                 let service = state.service.lock().expect("startup state lock");
