@@ -371,6 +371,40 @@ pub fn inspect_cloud_game(
     with_service(state, |service| service.inspect_cloud_game(input))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenExternalUrlInput {
+    pub url: String,
+}
+
+#[tauri::command]
+pub fn open_external_url(input: OpenExternalUrlInput) -> ApiResponse<bool> {
+    // Update dialog only needs to open GameHub's own GitHub Release pages/assets.
+    if !input
+        .url
+        .starts_with("https://github.com/44552wwwww/gamehub/releases/")
+    {
+        return ApiResponse::failure(ApiError::new(
+            "EXTERNAL_URL_NOT_ALLOWED",
+            "只能打开 GameHub 的 GitHub Release 链接",
+            "CLOSE",
+        ));
+    }
+    let opened = std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", &input.url])
+        .spawn()
+        .is_ok();
+    if opened {
+        ApiResponse::success(true)
+    } else {
+        ApiResponse::failure(ApiError::new(
+            "OPEN_BROWSER_FAILED",
+            "无法打开默认浏览器，请手动访问 GitHub Release 页面",
+            "RETRY",
+        ))
+    }
+}
+
 #[tauri::command]
 pub fn adopt_cloud_game(
     state: State<'_, AppState>,

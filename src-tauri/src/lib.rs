@@ -91,6 +91,7 @@ pub fn run() {
             commands::list_cloud_games,
             commands::list_cloud_game_candidates,
             commands::inspect_cloud_game,
+            commands::open_external_url,
             commands::adopt_cloud_game,
             commands::start_embedded_openlist,
             commands::finish_embedded_openlist,

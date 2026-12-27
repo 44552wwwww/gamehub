@@ -257,6 +257,10 @@ export async function inspectCloudGame(
   return invokeLogical('inspectCloudGame', input)
 }
 
+export async function openExternalUrl(input: { url: string }): Promise<boolean> {
+  return invokeLogical('openExternalUrl', input)
+}
+
 /** Register user-picked local program + root destinations for a cloud-discovered game. */
 export async function adoptCloudGame(input: AdoptCloudGameInput): Promise<GameDetail> {
   return invokeLogical('adoptCloudGame', input)

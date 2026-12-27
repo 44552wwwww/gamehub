@@ -11,6 +11,7 @@ import DeleteGameDialog from './components/DeleteGameDialog.vue'
 import StorageDialog from './components/StorageDialog.vue'
 import TaskStrip from './components/TaskStrip.vue'
 import BigPicture from './components/BigPicture.vue'
+import UpdateDialog from './components/UpdateDialog.vue'
 import * as ipc from './ipc/client'
 import { listenTaskChanged } from './ipc/events'
 import type {
@@ -25,6 +26,7 @@ import { actionErrorInfo, cancelErrorMessage, shouldReplanAfterError } from './s
 import { createLibraryStore } from './state/library'
 import { createTaskStore } from './state/tasks'
 import { applyTheme, persistTheme, readTheme, type AppTheme } from './state/theme'
+import { checkForUpdates, type UpdateInfo } from './state/updates'
 import { persistDismissedTaskIds, readDismissedTaskIds } from './state/dismissedTasks'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
@@ -34,6 +36,12 @@ const theme = ref<AppTheme>(readTheme())
 applyTheme(theme.value)
 const dismissedTaskIds = ref<Set<string>>(readDismissedTaskIds())
 const bigPictureOpen = ref(false)
+const updateOpen = ref(false)
+const updateStatus = ref<'checking' | 'ready' | 'error'>('checking')
+const updateInfo = ref<UpdateInfo | null>(null)
+const updateError = ref<string | null>(null)
+let updateBusy = false
+let updateTimer: number | null = null
 let bigPictureRunningGameId: string | null = null
 function toggleTheme(): void {
   theme.value = theme.value === 'dark' ? 'light' : 'dark'
@@ -48,6 +56,43 @@ async function toggleMaximizeWindow(): Promise<void> {
 }
 async function closeWindow(): Promise<void> {
   await getCurrentWindow().close()
+}
+
+async function runUpdateCheck(manual = true): Promise<void> {
+  if (updateBusy) {
+    if (manual) updateOpen.value = true
+    return
+  }
+  updateBusy = true
+  if (manual) {
+    updateOpen.value = true
+    updateStatus.value = 'checking'
+    updateInfo.value = null
+    updateError.value = null
+  }
+  try {
+    const info = await checkForUpdates(__APP_VERSION__)
+    updateInfo.value = info
+    updateStatus.value = 'ready'
+    if (!manual && info.hasUpdate) {
+      updateOpen.value = true
+      store.setNotice(`发现新版本 v${info.latestVersion}`)
+    }
+  } catch (error) {
+    updateStatus.value = 'error'
+    updateError.value = error instanceof Error ? error.message : '暂时无法连接 GitHub'
+    if (manual) updateOpen.value = true
+  } finally {
+    updateBusy = false
+  }
+}
+
+async function openUpdateUrl(url: string): Promise<void> {
+  try {
+    await ipc.openExternalUrl({ url })
+  } catch (error) {
+    store.setNotice(ipc.errorText(error))
+  }
 }
 const taskStore = createTaskStore({ getTask: (taskId) => ipc.getTask({ taskId }) })
 
@@ -268,12 +313,20 @@ onMounted(async () => {
       }
     })()
   }, 2000)
+  if (import.meta.env.MODE !== 'test') {
+    updateTimer = window.setTimeout(() => {
+      updateTimer = null
+      void runUpdateCheck(false)
+    }, 1800)
+  }
 })
 
 onBeforeUnmount(() => {
   unlistenTasks?.()
   if (processPollTimer) clearInterval(processPollTimer)
   processPollTimer = null
+  if (updateTimer) clearTimeout(updateTimer)
+  updateTimer = null
 })
 
 async function reloadLibrary() {
@@ -761,6 +814,15 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           <span aria-hidden="true">{{ theme === 'dark' ? '☀' : '☾' }}</span>
           {{ theme === 'dark' ? '浅色' : '深色' }}
         </button>
+        <button
+          class="btn btn-quiet update-trigger"
+          type="button"
+          data-testid="check-updates"
+          title="检查 GitHub 最新版本"
+          @click="runUpdateCheck(true)"
+        >
+          <span aria-hidden="true">↻</span> 检查更新
+        </button>
       </div>
       <div class="window-controls" role="group" aria-label="窗口控制">
         <button class="window-control" type="button" aria-label="最小化窗口" title="最小化" @click="minimizeWindow">
@@ -933,6 +995,16 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @launch="launchFromBigPicture"
       @open-local-saves="backupFromBigPicture"
       @edit="editFromBigPicture"
+    />
+
+    <UpdateDialog
+      :open="updateOpen"
+      :status="updateStatus"
+      :info="updateInfo"
+      :error="updateError"
+      @close="updateOpen = false"
+      @retry="runUpdateCheck(true)"
+      @open="openUpdateUrl"
     />
 
     <DeleteGameDialog

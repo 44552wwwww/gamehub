@@ -650,6 +650,7 @@ export const COMMAND_NAMES = {
   finishEmbeddedOpenList: 'finish_embedded_openlist',
   openEmbeddedOpenList: 'open_embedded_openlist',
   pickDeleteTarget: 'pick_delete_target',
+  openExternalUrl: 'open_external_url',
 } as const
 
 export type LogicalCommand = keyof typeof COMMAND_NAMES
@@ -687,6 +688,7 @@ export interface CommandInputMap {
   finishEmbeddedOpenList: EmbeddedOpenListInput
   openEmbeddedOpenList: EmbeddedOpenListInput
   pickDeleteTarget: PickDeleteTargetInput
+  openExternalUrl: { url: string }
 }
 
 /** 命令返回值（已解包 data）。 */
@@ -722,4 +724,5 @@ export interface CommandResultMap {
   finishEmbeddedOpenList: EmbeddedOpenListInfo
   openEmbeddedOpenList: EmbeddedOpenListInfo
   pickDeleteTarget: PickDeleteTargetResult
+  openExternalUrl: boolean
 }

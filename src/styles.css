@@ -4167,3 +4167,21 @@ html[data-theme="light"] .onboarding-steps li > span { color: #117caf; }
 @media (max-width: 760px) {
   .onboarding-steps { grid-template-columns: 1fr; }
 }
+
+/* Update dialog */
+.update-dialog { position: relative; width: min(640px, 100%); max-height: calc(100vh - 40px); overflow-y: auto; padding: 30px 30px 26px; border: 1px solid rgba(156, 194, 244, 0.22); border-radius: 24px; background: linear-gradient(155deg, #0f2845, #09182c 65%); color: #eaf4ff; box-shadow: 0 30px 90px rgba(0, 0, 0, 0.42); animation: modal-in 200ms ease both; }
+.update-close { position: absolute; top: 16px; right: 16px; }
+.update-mark { display: grid; width: 42px; height: 42px; margin-bottom: 16px; place-items: center; border: 1px solid rgba(132, 232, 192, 0.4); border-radius: 14px; background: rgba(65, 196, 151, 0.13); color: #7aefbf; font-size: 23px; font-weight: 600; }
+.update-dialog h2 { margin: 8px 0 8px; font-size: 26px; letter-spacing: -0.035em; }
+.update-dialog h2 span { color: #73e6ba; }
+.update-copy { margin: 0; color: #9eb9d8; font-size: 13px; line-height: 1.7; }
+.update-notes { max-height: 190px; overflow-y: auto; margin-top: 16px; padding: 13px 15px; border: 1px solid rgba(143, 185, 243, 0.13); border-radius: 12px; background: rgba(4, 15, 30, 0.42); color: #b9cee8; font-size: 12px; line-height: 1.7; white-space: pre-wrap; }
+.update-downloads { display: flex; flex-direction: column; gap: 7px; margin-top: 14px; }
+.update-downloads button { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; padding: 10px 12px; border: 1px solid rgba(143, 185, 243, 0.18); border-radius: 10px; background: rgba(255, 255, 255, 0.035); color: #d7e9ff; font-size: 12px; text-align: left; cursor: pointer; }
+.update-downloads button:hover { border-color: rgba(112, 219, 180, 0.5); background: rgba(75, 171, 142, 0.12); }
+.update-downloads small { flex: 0 0 auto; color: #86a4c8; }
+.update-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+html[data-theme="light"] .update-dialog { border-color: rgba(71, 108, 155, 0.2); background: linear-gradient(155deg, #ffffff, #f3f8ff); color: #17304e; box-shadow: 0 24px 60px rgba(41, 72, 112, 0.2); }
+html[data-theme="light"] .update-copy { color: #5d7899; }
+html[data-theme="light"] .update-notes { border-color: rgba(71, 108, 155, 0.14); background: rgba(230, 241, 252, 0.55); color: #426080; }
+html[data-theme="light"] .update-downloads button { border-color: rgba(71, 108, 155, 0.17); background: rgba(255, 255, 255, 0.6); color: #254463; }
