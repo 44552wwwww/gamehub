@@ -4129,3 +4129,14 @@ html[data-theme="light"] .snapshot-badge.is-latest {
 /* Big Picture: keep the fullscreen scene alive underneath every modal/dialog. */
 .app-shell.is-big-picture .modal-backdrop { z-index: 3000; }
 .app-shell.is-big-picture .toast { z-index: 3200; bottom: 30px; right: 30px; }
+
+/* Big Picture-adapted dialogs: roomy panels over the still-fullscreen scene. */
+.app-shell.is-big-picture .modal-backdrop { padding: 26px; }
+.app-shell.is-big-picture .local-saves-dialog { width: min(980px, 100%); }
+.app-shell.is-big-picture .editor-modal,
+.app-shell.is-big-picture .storage-dialog,
+.app-shell.is-big-picture .delete-game-dialog,
+.app-shell.is-big-picture .action-dialog,
+.app-shell.is-big-picture .confirm-dialog { width: min(920px, 96vw); max-width: 96vw; }
+.app-shell.is-big-picture .modal-backdrop .btn { min-height: 38px; }
+.app-shell.is-big-picture .modal-backdrop .icon-button { min-width: 38px; min-height: 38px; }

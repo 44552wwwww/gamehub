@@ -353,6 +353,9 @@ async function onLaunch(gameId: string): Promise<void> {
 
 async function openBigPicture(): Promise<void> {
   bigPictureOpen.value = true
+  // Dialogs opened from the big-picture scene are styled with the dark theme; restore
+  // the user's saved desktop palette as soon as we leave the scene.
+  applyTheme('dark')
   void Promise.all(state.gameOrder.map((gameId) => store.refreshGame(gameId)))
   try {
     await getCurrentWindow().setFullscreen(true)
@@ -364,6 +367,7 @@ async function openBigPicture(): Promise<void> {
 async function closeBigPicture(): Promise<void> {
   bigPictureOpen.value = false
   bigPictureRunningGameId = null
+  applyTheme(theme.value)
   try {
     await getCurrentWindow().setFullscreen(false)
   } catch {
@@ -389,22 +393,6 @@ function backupFromBigPicture(gameId: string): void {
 
 function editFromBigPicture(gameId: string): void {
   void openEdit(gameId)
-}
-
-function addFromBigPicture(): void {
-  openAdd()
-}
-
-function storageFromBigPicture(): void {
-  storageOpen.value = true
-}
-
-function deleteFromBigPicture(gameId: string): void {
-  void openDeleteGame(gameId)
-}
-
-function unlinkFromBigPicture(gameId: string): void {
-  askUnlink(gameId)
 }
 
 async function onOpenLocation(gameId: string): Promise<void> {
@@ -940,10 +928,6 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @launch="launchFromBigPicture"
       @open-local-saves="backupFromBigPicture"
       @edit="editFromBigPicture"
-      @add-game="addFromBigPicture"
-      @open-storage="storageFromBigPicture"
-      @delete-game="deleteFromBigPicture"
-      @unlink-game="unlinkFromBigPicture"
     />
 
     <DeleteGameDialog
