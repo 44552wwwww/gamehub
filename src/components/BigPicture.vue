@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import moveSoundUrl from '../assets/sounds/ui-move.ogg?url'
+import confirmSoundUrl from '../assets/sounds/ui-confirm.ogg?url'
+import backSoundUrl from '../assets/sounds/ui-back.ogg?url'
+import launchSoundUrl from '../assets/sounds/ui-launch.ogg?url'
 
 interface BigPictureGame {
   gameId: string
@@ -45,6 +49,15 @@ let audioContext: AudioContext | null = null
 let masterGain: GainNode | null = null
 let unlistenGamepad: UnlistenFn | null = null
 let gamepadUnmounted = false
+type SoundKind = 'move' | 'confirm' | 'back' | 'launch'
+const sampleUrls: Record<SoundKind, string> = {
+  move: moveSoundUrl,
+  confirm: confirmSoundUrl,
+  back: backSoundUrl,
+  launch: launchSoundUrl,
+}
+const sampleBuffers: Partial<Record<SoundKind, AudioBuffer>> = {}
+let samplesRequested = false
 
 function ensureAudio(): AudioContext | null {
   try {
@@ -65,6 +78,44 @@ function ensureAudio(): AudioContext | null {
 function unlockAudio(): void {
   const context = ensureAudio()
   if (context && context.state === 'suspended') void context.resume().catch(() => {})
+}
+
+async function preloadSamples(): Promise<void> {
+  if (samplesRequested) return
+  samplesRequested = true
+  const context = ensureAudio()
+  if (!context) return
+  await Promise.all(
+    (Object.keys(sampleUrls) as SoundKind[]).map(async (kind) => {
+      try {
+        const response = await fetch(sampleUrls[kind])
+        const bytes = await response.arrayBuffer()
+        sampleBuffers[kind] = await context.decodeAudioData(bytes)
+      } catch {
+        // The synthesized fallback stays available if a sample cannot load.
+      }
+    }),
+  )
+}
+
+function playSample(kind: SoundKind, volume: number): boolean {
+  if (muted.value) return false
+  try {
+    const context = ensureAudio()
+    const buffer = sampleBuffers[kind]
+    if (!context || !buffer) return false
+    if (context.state === 'suspended') void context.resume().catch(() => {})
+    const source = context.createBufferSource()
+    const gain = context.createGain()
+    source.buffer = buffer
+    gain.gain.value = volume
+    source.connect(gain)
+    gain.connect(masterGain ?? context.destination)
+    source.start()
+    return true
+  } catch {
+    return false
+  }
 }
 
 function tone(
@@ -98,7 +149,11 @@ function tone(
   }
 }
 
-function sound(kind: 'move' | 'confirm' | 'back' | 'launch'): void {
+function sound(kind: SoundKind): void {
+  // Prefer the real CC0 UI samples from Kenney when decoded; synthesized cues are
+  // the fallback for first-frame/invalid-audio cases.
+  const sampleVolume = kind === 'move' ? 0.38 : kind === 'launch' ? 0.62 : 0.5
+  if (playSample(kind, sampleVolume)) return
   if (kind === 'move') {
     // Soft, warm "tick" rather than a sharp beep. Keeps quick stick navigation gentle.
     tone(620, 0.05, 0, { type: 'triangle', volume: 0.05, to: 560 })
@@ -218,6 +273,7 @@ onMounted(() => {
   // Prime/unlock Web Audio while the opening click is still a user gesture. Otherwise
   // the first gamepad-driven navigation can arrive outside a gesture and stay silent.
   unlockAudio()
+  void preloadSamples()
   window.addEventListener('pointerdown', unlockAudio, true)
   window.addEventListener('keydown', unlockAudio, true)
   clockTimer = setInterval(() => {
