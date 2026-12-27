@@ -59,6 +59,7 @@ const icon = reactive<{ mode: ArtworkMode; preview: ArtworkPreview | null }>({
   mode: 'KEEP',
   preview: null,
 })
+const showArtwork = ref(false)
 const posterFocus = reactive({
   x: props.game?.posterFocus.x ?? 0.5,
   y: props.game?.posterFocus.y ?? 0.5,
@@ -326,7 +327,7 @@ onBeforeUnmount(() => {
       <section class="editor-modal" role="dialog" aria-modal="true" aria-labelledby="editor-title">
         <header class="editor-head">
           <div>
-            <p class="eyebrow">{{ game ? '更新本机登记' : '登记一款 Windows 游戏' }}</p>
+            <p class="eyebrow">{{ game ? '更新本机登记' : 'STEP BY STEP · 约 30 秒' }}</p>
             <h2 id="editor-title">{{ title }}</h2>
           </div>
           <button class="icon-button" type="button" aria-label="取消并关闭" :disabled="submitting" @click="cancel">×</button>
@@ -345,7 +346,7 @@ onBeforeUnmount(() => {
                 <span class="step-number">01</span>
                 <div>
                   <h3>游戏名称与程序</h3>
-                  <p>程序只从本机选择，GameHub 不读取平台库，也不从远端下载可执行程序。</p>
+                  <p>选一个你认识的游戏程序（.exe）。</p>
                 </div>
               </div>
               <label class="field-label" for="game-name">显示名称</label>
@@ -360,7 +361,7 @@ onBeforeUnmount(() => {
                 @input="nameTouched = true"
               />
               <div class="field-hint">
-                <span>最多 80 个字符，首尾空白会去掉</span>
+                <span>最多 80 个字</span>
                 <span :class="{ 'over-limit': Array.from(name.trim()).length > 80 }">{{ Array.from(name.trim()).length }} / 80</span>
               </div>
 
@@ -370,7 +371,7 @@ onBeforeUnmount(() => {
                   <span class="picked-copy">
                     <strong>{{ program?.fileName ?? '尚未选择游戏程序' }}</strong>
                     <span v-if="program" :title="program.path">{{ program.path }}</span>
-                    <span v-else>选择一个可在 Windows 独立运行的 .exe 文件</span>
+                    <span v-else>选择游戏启动程序（.exe）</span>
                   </span>
                 </div>
                 <button class="btn btn-secondary" type="button" :disabled="!ready" @click="pickProgram">
@@ -384,7 +385,7 @@ onBeforeUnmount(() => {
                 <span class="step-number">02</span>
                 <div>
                   <h3>存档位置</h3>
-                  <p>可以登记 0 个位置。这里只保存规则，不会在保存时读取、移动或删除存档文件。</p>
+                  <p>告诉 GameHub 存档在哪里；不确定可以先跳过。</p>
                 </div>
               </div>
               <div v-if="roots.length" class="root-draft-list">
@@ -401,8 +402,8 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div v-else class="roots-empty">
-                <strong>仅启动，不管理存档</strong>
-                <span>保存后仍可随时编辑并补充存档目录或单个存档文件。</span>
+                <strong>暂不管理存档</strong>
+                <span>保存后仍可随时补充目录或文件。</span>
               </div>
               <div class="root-add-row">
                 <button class="btn btn-quiet-bordered" type="button" :disabled="!ready" @click="addRoot('DIRECTORY')">
@@ -413,7 +414,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <p class="rule-note">
-                请选择这个游戏专用的存档目录，不要把整个游戏安装目录、用户主目录或与其他游戏共用的可写目录登记为存档位置。
+                只选这个游戏专用的存档位置，不要选整个游戏安装目录。
               </p>
             </section>
 
@@ -422,10 +423,13 @@ onBeforeUnmount(() => {
                 <span class="step-number">03</span>
                 <div>
                   <h3>海报与图标 <span class="optional-tag">可选</span></h3>
-                  <p>选图先预览，保存后才生效；取消不会改动已保存的配图。</p>
+                  <p>让它更好看一点；可以稍后再设置。</p>
                 </div>
+                <button class="artwork-toggle" type="button" :aria-expanded="showArtwork" @click="showArtwork = !showArtwork">
+                  {{ showArtwork ? '收起' : '展开' }}
+                </button>
               </div>
-              <div class="artwork-grid">
+              <div v-show="showArtwork" class="artwork-grid">
                 <div class="artwork-card">
                   <div class="artwork-card-head">
                     <div>
@@ -505,12 +509,12 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </div>
-              <p class="rule-note">配图会保存到 GameHub 自己的应用目录，不引用你电脑上的原图路径；首版不会把配图上传到网盘。</p>
+              <p v-show="showArtwork" class="rule-note">配图只保存在本机，不会上传到网盘。</p>
             </section>
           </div>
 
           <footer class="editor-footer">
-            <span class="footer-hint">保存只会更新本机登记，不会启动游戏、改动存档或连接网盘。</span>
+            <span class="footer-hint">保存后仍可随时编辑。</span>
             <div class="editor-footer-actions">
               <button class="btn btn-quiet-bordered" type="button" :disabled="submitting" @click="cancel">取消</button>
               <button class="btn btn-primary" type="submit" :disabled="!ready">

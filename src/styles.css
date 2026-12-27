@@ -4146,3 +4146,24 @@ html[data-theme="light"] .snapshot-badge.is-latest {
 .game-item:hover { transform: none; }
 
 .cloud-recovery-actions { display: flex; justify-content: flex-end; gap: 10px; margin: 10px 0 4px; }
+
+/* First-run welcome: one clear path instead of a wall of explanation. */
+.empty-card { max-width: 660px; }
+.onboarding-steps { display: grid; width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 24px 0 26px; padding: 0; list-style: none; text-align: left; }
+.onboarding-steps li { display: flex; min-width: 0; flex-direction: column; gap: 4px; padding: 14px 15px; border: 1px solid rgba(151, 190, 243, 0.16); border-radius: 14px; background: rgba(15, 39, 68, 0.45); }
+.onboarding-steps li > span { color: #7ce0ff; font-size: 10px; font-weight: 700; letter-spacing: 0.12em; }
+.onboarding-steps li strong { color: #eef7ff; font-size: 14px; }
+.onboarding-steps li small { color: #8fa9c8; font-size: 11px; line-height: 1.45; }
+html[data-theme="light"] .onboarding-steps li { border-color: rgba(70, 110, 160, 0.16); background: rgba(255, 255, 255, 0.62); }
+html[data-theme="light"] .onboarding-steps li strong { color: #19324f; }
+html[data-theme="light"] .onboarding-steps li > span { color: #117caf; }
+.empty-cloud-link { margin-top: 14px; padding: 4px 6px; border: 0; background: transparent; color: #92b1d6; font-size: 12px; cursor: pointer; }
+.empty-cloud-link:hover { color: #d2eaff; text-decoration: underline; text-underline-offset: 3px; }
+
+/* Add-game flow: progressive disclosure keeps the first screen calm. */
+.artwork-toggle { margin-left: auto; padding: 5px 10px; border: 1px solid rgba(142, 188, 245, 0.2); border-radius: 999px; background: rgba(8, 26, 48, 0.35); color: #9bc3ec; font-size: 11px; cursor: pointer; }
+.artwork-toggle:hover { border-color: rgba(126, 204, 255, 0.5); color: #e4f4ff; }
+.section-title .artwork-toggle { align-self: center; flex: 0 0 auto; }
+@media (max-width: 760px) {
+  .onboarding-steps { grid-template-columns: 1fr; }
+}

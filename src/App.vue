@@ -806,9 +806,14 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
             </defs>
           </svg>
         </div>
-        <p class="eyebrow">你的本地游戏库</p>
-        <h1>把常玩的游戏，放在一个地方</h1>
-        <p class="empty-copy">选择 Windows 游戏程序，登记存档位置。GameHub 只在本机管理，不接入任何游戏平台账号。</p>
+        <p class="eyebrow">WELCOME TO GAMEHUB</p>
+        <h1>把游戏和存档，都留在这里。</h1>
+        <p class="empty-copy">三步开始，之后每次都能安心备份和恢复。</p>
+        <ol class="onboarding-steps">
+          <li><span>01</span><strong>选择游戏</strong><small>找到游戏的 .exe</small></li>
+          <li><span>02</span><strong>选择存档</strong><small>告诉 GameHub 存在哪里</small></li>
+          <li><span>03</span><strong>完成</strong><small>随时备份到云端</small></li>
+        </ol>
         <button class="btn btn-primary btn-large" type="button" @click="openAdd">
           <span aria-hidden="true">＋</span> 添加游戏
         </button>
