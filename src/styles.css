@@ -4140,3 +4140,7 @@ html[data-theme="light"] .snapshot-badge.is-latest {
 .app-shell.is-big-picture .confirm-dialog { width: min(920px, 96vw); max-width: 96vw; }
 .app-shell.is-big-picture .modal-backdrop .btn { min-height: 38px; }
 .app-shell.is-big-picture .modal-backdrop .icon-button { min-width: 38px; min-height: 38px; }
+
+/* Fix: item hover must never create a horizontal scrollbar in the game list. */
+.list-scroll { overflow-x: hidden; overscroll-behavior: contain; }
+.game-item:hover { transform: none; }

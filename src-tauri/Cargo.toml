@@ -1,6 +1,6 @@
 [package]
 name = "gamehub"
-version = "0.6.0"
+version = "0.6.1"
 description = "GameHub local game library and save manager"
 authors = ["GameHub"]
 edition = "2021"
