@@ -34,6 +34,9 @@ struct PlaytimeRecord {
     /// Start of the current GameHub-launched session; lets a restart still close it later.
     #[serde(default)]
     session_started_at: Option<String>,
+    /// Last time GameHub actually observed the game process alive (or checked it while running).
+    #[serde(default)]
+    last_seen_at: Option<String>,
 }
 
 /// Local-only gameplay time. Kept separate from library.json so artwork/library edits never
@@ -64,7 +67,21 @@ impl PlaytimeStore {
         if record.session_started_at.is_none() {
             record.session_started_at = Some(now.to_rfc3339());
         }
+        record.last_seen_at = Some(now.to_rfc3339());
         self.save();
+    }
+
+    /// Heartbeat while the game is still observed running. If GameHub is closed/crashes
+    /// before the game exits, finish() can end the session at this last known-alive point
+    /// instead of billing the whole overnight/off period to the game.
+    pub fn touch(&mut self, game_id: &str, now: DateTime<Local>) {
+        let Some(record) = self.data.games.get_mut(game_id) else {
+            return;
+        };
+        if record.session_started_at.is_some() {
+            record.last_seen_at = Some(now.to_rfc3339());
+            self.save();
+        }
     }
 
     pub fn finish(&mut self, game_id: &str, now: DateTime<Local>) {
@@ -75,7 +92,19 @@ impl PlaytimeStore {
             return;
         };
         if let Ok(start) = DateTime::parse_from_rfc3339(&started) {
-            let seconds = (now - start.with_timezone(&Local)).num_seconds().max(0) as u64;
+            let last_seen = record
+                .last_seen_at
+                .take()
+                .and_then(|value| DateTime::parse_from_rfc3339(&value).ok());
+            // If the last alive heartbeat is recent, the exit was observed in the current
+            // polling session -> now is accurate. Otherwise GameHub was closed/suspended
+            // while the game exited; never include the unobserved gap.
+            let end = match last_seen {
+                Some(seen) if (now - seen.with_timezone(&Local)).num_seconds() <= 15 => now,
+                Some(seen) => seen.with_timezone(&Local),
+                None => now,
+            };
+            let seconds = (end - start.with_timezone(&Local)).num_seconds().max(0) as u64;
             record.total_seconds = record.total_seconds.saturating_add(seconds);
             record.last_played_at = Some(now.to_rfc3339());
         }

@@ -464,11 +464,15 @@ impl AppService {
             return;
         }
         let mut exited = Vec::new();
+        let mut still_running = Vec::new();
         for (game_id, tracked) in self.tracked.iter_mut() {
             if let Some(child) = tracked.child.as_mut() {
                 match child.try_wait() {
                     Ok(Some(())) => exited.push(game_id.clone()),
-                    Ok(None) => tracked.uncertain = false,
+                    Ok(None) => {
+                        tracked.uncertain = false;
+                        still_running.push(game_id.clone());
+                    }
                     Err(_) => {
                         // A failed identity check must stay conservative, not become “stopped”.
                         tracked.uncertain = true;
@@ -478,13 +482,22 @@ impl AppService {
                 (tracked.record.pid, tracked.record.created_at)
             {
                 match self.processes.observe(pid, created_at) {
-                    ProcessObservation::Running => tracked.uncertain = false,
+                    ProcessObservation::Running => {
+                        tracked.uncertain = false;
+                        still_running.push(game_id.clone());
+                    }
                     ProcessObservation::Exited => exited.push(game_id.clone()),
                     ProcessObservation::Uncertain => tracked.uncertain = true,
                 }
             } else {
                 // An intent record without a complete process identity cannot be proven dead.
                 tracked.uncertain = true;
+            }
+        }
+        if !still_running.is_empty() {
+            let now = Local::now();
+            for game_id in still_running {
+                self.playtime.touch(&game_id, now);
             }
         }
         if !exited.is_empty() {
