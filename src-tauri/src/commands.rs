@@ -405,6 +405,81 @@ pub fn open_external_url(input: OpenExternalUrlInput) -> ApiResponse<bool> {
     }
 }
 
+fn xml_text(value: &str) -> String {
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+fn between<'a>(value: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let rest = value.split_once(start)?.1;
+    Some(rest.split_once(end)?.0)
+}
+
+/// Fallback when GitHub's unauthenticated API quota is exhausted: the public
+/// releases.atom feed is an official GitHub endpoint without that API quota.
+fn atom_latest_release(client: &reqwest::blocking::Client) -> Result<serde_json::Value, String> {
+    let response = client
+        .get("https://github.com/44552wwwww/gamehub/releases.atom")
+        .header(reqwest::header::ACCEPT, "application/atom+xml")
+        .send()
+        .map_err(|_| "无法连接 GitHub，请检查网络后重试".to_owned())?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "GitHub 返回错误（HTTP {}）",
+            response.status().as_u16()
+        ));
+    }
+    let xml = response
+        .text()
+        .map_err(|_| "GitHub 返回的数据无法解析".to_owned())?;
+    let entry = between(&xml, "<entry>", "</entry>").ok_or("GitHub Release 数据不完整")?;
+    let link =
+        between(entry, "type=\"text/html\" href=\"", "\"").ok_or("GitHub Release 数据不完整")?;
+    let tag = link
+        .rsplit('/')
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or("GitHub Release 数据不完整")?;
+    let name = between(entry, "<title>", "</title>")
+        .map(xml_text)
+        .unwrap_or_else(|| tag.to_owned());
+    let published = between(entry, "<updated>", "</updated>").unwrap_or("");
+    let html = between(entry, "type=\"html\">", "</content>")
+        .map(xml_text)
+        .unwrap_or_default();
+    let mut plain = String::new();
+    let mut in_tag = false;
+    for character in html.chars() {
+        match character {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                plain.push('\n');
+            }
+            _ if !in_tag => plain.push(character),
+            _ => {}
+        }
+    }
+    let notes = xml_text(&plain)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(serde_json::json!({
+        "tag_name": tag,
+        "name": name.trim(),
+        "body": notes,
+        "html_url": link,
+        "published_at": published,
+        "assets": [],
+    }))
+}
+
 #[tauri::command]
 pub async fn fetch_latest_release() -> Result<ApiResponse<serde_json::Value>, String> {
     let result = tauri::async_runtime::spawn_blocking(|| -> Result<serde_json::Value, String> {
@@ -414,37 +489,18 @@ pub async fn fetch_latest_release() -> Result<ApiResponse<serde_json::Value>, St
             .user_agent(format!("GameHub/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| "无法初始化网络请求".to_owned())?;
-        let response = client
+        let api_response = client
             .get("https://api.github.com/repos/44552wwwww/gamehub/releases/latest")
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-            .send()
-            .map_err(|error| {
-                if error.is_timeout() {
-                    "连接 GitHub 超时，请稍后重试".to_owned()
-                } else {
-                    "无法连接 GitHub，请检查网络后重试".to_owned()
+            .send();
+        if let Ok(response) = api_response {
+            if response.status().is_success() {
+                if let Ok(value) = response.json::<serde_json::Value>() {
+                    return Ok(value);
                 }
-            })?;
-        let status = response.status();
-        let remaining = response
-            .headers()
-            .get("x-ratelimit-remaining")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("");
-        if !status.is_success() {
-            let message = if (status.as_u16() == 403 || status.as_u16() == 429) && remaining == "0"
-            {
-                "GitHub API 请求达到匿名限流，请稍后再试".to_owned()
-            } else if status.is_server_error() {
-                "GitHub 暂时不可用，请稍后重试".to_owned()
-            } else {
-                format!("GitHub 返回错误（HTTP {}）", status.as_u16())
-            };
-            return Err(message);
+            }
         }
-        response
-            .json::<serde_json::Value>()
-            .map_err(|_| "GitHub 返回的数据无法解析".to_owned())
+        atom_latest_release(&client)
     })
     .await;
     let result = match result {
