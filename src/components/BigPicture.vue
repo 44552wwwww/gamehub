@@ -383,6 +383,7 @@ function statusLabel(game: BigPictureGame): string {
             :key="game.gameId"
             class="bp-game-card"
             :class="{ 'is-active': index === selectedIndex }"
+            :style="game.posterUrl ? { '--bp-card-poster': `url(${game.posterUrl})` } : undefined"
             type="button"
             :aria-current="index === selectedIndex ? 'true' : undefined"
             :aria-label="`选择 ${game.name}`"
@@ -483,21 +484,24 @@ function statusLabel(game: BigPictureGame): string {
 .bp-play-icon { margin-right: 7px; font-size: 12px; }
 .bp-footer { position: relative; z-index: 2; padding: 0 46px 26px; }
 .bp-games { display: flex; gap: 12px; overflow-x: auto; padding: 11px 1px 13px; scrollbar-width: thin; }
-.bp-game-card { display: flex; align-items: center; gap: 13px; min-width: 268px; padding: 12px 14px; border: 1px solid rgba(229, 243, 255, 0.16); border-radius: 17px; background: rgba(6, 18, 35, 0.62); color: #e7f2ff; text-align: left; cursor: pointer; transition: border-color 150ms ease, background 150ms ease, transform 150ms ease; }
+.bp-game-card { position: relative; display: flex; overflow: hidden; align-items: center; gap: 14px; min-width: 286px; padding: 13px 14px; border: 1px solid rgba(229, 243, 255, 0.16); border-radius: 19px; background: rgba(6, 18, 35, 0.66); color: #e7f2ff; text-align: left; cursor: pointer; transition: border-color 150ms ease, background 150ms ease, transform 150ms ease; }
+.bp-game-card::before { position: absolute; inset: 0; background-image: var(--bp-card-poster); background-position: center 38%; background-size: cover; opacity: 0.2; filter: saturate(0.8); mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.92), transparent 75%); pointer-events: none; content: ''; }
+.bp-game-card > * { position: relative; z-index: 1; }
 .bp-game-card:hover { transform: translateY(-2px); background: rgba(16, 40, 69, 0.78); }
 .bp-game-card.is-active { border-color: #6ee8c0; background: rgba(21, 64, 83, 0.82); box-shadow: 0 0 0 1px rgba(110, 232, 192, 0.35), 0 12px 26px rgba(0, 0, 0, 0.3); transform: translateY(-2px); }
-.bp-game-art { display: grid; flex: 0 0 58px; width: 58px; height: 58px; place-items: center; overflow: hidden; border: 1px solid rgba(210, 232, 255, 0.18); border-radius: 16px; background: linear-gradient(145deg, #234a76, #11233e); color: #9adfff; font-size: 22px; font-weight: 700; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 14px rgba(0, 0, 0, 0.25); }
+.bp-game-art { display: grid; flex: 0 0 64px; width: 64px; height: 64px; place-items: center; overflow: hidden; border: 1px solid rgba(210, 232, 255, 0.18); border-radius: 17px; background: linear-gradient(145deg, #234a76, #11233e); color: #9adfff; font-size: 24px; font-weight: 700; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 14px rgba(0, 0, 0, 0.25); }
 .bp-game-art img { width: 100%; height: 100%; object-fit: cover; }
 .bp-game-card.is-active .bp-game-art { border-color: rgba(157, 255, 213, 0.68); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 0 0 2px rgba(112, 235, 190, 0.34), 0 0 22px rgba(112, 235, 190, 0.2); }
 .bp-game-copy { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
-.bp-game-copy strong { overflow: hidden; max-width: 178px; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
-.bp-game-copy small { color: #9ab6d8; font-size: 11px; }
+.bp-game-copy strong { overflow: hidden; max-width: 185px; font-size: 14.5px; text-overflow: ellipsis; white-space: nowrap; }
+.bp-game-copy small { color: #9ab6d8; font-size: 11.5px; }
 .bp-game-live { width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: #69e6b4; box-shadow: 0 0 10px #69e6b4; }
 .bp-hints { display: flex; flex-wrap: wrap; gap: 8px 24px; padding-top: 10px; border-top: 1px solid rgba(219, 237, 255, 0.13); color: #8fa9ca; font-size: 11px; }
 .bp-hints b { color: #dceaff; font-weight: 650; }
 .bp-hint { display: inline-flex; align-items: center; gap: 7px; }
 .bp-hint small { margin-left: -1px; padding: 2px 6px; border: 1px solid rgba(191, 218, 245, 0.19); border-radius: 5px; background: rgba(5, 15, 29, 0.42); color: #86a0c0; font-size: 9px; line-height: 1.2; }
 .bp-key {
+  position: relative;
   display: inline-grid;
   flex: 0 0 25px;
   width: 25px;
@@ -512,6 +516,7 @@ function statusLabel(game: BigPictureGame): string {
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.2);
   box-shadow: inset 0 2px 2px rgba(255, 255, 255, 0.28), inset 0 -2px 3px rgba(0, 0, 0, 0.22), 0 3px 8px rgba(0, 0, 0, 0.32);
 }
+.bp-key::before { position: absolute; top: 2px; left: 5px; width: 10px; height: 5px; border-radius: 50%; background: rgba(255, 255, 255, 0.62); filter: blur(1px); transform: rotate(-22deg); pointer-events: none; content: ''; }
 .bp-action .bp-key { flex-basis: 29px; width: 29px; height: 29px; font-size: 12.5px; }
 .bp-key-a { border-color: rgba(164, 255, 197, 0.72); background: radial-gradient(circle at 36% 26%, #8de7aa 0%, #42bf70 48%, #167c43 100%); color: #052815; }
 .bp-key-b { border-color: rgba(255, 180, 180, 0.72); background: radial-gradient(circle at 36% 26%, #ff9b9b 0%, #e45b62 48%, #982d3c 100%); color: #29080d; }
