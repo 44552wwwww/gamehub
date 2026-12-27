@@ -5,6 +5,7 @@ mod commands;
 pub mod embedded_openlist;
 mod error;
 mod external_openlist;
+mod gamepad;
 pub mod game_delete;
 pub mod jobs;
 mod models;
@@ -52,6 +53,7 @@ pub fn run() {
             if !data_dir.as_os_str().is_empty() {
                 std::thread::spawn(move || crate::external_openlist::ensure_started(&data_dir));
             }
+            gamepad::spawn(app.handle().clone());
             let recovered_events = {
                 let state = app.state::<AppState>();
                 let service = state.service.lock().expect("startup state lock");

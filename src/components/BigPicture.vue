@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
 interface BigPictureGame {
   gameId: string
@@ -35,10 +36,9 @@ const gamepadName = ref('')
 const muted = ref(false)
 
 let clockTimer: ReturnType<typeof setInterval> | null = null
-let animationFrame: number | null = null
-let lastNavigateAt = 0
-const previousButtons = new Set<number>()
 let audioContext: AudioContext | null = null
+let unlistenGamepad: UnlistenFn | null = null
+let gamepadUnmounted = false
 
 function tone(frequency: number, duration = 0.06, offset = 0): void {
   if (muted.value) return
@@ -117,38 +117,36 @@ function onKeydown(event: KeyboardEvent): void {
   else if (key === 'y') editSelected()
 }
 
-function pollGamepad(): void {
-  animationFrame = window.requestAnimationFrame(pollGamepad)
-  if (typeof navigator.getGamepads !== 'function') return
-  const pads = navigator.getGamepads()
-  const pad = Array.from(pads).find((item): item is Gamepad => Boolean(item?.connected))
-  if (pad) gamepadName.value = pad.id.split(' (')[0] ?? pad.id
-  const active = new Set<number>()
-  if (!pad) {
-    previousButtons.clear()
+function onGamepadInput(payload: { action?: string; name?: string }): void {
+  const action = payload.action ?? ''
+  const name = payload.name?.trim() ?? ''
+  if (action === 'connected') {
+    if (name) gamepadName.value = name
     return
   }
-  for (let index = 0; index < pad.buttons.length; index += 1) {
-    if (!pad.buttons[index]?.pressed) continue
-    active.add(index)
-    if (previousButtons.has(index)) continue
-    if (index === 0) launchSelected()
-    else if (index === 1 || index === 8 || index === 9) close()
-    else if (index === 2) openBackup()
-    else if (index === 3) editSelected()
-    else if (index === 12 || index === 14) move(-1)
-    else if (index === 13 || index === 15) move(1)
+  if (action === 'disconnected' || action === 'no-gamepad') {
+    gamepadName.value = ''
+    return
   }
-  const nowMs = performance.now()
-  const [axisX = 0, axisY = 0] = pad.axes
-  const activeAt = Math.max(Math.abs(axisX), Math.abs(axisY))
-  if (activeAt > 0.65 && nowMs - lastNavigateAt > 240) {
-    lastNavigateAt = nowMs
-    if (Math.abs(axisX) >= Math.abs(axisY)) move(axisX > 0 ? 1 : -1)
-    else move(axisY > 0 ? 1 : -1)
+  if (name) gamepadName.value = name
+  if (action === 'activate') launchSelected()
+  else if (action === 'back' || action === 'start') close()
+  else if (action === 'backup') openBackup()
+  else if (action === 'edit') editSelected()
+  else if (action === 'left' || action === 'up') move(-1)
+  else if (action === 'right' || action === 'down') move(1)
+}
+
+async function startGamepadListener(): Promise<void> {
+  try {
+    const stop = await listen<{ action?: string; name?: string }>('gamepadInput', (event) => {
+      onGamepadInput(event.payload)
+    })
+    if (gamepadUnmounted) stop()
+    else unlistenGamepad = stop
+  } catch {
+    // The keyboard/mouse path remains available if the native bridge cannot start.
   }
-  previousButtons.clear()
-  for (const index of active) previousButtons.add(index)
 }
 
 watch(
@@ -164,12 +162,14 @@ onMounted(() => {
     now.value = new Date()
   }, 1000)
   window.addEventListener('keydown', onKeydown, true)
-  if (typeof window.requestAnimationFrame === 'function') animationFrame = window.requestAnimationFrame(pollGamepad)
+  void startGamepadListener()
 })
 
 onBeforeUnmount(() => {
+  gamepadUnmounted = true
+  unlistenGamepad?.()
+  unlistenGamepad = null
   window.removeEventListener('keydown', onKeydown, true)
-  if (animationFrame !== null) window.cancelAnimationFrame(animationFrame)
   if (clockTimer) clearInterval(clockTimer)
   void audioContext?.close()
 })
