@@ -1163,6 +1163,13 @@ pub fn list_cloud_game_candidates(
         if game_id.is_empty() {
             continue;
         }
+        // Hide our own live E2E/acceptance fixtures from the user-facing recovery list.
+        if game_id.starts_with("game-cloud-e2e-")
+            || game_id.starts_with("game-cloud-backup-live-")
+            || game_name.contains("验收夹具")
+        {
+            continue;
+        }
         if let Some(existing) = candidates.iter_mut().find(|item| item.game_id == game_id) {
             // Prefer a readable name over a legacy raw-ID directory when both exist.
             if existing.game_name == existing.game_id && game_name != game_id {
