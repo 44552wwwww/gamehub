@@ -34,6 +34,11 @@ const selected = computed(() => props.games[selectedIndex.value] ?? null)
 const now = ref(new Date())
 const gamepadName = ref('')
 const muted = ref(false)
+const glyphs = computed(() =>
+  /playstation|dualshock|dualsense|ps4|ps5|wireless controller/i.test(gamepadName.value)
+    ? { a: '✕', b: '○', x: '□', y: '△' }
+    : { a: 'A', b: 'B', x: 'X', y: 'Y' },
+)
 
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let audioContext: AudioContext | null = null
@@ -212,7 +217,9 @@ function statusLabel(game: BigPictureGame): string {
           <button class="bp-sound" type="button" :aria-pressed="muted" @click="muted = !muted">
             {{ muted ? '音效已关' : '音效开启' }}
           </button>
-          <button class="bp-exit" type="button" @click="close">退出大屏</button>
+          <button class="bp-exit" type="button" @click="close">
+            <span class="bp-key bp-key-b bp-exit-glyph" aria-hidden="true">{{ glyphs.b }}</span> 退出大屏
+          </button>
         </div>
       </header>
 
@@ -226,10 +233,14 @@ function statusLabel(game: BigPictureGame): string {
         </p>
         <div class="bp-actions">
           <button class="bp-action bp-action-primary" type="button" @click="launchSelected">
-            <span class="bp-play-icon" aria-hidden="true">▶</span> 开始游戏
+            <span class="bp-key bp-key-a" aria-hidden="true">{{ glyphs.a }}</span> 开始游戏
           </button>
-          <button class="bp-action" type="button" @click="openBackup">备份与恢复</button>
-          <button class="bp-action" type="button" @click="editSelected">编辑游戏</button>
+          <button class="bp-action" type="button" @click="openBackup">
+            <span class="bp-key bp-key-x" aria-hidden="true">{{ glyphs.x }}</span> 备份与恢复
+          </button>
+          <button class="bp-action" type="button" @click="editSelected">
+            <span class="bp-key bp-key-y" aria-hidden="true">{{ glyphs.y }}</span> 编辑游戏
+          </button>
         </div>
       </main>
       <main v-else class="bp-main"><h1 class="bp-title">游戏库是空的</h1></main>
@@ -259,11 +270,11 @@ function statusLabel(game: BigPictureGame): string {
           </button>
         </div>
         <div class="bp-hints">
-          <span><b>方向键 / 左摇杆</b> 切换游戏</span>
-          <span><b>A / Enter</b> 开始游戏</span>
-          <span><b>X</b> 备份与恢复</span>
-          <span><b>Y</b> 编辑游戏</span>
-          <span><b>B / Esc</b> 退出大屏</span>
+          <span class="bp-hint"><span class="bp-dpad" aria-hidden="true">✦</span><b>方向键 / 左摇杆</b> 切换游戏</span>
+          <span class="bp-hint"><span class="bp-key bp-key-a" aria-hidden="true">{{ glyphs.a }}</span><b>开始游戏</b><small>Enter</small></span>
+          <span class="bp-hint"><span class="bp-key bp-key-x" aria-hidden="true">{{ glyphs.x }}</span><b>备份与恢复</b></span>
+          <span class="bp-hint"><span class="bp-key bp-key-y" aria-hidden="true">{{ glyphs.y }}</span><b>编辑游戏</b></span>
+          <span class="bp-hint"><span class="bp-key bp-key-b" aria-hidden="true">{{ glyphs.b }}</span><b>退出大屏</b><small>Esc</small></span>
         </div>
       </footer>
     </div>
@@ -309,6 +320,8 @@ function statusLabel(game: BigPictureGame): string {
 .bp-clock { color: #f1f7ff; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .bp-gamepad.is-on { color: #8cf0c2; }
 .bp-sound, .bp-exit { padding: 7px 13px; border: 1px solid rgba(229, 243, 255, 0.18); border-radius: 999px; background: rgba(9, 23, 44, 0.48); color: #cfe1fb; font-size: 11px; cursor: pointer; }
+.bp-exit { display: inline-flex; align-items: center; gap: 6px; }
+.bp-exit-glyph { flex-basis: 18px; width: 18px; height: 18px; font-size: 9px; box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.28), 0 1px 4px rgba(0, 0, 0, 0.25); }
 .bp-sound:hover, .bp-exit:hover { border-color: rgba(128, 208, 255, 0.7); background: rgba(23, 59, 95, 0.72); }
 .bp-main { position: relative; z-index: 2; display: flex; flex: 1; flex-direction: column; justify-content: center; padding: 10px 70px 40px; }
 .bp-kicker { color: #7ad9ff; font-size: 12px; font-weight: 700; letter-spacing: 0.24em; }
@@ -316,7 +329,7 @@ function statusLabel(game: BigPictureGame): string {
 .bp-subtitle { display: flex; gap: 20px; margin: 23px 0 0; color: #c2d4ec; font-size: 15px; }
 .bp-subtitle span + span { padding-left: 20px; border-left: 1px solid rgba(217, 235, 255, 0.28); }
 .bp-actions { display: flex; gap: 13px; margin-top: 34px; }
-.bp-action { padding: 13px 24px; border: 1px solid rgba(219, 237, 255, 0.24); border-radius: 12px; background: rgba(8, 24, 46, 0.55); color: #e7f1ff; font-size: 15px; font-weight: 650; cursor: pointer; transition: transform 150ms ease, border-color 150ms ease, background 150ms ease; }
+.bp-action { display: inline-flex; align-items: center; gap: 9px; padding: 11px 21px 11px 14px; border: 1px solid rgba(219, 237, 255, 0.24); border-radius: 15px; background: rgba(8, 24, 46, 0.55); color: #e7f1ff; font-size: 15px; font-weight: 650; cursor: pointer; transition: transform 150ms ease, border-color 150ms ease, background 150ms ease; }
 .bp-action:hover { transform: translateY(-1px); border-color: rgba(143, 210, 255, 0.72); background: rgba(21, 49, 83, 0.72); }
 .bp-action-primary { border-color: #60e2ad; background: linear-gradient(135deg, #3cda9b, #27bc90); color: #04281e; box-shadow: 0 12px 28px rgba(22, 210, 154, 0.2); }
 .bp-action-primary:hover { border-color: #9bf6d2; background: linear-gradient(135deg, #5ee7b4, #38c7a0); }
@@ -334,6 +347,41 @@ function statusLabel(game: BigPictureGame): string {
 .bp-game-live { width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: #69e6b4; box-shadow: 0 0 10px #69e6b4; }
 .bp-hints { display: flex; flex-wrap: wrap; gap: 8px 24px; padding-top: 10px; border-top: 1px solid rgba(219, 237, 255, 0.13); color: #8fa9ca; font-size: 11px; }
 .bp-hints b { color: #dceaff; font-weight: 650; }
+.bp-hint { display: inline-flex; align-items: center; gap: 7px; }
+.bp-hint small { margin-left: -1px; color: #6e88aa; font-size: 9.5px; }
+.bp-key {
+  display: inline-grid;
+  flex: 0 0 25px;
+  width: 25px;
+  height: 25px;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  border-radius: 50%;
+  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  box-shadow: inset 0 2px 2px rgba(255, 255, 255, 0.28), inset 0 -2px 3px rgba(0, 0, 0, 0.22), 0 3px 8px rgba(0, 0, 0, 0.32);
+}
+.bp-action .bp-key { flex-basis: 26px; width: 26px; height: 26px; font-size: 12px; }
+.bp-key-a { border-color: rgba(164, 255, 197, 0.72); background: radial-gradient(circle at 36% 26%, #8de7aa 0%, #42bf70 48%, #167c43 100%); color: #052815; }
+.bp-key-b { border-color: rgba(255, 180, 180, 0.72); background: radial-gradient(circle at 36% 26%, #ff9b9b 0%, #e45b62 48%, #982d3c 100%); color: #29080d; }
+.bp-key-x { border-color: rgba(169, 213, 255, 0.75); background: radial-gradient(circle at 36% 26%, #9bd0ff 0%, #4a98e8 48%, #1e5ea9 100%); color: #061c38; }
+.bp-key-y { border-color: rgba(255, 226, 150, 0.78); background: radial-gradient(circle at 36% 26%, #ffe99c 0%, #e8ba45 48%, #a37a17 100%); color: #2c1c03; }
+.bp-dpad {
+  display: inline-grid;
+  width: 23px;
+  height: 23px;
+  place-items: center;
+  border: 1px solid rgba(207, 230, 255, 0.3);
+  border-radius: 8px;
+  background: linear-gradient(145deg, #38536f, #13243b);
+  color: #e0f2ff;
+  font-size: 15px;
+  line-height: 1;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.25), 0 2px 7px rgba(0, 0, 0, 0.3);
+}
 @media (max-height: 640px) {
   .bp-header { padding-top: 18px; padding-bottom: 18px; }
   .bp-main { padding-bottom: 15px; }
