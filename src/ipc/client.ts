@@ -24,6 +24,7 @@ import {
   type LaunchGameResult,
   type ListCloudGamesInput,
   type ListCloudGamesResult,
+  type ListCloudGameCandidatesResult,
   type ListCloudSnapshotsInput,
   type ListCloudSnapshotsResult,
   type ListRecoveryItemsInput,
@@ -242,6 +243,18 @@ export async function listCloudSnapshots(
 /** 列出云端至少有一个结构完整快照的游戏；半包/无 manifest 的目录不会出现。 */
 export async function listCloudGames(input: ListCloudGamesInput = {}): Promise<ListCloudGamesResult> {
   return invokeLogical('listCloudGames', input)
+}
+
+export async function listCloudGameCandidates(
+  input: ListCloudGamesInput = {},
+): Promise<ListCloudGameCandidatesResult> {
+  return invokeLogical('listCloudGameCandidates', input)
+}
+
+export async function inspectCloudGame(
+  input: ListCloudSnapshotsInput,
+): Promise<import('./contracts').CloudGameInfo> {
+  return invokeLogical('inspectCloudGame', input)
 }
 
 /** Register user-picked local program + root destinations for a cloud-discovered game. */

@@ -233,6 +233,26 @@ pub struct ListCloudGamesResult {
     pub listed_at: String,
 }
 
+/// Lightweight recovery candidate: derived only from the top-level readable game
+/// directory name. No snapshot directory or manifest has been inspected yet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudGameCandidate {
+    pub game_id: String,
+    pub game_name: String,
+    pub binding_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ListCloudGameCandidatesResult {
+    pub binding_id: String,
+    pub root_present: bool,
+    pub candidates: Vec<CloudGameCandidate>,
+    pub warnings: Vec<CloudWarning>,
+    pub listed_at: String,
+}
+
 /// 已完整回读并逐文件校验、写入应用数据缓存目录的云端快照。
 #[derive(Debug, Clone)]
 pub struct VerifiedCloudSnapshot {

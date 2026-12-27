@@ -207,6 +207,21 @@ export interface ListCloudGamesResult {
   listedAt: string
 }
 
+/** 只从顶层目录名得到的找回候选；此时还没有读取 manifest 或 snapshots。 */
+export interface CloudGameCandidate {
+  gameId: string
+  gameName: string
+  bindingId: string
+}
+
+export interface ListCloudGameCandidatesResult {
+  bindingId: string
+  rootPresent: boolean
+  candidates: CloudGameCandidate[]
+  warnings: CloudWarning[]
+  listedAt: string
+}
+
 export interface CloudRootSelectionInput {
   rootId: string
   selectionId: string
@@ -628,6 +643,8 @@ export const COMMAND_NAMES = {
   disconnectStorage: 'disconnect_storage',
   listCloudSnapshots: 'list_cloud_snapshots',
   listCloudGames: 'list_cloud_games',
+  listCloudGameCandidates: 'list_cloud_game_candidates',
+  inspectCloudGame: 'inspect_cloud_game',
   adoptCloudGame: 'adopt_cloud_game',
   startEmbeddedOpenList: 'start_embedded_openlist',
   finishEmbeddedOpenList: 'finish_embedded_openlist',
@@ -663,6 +680,8 @@ export interface CommandInputMap {
   disconnectStorage: DisconnectStorageInput
   listCloudSnapshots: ListCloudSnapshotsInput
   listCloudGames: ListCloudGamesInput
+  listCloudGameCandidates: ListCloudGamesInput
+  inspectCloudGame: ListCloudSnapshotsInput
   adoptCloudGame: AdoptCloudGameInput
   startEmbeddedOpenList: EmbeddedOpenListInput
   finishEmbeddedOpenList: EmbeddedOpenListInput
@@ -696,6 +715,8 @@ export interface CommandResultMap {
   disconnectStorage: DisconnectStorageResult
   listCloudSnapshots: ListCloudSnapshotsResult
   listCloudGames: ListCloudGamesResult
+  listCloudGameCandidates: ListCloudGameCandidatesResult
+  inspectCloudGame: CloudGameInfo
   adoptCloudGame: GameDetail
   startEmbeddedOpenList: EmbeddedOpenListInfo
   finishEmbeddedOpenList: EmbeddedOpenListInfo

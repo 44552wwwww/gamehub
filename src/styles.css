@@ -4144,3 +4144,5 @@ html[data-theme="light"] .snapshot-badge.is-latest {
 /* Fix: item hover must never create a horizontal scrollbar in the game list. */
 .list-scroll { overflow-x: hidden; overscroll-behavior: contain; }
 .game-item:hover { transform: none; }
+
+.cloud-recovery-actions { display: flex; justify-content: flex-end; gap: 10px; margin: 10px 0 4px; }

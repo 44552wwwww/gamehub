@@ -716,6 +716,22 @@ impl AppService {
         crate::cloud::list_cloud_games(&self.data_dir, input)
     }
 
+    pub fn list_cloud_game_candidates(
+        &mut self,
+        input: crate::cloud::ListCloudGamesInput,
+    ) -> AppResult<crate::cloud::ListCloudGameCandidatesResult> {
+        self.check_ready()?;
+        crate::cloud::list_cloud_game_candidates(&self.data_dir, input)
+    }
+
+    pub fn inspect_cloud_game(
+        &mut self,
+        input: crate::cloud::ListCloudSnapshotsInput,
+    ) -> AppResult<crate::cloud::CloudGameInfo> {
+        self.check_ready()?;
+        crate::cloud::inspect_cloud_game(&self.data_dir, input)
+    }
+
     pub fn list_games(&mut self) -> AppResult<ListGamesResult> {
         let bootstrap = self.get_bootstrap()?;
         Ok(ListGamesResult {

@@ -31,10 +31,7 @@ fn action_for_button(button: Button) -> Option<&'static str> {
 }
 
 fn emit_action(app: &AppHandle, action: &str, name: &str) {
-    let _ = app.emit(
-        "gamepadInput",
-        json!({ "action": action, "name": name }),
-    );
+    let _ = app.emit("gamepadInput", json!({ "action": action, "name": name }));
 }
 
 pub fn spawn(app: AppHandle) {
@@ -91,7 +88,11 @@ pub fn spawn(app: AppHandle) {
                             continue;
                         }
                         let action = if x.abs() >= y.abs() {
-                            if x > 0.0 { "right" } else { "left" }
+                            if x > 0.0 {
+                                "right"
+                            } else {
+                                "left"
+                            }
                         } else if y > 0.0 {
                             "down"
                         } else {

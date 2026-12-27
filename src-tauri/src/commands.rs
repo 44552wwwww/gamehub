@@ -3,9 +3,10 @@ use crate::actions::{
     PlanActionInput, PlanActionView, StartActionInput, StartActionResult, TaskIdInput,
 };
 use crate::cloud::{
-    AdoptCloudGameInput, CheckStorageInput, ConnectStorageInput, DisconnectStorageInput,
-    DisconnectStorageResult, ListCloudGamesInput, ListCloudGamesResult, ListCloudSnapshotsInput,
-    ListCloudSnapshotsResult, StorageBindingView,
+    AdoptCloudGameInput, CheckStorageInput, CloudGameInfo, ConnectStorageInput,
+    DisconnectStorageInput, DisconnectStorageResult, ListCloudGameCandidatesResult,
+    ListCloudGamesInput, ListCloudGamesResult, ListCloudSnapshotsInput, ListCloudSnapshotsResult,
+    StorageBindingView,
 };
 use crate::embedded_openlist::{self, EmbeddedOpenListInfo};
 use crate::error::{ApiError, ApiResponse, AppResult};
@@ -352,6 +353,22 @@ pub fn list_cloud_games(
     input: ListCloudGamesInput,
 ) -> ApiResponse<ListCloudGamesResult> {
     with_service(state, |service| service.list_cloud_games(input))
+}
+
+#[tauri::command]
+pub fn list_cloud_game_candidates(
+    state: State<'_, AppState>,
+    input: ListCloudGamesInput,
+) -> ApiResponse<ListCloudGameCandidatesResult> {
+    with_service(state, |service| service.list_cloud_game_candidates(input))
+}
+
+#[tauri::command]
+pub fn inspect_cloud_game(
+    state: State<'_, AppState>,
+    input: ListCloudSnapshotsInput,
+) -> ApiResponse<CloudGameInfo> {
+    with_service(state, |service| service.inspect_cloud_game(input))
 }
 
 #[tauri::command]

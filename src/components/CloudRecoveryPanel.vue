@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import type { CloudGameInfo, CloudRootInfo } from '../ipc/contracts'
+import type { CloudGameCandidate, CloudGameInfo, CloudRootInfo } from '../ipc/contracts'
 import * as ipc from '../ipc/client'
 import { formatBytes, formatDateTime } from '../utils/format'
 
@@ -8,8 +8,10 @@ const emit = defineEmits<{
   adopted: [gameId: string]
 }>()
 
-const games = ref<CloudGameInfo[] | null>(null)
+const candidates = ref<CloudGameCandidate[] | null>(null)
+const inspected = ref<CloudGameInfo | null>(null)
 const loading = ref(false)
+const inspectingId = ref<string | null>(null)
 const busyGameId = ref<string | null>(null)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
@@ -18,29 +20,56 @@ function rootLabel(root: CloudRootInfo): string {
   return root.kind === 'directory' ? '目录根' : '单文件根'
 }
 
-async function loadGames(): Promise<void> {
+async function loadCandidates(): Promise<void> {
   if (loading.value) return
   loading.value = true
   error.value = null
   notice.value = null
+  inspected.value = null
   try {
-    const result = await ipc.listCloudGames({})
-    games.value = result.games
-    if (!result.games.length) {
+    const result = await ipc.listCloudGameCandidates({})
+    candidates.value = result.candidates
+    if (!result.candidates.length) {
       notice.value = result.rootPresent
-        ? '网盘绑定目录中还没有结构完整的 GameHub 快照。请先在已登记游戏里“上传云备份（保留本地）”，或选择有备份的账号。'
-        : '网盘绑定目录中还没有 GameHub 快照；不会创建任何远端目录。'
+        ? '网盘里还没有 GameHub 游戏备份目录。请先在已登记游戏里上传云备份。'
+        : '网盘绑定目录中还没有 GameHub 云备份；不会创建任何远端目录。'
     }
   } catch (cause) {
-    error.value = `读取云端游戏失败：${ipc.errorText(cause)}`
+    error.value = `读取云端游戏名失败：${ipc.errorText(cause)}`
   } finally {
     loading.value = false
   }
 }
 
+/** 用户选中后才验证这个游戏；不读取其他游戏目录或 manifest。 */
+async function inspectCandidate(candidate: CloudGameCandidate): Promise<void> {
+  if (inspectingId.value || busyGameId.value) return
+  inspectingId.value = candidate.gameId
+  error.value = null
+  notice.value = null
+  try {
+    inspected.value = await ipc.inspectCloudGame({
+      bindingId: candidate.bindingId,
+      gameId: candidate.gameId,
+    })
+  } catch (cause) {
+    inspected.value = null
+    error.value = `只检查这个游戏时失败：${ipc.errorText(cause)}`
+  } finally {
+    inspectingId.value = null
+  }
+}
+
+function backToCandidates(): void {
+  inspected.value = null
+  error.value = null
+  notice.value = null
+}
+
 /** 让用户选择本机程序和每个云端根对应的本机目标，然后登记并保留云端 gameId/rootId。 */
-async function recover(game: CloudGameInfo): Promise<void> {
-  if (busyGameId.value) return
+async function recover(): Promise<void> {
+  const game = inspected.value
+  if (busyGameId.value || !game) return
   busyGameId.value = game.gameId
   error.value = null
   notice.value = null
@@ -95,35 +124,60 @@ async function recover(game: CloudGameInfo): Promise<void> {
   <section class="cloud-recovery-panel" data-testid="cloud-recovery-panel" aria-labelledby="cloud-recovery-title">
     <div class="local-saves-section-head">
       <h3 id="cloud-recovery-title">从网盘找回游戏</h3>
-      <button class="btn btn-secondary btn-small" type="button" :disabled="loading || Boolean(busyGameId)" data-testid="cloud-scan-games" @click="loadGames">
-        {{ loading ? '正在扫描云端完整备份…' : games === null ? '扫描云端完整备份' : '重新扫描' }}
+      <button class="btn btn-secondary btn-small" type="button" :disabled="loading || Boolean(inspectingId) || Boolean(busyGameId)" data-testid="cloud-scan-games" @click="loadCandidates">
+        {{ loading ? '正在读取云端游戏名…' : candidates === null ? '读取云端游戏列表' : '重新读取列表' }}
       </button>
     </div>
     <p class="local-saves-copy">
-      只列出同时有合法 manifest.json 和大小匹配的 save.zip 的云端游戏。找回时请分别选择本机游戏程序与每个云端根的本机目标；不会使用旧设备的绝对路径。
+      先只读取云端游戏目录名字，不检查任何快照。选中游戏后，才检查它自己的完整备份；找回时再选择本机游戏程序与每个云端根的本机目标。
     </p>
     <div v-if="error" class="form-error local-saves-error" role="alert">
       <span aria-hidden="true">!</span><p>{{ error }}</p>
     </div>
     <p v-if="notice" class="local-saves-empty">{{ notice }}</p>
-    <ul v-if="games && games.length" class="snapshot-list cloud-game-list">
-      <li v-for="game in games" :key="game.gameId" class="snapshot-item cloud-game-item" data-testid="cloud-game-item">
+    <ul v-if="!inspected && candidates && candidates.length" class="snapshot-list cloud-game-list">
+      <li v-for="candidate in candidates" :key="candidate.gameId" class="snapshot-item cloud-game-item" data-testid="cloud-game-item">
         <div class="snapshot-main">
           <div class="snapshot-line">
-            <strong>{{ game.gameName }}</strong>
-            <span class="snapshot-badge">云端 · {{ game.snapshotCount }} 个完整版本</span>
+            <strong>{{ candidate.gameName }}</strong>
+            <span class="snapshot-badge">云端游戏 · 待检查</span>
           </div>
-          <p class="snapshot-meta">
-            最新 {{ formatDateTime(game.latestCreatedAt) }} · {{ formatBytes(game.latestTotalBytes) }} 存档 / 归档 {{ formatBytes(game.latestArchiveSize) }}
-          </p>
-          <p class="snapshot-id">云端根：{{ game.roots.map((root) => `${rootLabel(root)} ${root.rootId}`).join('；') }}</p>
+          <p class="snapshot-id">{{ candidate.gameId }}</p>
         </div>
         <div class="snapshot-actions">
-          <button class="btn btn-primary btn-small" type="button" :disabled="Boolean(busyGameId)" data-testid="cloud-adopt-game" @click="recover(game)">
-            {{ busyGameId === game.gameId ? '正在等待本机路径…' : '找回此游戏…' }}
+          <button class="btn btn-primary btn-small" type="button" :disabled="Boolean(inspectingId) || Boolean(busyGameId)" data-testid="cloud-inspect-game" @click="inspectCandidate(candidate)">
+            {{ inspectingId === candidate.gameId ? '正在检查此游戏…' : '检查这个游戏' }}
           </button>
         </div>
       </li>
     </ul>
+    <template v-if="inspected">
+      <div class="snapshot-item cloud-game-item">
+        <div class="snapshot-main">
+          <div class="snapshot-line">
+            <strong>{{ inspected.gameName }}</strong>
+            <span class="snapshot-badge">云端 · {{ inspected.snapshotCount }} 个完整版本</span>
+          </div>
+          <p class="snapshot-meta">
+            最新 {{ formatDateTime(inspected.latestCreatedAt) }} · {{ formatBytes(inspected.latestTotalBytes) }} 存档 / 归档 {{ formatBytes(inspected.latestArchiveSize) }}
+          </p>
+          <p class="snapshot-id">云端根：{{ inspected.roots.map((root) => `${rootLabel(root)} ${root.rootId}`).join('；') }}</p>
+        </div>
+      </div>
+      <ul class="snapshot-list">
+        <li v-for="snapshot in inspected.snapshots" :key="snapshot.snapshotId" class="snapshot-item">
+          <div class="snapshot-main">
+            <strong>{{ formatDateTime(snapshot.createdAt) }}</strong>
+            <p class="snapshot-meta">{{ formatBytes(snapshot.totalBytes) }} · {{ snapshot.fileCount }} 个文件 · 归档 {{ formatBytes(snapshot.archiveSize) }}</p>
+          </div>
+        </li>
+      </ul>
+      <div class="cloud-recovery-actions">
+        <button class="btn btn-quiet-bordered btn-small" type="button" :disabled="Boolean(busyGameId)" @click="backToCandidates">返回重新选择</button>
+        <button class="btn btn-primary btn-small" type="button" :disabled="Boolean(busyGameId)" data-testid="cloud-adopt-game" @click="recover">
+          {{ busyGameId ? '正在等待本机路径…' : '找回此游戏…' }}
+        </button>
+      </div>
+    </template>
   </section>
 </template>

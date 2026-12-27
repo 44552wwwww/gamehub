@@ -14,11 +14,12 @@ use super::bindings::{
     save_bindings, validate_binding_record, StorageBindingRecord, StorageBindingsFile,
 };
 use super::types::{
-    CheckStorageInput, CloudGameInfo, CloudPublishedSnapshot, CloudRootInfo, CloudSnapshotInfo,
-    CloudSnapshotSource, CloudWarning, ConnectStorageInput, DisconnectStorageInput,
-    DisconnectStorageResult, ListCloudGamesInput, ListCloudGamesResult, ListCloudSnapshotsInput,
-    ListCloudSnapshotsResult, SeedStorageBindingInput, StorageBindingView, VerifiedCloudSnapshot,
-    BINDING_PROVIDER_ID, STORAGE_PROVIDER_DISPLAY,
+    CheckStorageInput, CloudGameCandidate, CloudGameInfo, CloudPublishedSnapshot, CloudRootInfo,
+    CloudSnapshotInfo, CloudSnapshotSource, CloudWarning, ConnectStorageInput,
+    DisconnectStorageInput, DisconnectStorageResult, ListCloudGameCandidatesResult,
+    ListCloudGamesInput, ListCloudGamesResult, ListCloudSnapshotsInput, ListCloudSnapshotsResult,
+    SeedStorageBindingInput, StorageBindingView, VerifiedCloudSnapshot, BINDING_PROVIDER_ID,
+    STORAGE_PROVIDER_DISPLAY,
 };
 use crate::error::{ApiError, AppResult};
 use crate::saves::manifest::{parse_manifest, SnapshotManifest};
@@ -1106,6 +1107,183 @@ pub fn read_cloud_manifest(
         snapshot_id,
     )?
     .manifest)
+}
+
+fn game_directory_identity(directory_name: &str) -> (String, String) {
+    if let Some((name, id)) = directory_name.rsplit_once("__") {
+        if !name.is_empty() && !id.is_empty() {
+            return (name.to_owned(), id.to_owned());
+        }
+    }
+    (directory_name.to_owned(), directory_name.to_owned())
+}
+
+/// Recovery step 1: only list top-level game directory names. This makes exactly one
+/// PROPFIND and deliberately does not enter snapshots/ or read manifests.
+pub fn list_cloud_game_candidates(
+    data_dir: &Path,
+    input: ListCloudGamesInput,
+) -> AppResult<ListCloudGameCandidatesResult> {
+    let record = require_operational_binding(data_dir, input.binding_id.as_deref())?;
+    let config = config_for_record(&record)?;
+    let mut provider = provider_for_record(data_dir, &record)?;
+    let games_dir = config
+        .scope()
+        .resolve(CLOUD_GAMES_ROOT)
+        .map_err(cloud_storage_error)?;
+    let Some(entries) = list_all_children(&mut provider, &games_dir)? else {
+        return Ok(ListCloudGameCandidatesResult {
+            binding_id: record.binding_id,
+            root_present: false,
+            candidates: Vec::new(),
+            warnings: vec![CloudWarning::new(
+                "CLOUD_NO_GAMES_ROOT",
+                "网盘绑定目录中还没有 GameHub/v1/games；没有执行任何写入或创建",
+            )],
+            listed_at: now_rfc3339(),
+        });
+    };
+    let mut candidates: Vec<CloudGameCandidate> = Vec::new();
+    let mut warnings = Vec::new();
+    for entry in entries {
+        if entry.kind != RemoteKind::Collection {
+            continue;
+        }
+        if !is_readable_snapshot_directory_name(&entry.name) {
+            warnings.push(
+                CloudWarning::new(
+                    "CLOUD_GAME_NAME_INVALID",
+                    "云端游戏目录名不是安全的可读目录或稳定标识，已跳过且不会访问",
+                )
+                .for_game(&entry.name),
+            );
+            continue;
+        }
+        let (game_name, game_id) = game_directory_identity(&entry.name);
+        if game_id.is_empty() {
+            continue;
+        }
+        if let Some(existing) = candidates.iter_mut().find(|item| item.game_id == game_id) {
+            // Prefer a readable name over a legacy raw-ID directory when both exist.
+            if existing.game_name == existing.game_id && game_name != game_id {
+                existing.game_name = game_name;
+            }
+            continue;
+        }
+        candidates.push(CloudGameCandidate {
+            game_id,
+            game_name,
+            binding_id: record.binding_id.clone(),
+        });
+    }
+    candidates.sort_by(|left, right| {
+        left.game_name
+            .to_lowercase()
+            .cmp(&right.game_name.to_lowercase())
+            .then_with(|| left.game_id.cmp(&right.game_id))
+    });
+    Ok(ListCloudGameCandidatesResult {
+        binding_id: record.binding_id,
+        root_present: true,
+        candidates,
+        warnings,
+        listed_at: now_rfc3339(),
+    })
+}
+
+/// Recovery step 2: validate only the game the user selected. Other game directories
+/// are never entered and no other manifests/archives are fetched.
+pub fn inspect_cloud_game(
+    data_dir: &Path,
+    input: ListCloudSnapshotsInput,
+) -> AppResult<CloudGameInfo> {
+    let game_id = input.game_id.trim();
+    safe_id(game_id, "gameId")?;
+    let record = require_operational_binding(data_dir, input.binding_id.as_deref())?;
+    let config = config_for_record(&record)?;
+    let mut provider = provider_for_record(data_dir, &record)?;
+    let games_dir = config
+        .scope()
+        .resolve(CLOUD_GAMES_ROOT)
+        .map_err(cloud_storage_error)?;
+    let Some(entries) = list_all_children(&mut provider, &games_dir)? else {
+        return Err(ApiError::new(
+            "CLOUD_GAME_NOT_FOUND",
+            "网盘里还没有 GameHub 云备份目录，不能找回这个游戏",
+            "REFRESH",
+        ));
+    };
+    let mut items: Vec<ValidatedCloudSnapshot> = Vec::new();
+    let mut last_soft_error: Option<ApiError> = None;
+    for entry in entries {
+        if entry.kind != RemoteKind::Collection
+            || !is_readable_snapshot_directory_name(&entry.name)
+            || !snapshot_directory_matches_id(&entry.name, game_id)
+        {
+            continue;
+        }
+        match discover_game_directory(
+            &mut provider,
+            &config,
+            &record.binding_id,
+            &entry.name,
+            Some(game_id),
+        ) {
+            Ok(discovery) => items.extend(discovery.items),
+            Err(error) if snapshot_error_is_soft(&error) => {
+                if last_soft_error.is_none() {
+                    last_soft_error = Some(error);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    sort_validated_snapshots(&mut items);
+    let items = dedupe_validated_snapshots(items);
+    let Some(latest) = items.first() else {
+        return Err(last_soft_error.unwrap_or_else(|| {
+            ApiError::new(
+                "CLOUD_SNAPSHOT_NOT_FOUND",
+                "这个云端游戏目录里没有结构完整、可恢复的存档快照",
+                "REFRESH",
+            )
+        }));
+    };
+    let snapshots: Vec<CloudSnapshotInfo> = items.iter().map(|item| item.info.clone()).collect();
+    let total_bytes = snapshots
+        .iter()
+        .try_fold(0u64, |sum, snapshot| sum.checked_add(snapshot.archive_size))
+        .unwrap_or(u64::MAX);
+    let roots = latest
+        .manifest
+        .roots
+        .iter()
+        .map(|root| CloudRootInfo {
+            root_id: root.root_id.clone(),
+            path: root.path.clone(),
+            kind: root.kind,
+        })
+        .collect();
+    record_cloud_snapshots(
+        data_dir,
+        &record.binding_id,
+        game_id,
+        Some(&latest.info.game_name),
+        snapshots.clone(),
+    )?;
+    Ok(CloudGameInfo {
+        game_id: latest.info.game_id.clone(),
+        game_name: latest.info.game_name.clone(),
+        binding_id: record.binding_id,
+        snapshot_count: snapshots.len(),
+        latest_snapshot_id: latest.info.snapshot_id.clone(),
+        latest_created_at: latest.info.created_at.clone(),
+        latest_total_bytes: latest.info.total_bytes,
+        latest_archive_size: latest.info.archive_size,
+        total_bytes,
+        roots,
+        snapshots,
+    })
 }
 
 /// Discover cloud games that have at least one structurally complete snapshot. All

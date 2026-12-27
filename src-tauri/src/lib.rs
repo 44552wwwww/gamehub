@@ -5,8 +5,8 @@ mod commands;
 pub mod embedded_openlist;
 mod error;
 mod external_openlist;
-mod gamepad;
 pub mod game_delete;
+mod gamepad;
 pub mod jobs;
 mod models;
 mod path_policy;
@@ -89,6 +89,8 @@ pub fn run() {
             commands::disconnect_storage,
             commands::list_cloud_snapshots,
             commands::list_cloud_games,
+            commands::list_cloud_game_candidates,
+            commands::inspect_cloud_game,
             commands::adopt_cloud_game,
             commands::start_embedded_openlist,
             commands::finish_embedded_openlist,
