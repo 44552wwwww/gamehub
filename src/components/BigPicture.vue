@@ -42,26 +42,40 @@ const glyphs = computed(() =>
 
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let audioContext: AudioContext | null = null
+let masterGain: GainNode | null = null
 let unlistenGamepad: UnlistenFn | null = null
 let gamepadUnmounted = false
 
-function tone(frequency: number, duration = 0.06, offset = 0): void {
+function tone(
+  frequency: number,
+  duration = 0.06,
+  offset = 0,
+  options: { type?: OscillatorType; volume?: number; to?: number } = {},
+): void {
   if (muted.value) return
   try {
     const AudioCtor = window.AudioContext
     if (!AudioCtor) return
-    if (!audioContext) audioContext = new AudioCtor()
+    if (!audioContext) {
+      audioContext = new AudioCtor()
+      masterGain = audioContext.createGain()
+      masterGain.gain.value = 0.72
+      masterGain.connect(audioContext.destination)
+    }
     void audioContext.resume()
     const start = audioContext.currentTime + offset
     const oscillator = audioContext.createOscillator()
     const gain = audioContext.createGain()
-    oscillator.type = 'sine'
+    oscillator.type = options.type ?? 'sine'
     oscillator.frequency.setValueAtTime(frequency, start)
+    if (options.to) {
+      oscillator.frequency.exponentialRampToValueAtTime(options.to, start + duration)
+    }
     gain.gain.setValueAtTime(0.0001, start)
-    gain.gain.exponentialRampToValueAtTime(0.055, start + 0.01)
+    gain.gain.exponentialRampToValueAtTime(options.volume ?? 0.036, start + 0.008)
     gain.gain.exponentialRampToValueAtTime(0.0001, start + duration)
     oscillator.connect(gain)
-    gain.connect(audioContext.destination)
+    gain.connect(masterGain ?? audioContext.destination)
     oscillator.start(start)
     oscillator.stop(start + duration + 0.02)
   } catch {
@@ -70,12 +84,34 @@ function tone(frequency: number, duration = 0.06, offset = 0): void {
 }
 
 function sound(kind: 'move' | 'confirm' | 'back' | 'launch'): void {
-  if (kind === 'move') tone(520, 0.045)
-  if (kind === 'confirm') tone(760, 0.07)
-  if (kind === 'back') tone(360, 0.07)
+  if (kind === 'move') {
+    // Soft, warm "tick" rather than a sharp beep. Keeps quick stick navigation gentle.
+    tone(620, 0.045, 0, { type: 'triangle', volume: 0.022, to: 560 })
+  }
+  if (kind === 'confirm') {
+    tone(610, 0.07, 0, { type: 'sine', volume: 0.03, to: 650 })
+    tone(920, 0.11, 0.055, { type: 'sine', volume: 0.022 })
+  }
+  if (kind === 'back') {
+    tone(560, 0.07, 0, { type: 'sine', volume: 0.027, to: 500 })
+    tone(370, 0.11, 0.055, { type: 'sine', volume: 0.02 })
+  }
   if (kind === 'launch') {
-    tone(620, 0.09)
-    tone(930, 0.15, 0.09)
+    // Short three-note rise, inspired by console "start game" feedback.
+    tone(523.25, 0.11, 0, { type: 'sine', volume: 0.03, to: 540 })
+    tone(659.25, 0.15, 0.08, { type: 'triangle', volume: 0.025 })
+    tone(783.99, 0.23, 0.17, { type: 'sine', volume: 0.026 })
+    tone(1046.5, 0.2, 0.2, { type: 'sine', volume: 0.012 })
+  }
+}
+
+function toggleMuted(): void {
+  if (muted.value) {
+    muted.value = false
+    sound('confirm')
+  } else {
+    sound('move')
+    muted.value = true
   }
 }
 
@@ -198,11 +234,14 @@ function statusLabel(game: BigPictureGame): string {
 <template>
   <Teleport to="body">
     <div class="big-picture" role="dialog" aria-modal="true" aria-label="GameHub 大屏模式">
-      <div
-        v-if="selected"
-        class="bp-backdrop"
-        :style="selected.posterUrl ? { backgroundImage: `url(${selected.posterUrl})` } : undefined"
-      ></div>
+      <Transition name="bp-bg">
+        <div
+          v-if="selected"
+          :key="selected.gameId"
+          class="bp-backdrop"
+          :style="selected.posterUrl ? { backgroundImage: `url(${selected.posterUrl})` } : undefined"
+        ></div>
+      </Transition>
       <div class="bp-vignette"></div>
 
       <header class="bp-header">
@@ -214,7 +253,12 @@ function statusLabel(game: BigPictureGame): string {
           <span class="bp-gamepad" :class="{ 'is-on': Boolean(gamepadName) }">
             {{ gamepadName ? `手柄：${gamepadName}` : '手柄未连接 · 可用键盘' }}
           </span>
-          <button class="bp-sound" type="button" :aria-pressed="muted" @click="muted = !muted">
+          <button class="bp-sound" type="button" :aria-pressed="muted" @click="toggleMuted">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+              <path d="M4 9.5v5h3.2l4.3 3.4V6.1L7.2 9.5H4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+              <path v-if="!muted" d="M14.5 9.2a4 4 0 0 1 0 5.6M17 6.7a7.5 7.5 0 0 1 0 10.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              <path v-else d="m15.2 9.5 4.3 5m0-5-4.3 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
             {{ muted ? '音效已关' : '音效开启' }}
           </button>
           <button class="bp-exit" type="button" @click="close">
@@ -223,8 +267,11 @@ function statusLabel(game: BigPictureGame): string {
         </div>
       </header>
 
-      <main v-if="selected" class="bp-main">
-        <div class="bp-kicker">YOUR LIBRARY</div>
+      <main v-if="selected" :key="selected.gameId" class="bp-main">
+        <div class="bp-kicker">
+          <span>YOUR LIBRARY</span>
+          <span class="bp-index">{{ String(selectedIndex + 1).padStart(2, '0') }} <i>/ {{ String(games.length).padStart(2, '0') }}</i></span>
+        </div>
         <h1 class="bp-title">{{ selected.name }}</h1>
         <p class="bp-subtitle">
           <span>{{ statusLabel(selected) }}</span>
@@ -302,7 +349,14 @@ function statusLabel(game: BigPictureGame): string {
   filter: blur(5px) saturate(1.08);
   opacity: 0.56;
   transform: scale(1.04);
-  transition: background-image 420ms ease;
+}
+.bp-bg-enter-active,
+.bp-bg-leave-active {
+  transition: opacity 420ms ease;
+}
+.bp-bg-enter-from,
+.bp-bg-leave-to {
+  opacity: 0;
 }
 .bp-vignette {
   position: absolute;
@@ -318,13 +372,22 @@ function statusLabel(game: BigPictureGame): string {
 .bp-brand-dot { width: 10px; height: 10px; border-radius: 50%; background: #69e6b4; box-shadow: 0 0 18px #69e6b4; }
 .bp-header-right { display: flex; align-items: center; gap: 14px; color: #a9bcd8; font-size: 12px; }
 .bp-clock { color: #f1f7ff; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.bp-gamepad { display: inline-flex; align-items: center; }
+.bp-gamepad::before { width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: #60758f; box-shadow: 0 0 0 3px rgba(96, 117, 143, 0.12); content: ''; }
 .bp-gamepad.is-on { color: #8cf0c2; }
-.bp-sound, .bp-exit { padding: 7px 13px; border: 1px solid rgba(229, 243, 255, 0.18); border-radius: 999px; background: rgba(9, 23, 44, 0.48); color: #cfe1fb; font-size: 11px; cursor: pointer; }
+.bp-gamepad.is-on::before { background: #69e6b4; box-shadow: 0 0 10px rgba(105, 230, 180, 0.75); }
+.bp-sound, .bp-exit { display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px; border: 1px solid rgba(229, 243, 255, 0.18); border-radius: 999px; background: rgba(9, 23, 44, 0.48); color: #cfe1fb; font-size: 11px; cursor: pointer; }
 .bp-exit { display: inline-flex; align-items: center; gap: 6px; }
-.bp-exit-glyph { flex-basis: 18px; width: 18px; height: 18px; font-size: 9px; box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.28), 0 1px 4px rgba(0, 0, 0, 0.25); }
+.bp-exit .bp-exit-glyph { flex-basis: 18px; width: 18px; height: 18px; font-size: 9px; box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.28), 0 1px 4px rgba(0, 0, 0, 0.25); }
 .bp-sound:hover, .bp-exit:hover { border-color: rgba(128, 208, 255, 0.7); background: rgba(23, 59, 95, 0.72); }
-.bp-main { position: relative; z-index: 2; display: flex; flex: 1; flex-direction: column; justify-content: center; padding: 10px 70px 40px; }
-.bp-kicker { color: #7ad9ff; font-size: 12px; font-weight: 700; letter-spacing: 0.24em; }
+.bp-main { position: relative; z-index: 2; display: flex; flex: 1; flex-direction: column; justify-content: center; padding: 10px 70px 40px; animation: bp-reveal 360ms cubic-bezier(0.2, 0.75, 0.25, 1) both; }
+@keyframes bp-reveal {
+  from { opacity: 0; transform: translateY(12px); filter: blur(4px); }
+  to { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
+.bp-kicker { display: flex; align-items: center; gap: 14px; color: #7ad9ff; font-size: 12px; font-weight: 700; letter-spacing: 0.24em; }
+.bp-index { padding: 3px 9px; border: 1px solid rgba(135, 214, 255, 0.24); border-radius: 999px; color: #d6efff; font-size: 10px; font-weight: 650; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
+.bp-index i { color: #7397b8; font-style: normal; }
 .bp-title { max-width: 85%; margin: 11px 0 0; color: #fff; font-size: clamp(44px, 6.3vw, 92px); font-weight: 780; letter-spacing: -0.055em; line-height: 1.04; text-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
 .bp-subtitle { display: flex; gap: 20px; margin: 23px 0 0; color: #c2d4ec; font-size: 15px; }
 .bp-subtitle span + span { padding-left: 20px; border-left: 1px solid rgba(217, 235, 255, 0.28); }
@@ -341,6 +404,7 @@ function statusLabel(game: BigPictureGame): string {
 .bp-game-card.is-active { border-color: #6ee8c0; background: rgba(21, 64, 83, 0.82); box-shadow: 0 0 0 1px rgba(110, 232, 192, 0.35), 0 12px 26px rgba(0, 0, 0, 0.3); transform: translateY(-2px); }
 .bp-game-art { display: grid; flex: 0 0 44px; width: 44px; height: 44px; place-items: center; overflow: hidden; border-radius: 11px; background: linear-gradient(145deg, #234a76, #11233e); color: #9adfff; font-size: 20px; font-weight: 700; }
 .bp-game-art img { width: 100%; height: 100%; object-fit: cover; }
+.bp-game-card.is-active .bp-game-art { box-shadow: 0 0 0 2px rgba(112, 235, 190, 0.55), 0 0 18px rgba(112, 235, 190, 0.22); }
 .bp-game-copy { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
 .bp-game-copy strong { overflow: hidden; max-width: 150px; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .bp-game-copy small { color: #9ab6d8; font-size: 10.5px; }
@@ -348,7 +412,7 @@ function statusLabel(game: BigPictureGame): string {
 .bp-hints { display: flex; flex-wrap: wrap; gap: 8px 24px; padding-top: 10px; border-top: 1px solid rgba(219, 237, 255, 0.13); color: #8fa9ca; font-size: 11px; }
 .bp-hints b { color: #dceaff; font-weight: 650; }
 .bp-hint { display: inline-flex; align-items: center; gap: 7px; }
-.bp-hint small { margin-left: -1px; color: #6e88aa; font-size: 9.5px; }
+.bp-hint small { margin-left: -1px; padding: 2px 6px; border: 1px solid rgba(191, 218, 245, 0.19); border-radius: 5px; background: rgba(5, 15, 29, 0.42); color: #86a0c0; font-size: 9px; line-height: 1.2; }
 .bp-key {
   display: inline-grid;
   flex: 0 0 25px;

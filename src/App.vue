@@ -733,7 +733,10 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           title="全屏手柄/大屏模式"
           @click="openBigPicture"
         >
-          <span aria-hidden="true">▣</span> 大屏模式
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+            <path d="M7.2 8h9.6a3.4 3.4 0 0 1 3.2 2.4l1 4.2a2.2 2.2 0 0 1-3.8 2l-2-1.6H9.2l-2 1.6a2.2 2.2 0 0 1-3.8-2l1-4.2A3.4 3.4 0 0 1 7.2 8Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+            <path d="M8 11.3v2.8M6.6 12.7h2.8M15 12h.01M17.3 13.7h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg> 大屏模式
         </button>
         <button
           class="btn btn-quiet theme-toggle"
