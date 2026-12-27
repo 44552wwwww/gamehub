@@ -46,6 +46,27 @@ let masterGain: GainNode | null = null
 let unlistenGamepad: UnlistenFn | null = null
 let gamepadUnmounted = false
 
+function ensureAudio(): AudioContext | null {
+  try {
+    if (!audioContext) {
+      const AudioCtor = window.AudioContext
+      if (!AudioCtor) return null
+      audioContext = new AudioCtor()
+      masterGain = audioContext.createGain()
+      masterGain.gain.value = 0.82
+      masterGain.connect(audioContext.destination)
+    }
+    return audioContext
+  } catch {
+    return null
+  }
+}
+
+function unlockAudio(): void {
+  const context = ensureAudio()
+  if (context && context.state === 'suspended') void context.resume().catch(() => {})
+}
+
 function tone(
   frequency: number,
   duration = 0.06,
@@ -54,18 +75,12 @@ function tone(
 ): void {
   if (muted.value) return
   try {
-    const AudioCtor = window.AudioContext
-    if (!AudioCtor) return
-    if (!audioContext) {
-      audioContext = new AudioCtor()
-      masterGain = audioContext.createGain()
-      masterGain.gain.value = 0.72
-      masterGain.connect(audioContext.destination)
-    }
-    void audioContext.resume()
-    const start = audioContext.currentTime + offset
-    const oscillator = audioContext.createOscillator()
-    const gain = audioContext.createGain()
+    const context = ensureAudio()
+    if (!context) return
+    if (context.state === 'suspended') void context.resume().catch(() => {})
+    const start = context.currentTime + offset
+    const oscillator = context.createOscillator()
+    const gain = context.createGain()
     oscillator.type = options.type ?? 'sine'
     oscillator.frequency.setValueAtTime(frequency, start)
     if (options.to) {
@@ -75,7 +90,7 @@ function tone(
     gain.gain.exponentialRampToValueAtTime(options.volume ?? 0.036, start + 0.008)
     gain.gain.exponentialRampToValueAtTime(0.0001, start + duration)
     oscillator.connect(gain)
-    gain.connect(masterGain ?? audioContext.destination)
+    gain.connect(masterGain ?? context.destination)
     oscillator.start(start)
     oscillator.stop(start + duration + 0.02)
   } catch {
@@ -86,28 +101,29 @@ function tone(
 function sound(kind: 'move' | 'confirm' | 'back' | 'launch'): void {
   if (kind === 'move') {
     // Soft, warm "tick" rather than a sharp beep. Keeps quick stick navigation gentle.
-    tone(620, 0.045, 0, { type: 'triangle', volume: 0.022, to: 560 })
+    tone(620, 0.05, 0, { type: 'triangle', volume: 0.05, to: 560 })
   }
   if (kind === 'confirm') {
-    tone(610, 0.07, 0, { type: 'sine', volume: 0.03, to: 650 })
-    tone(920, 0.11, 0.055, { type: 'sine', volume: 0.022 })
+    tone(610, 0.075, 0, { type: 'sine', volume: 0.065, to: 660 })
+    tone(920, 0.12, 0.055, { type: 'sine', volume: 0.052 })
   }
   if (kind === 'back') {
-    tone(560, 0.07, 0, { type: 'sine', volume: 0.027, to: 500 })
-    tone(370, 0.11, 0.055, { type: 'sine', volume: 0.02 })
+    tone(560, 0.075, 0, { type: 'sine', volume: 0.06, to: 500 })
+    tone(370, 0.12, 0.055, { type: 'sine', volume: 0.047 })
   }
   if (kind === 'launch') {
     // Short three-note rise, inspired by console "start game" feedback.
-    tone(523.25, 0.11, 0, { type: 'sine', volume: 0.03, to: 540 })
-    tone(659.25, 0.15, 0.08, { type: 'triangle', volume: 0.025 })
-    tone(783.99, 0.23, 0.17, { type: 'sine', volume: 0.026 })
-    tone(1046.5, 0.2, 0.2, { type: 'sine', volume: 0.012 })
+    tone(523.25, 0.12, 0, { type: 'sine', volume: 0.06, to: 545 })
+    tone(659.25, 0.16, 0.08, { type: 'triangle', volume: 0.055 })
+    tone(783.99, 0.24, 0.17, { type: 'sine', volume: 0.055 })
+    tone(1046.5, 0.22, 0.2, { type: 'sine', volume: 0.03 })
   }
 }
 
 function toggleMuted(): void {
   if (muted.value) {
     muted.value = false
+    unlockAudio()
     sound('confirm')
   } else {
     sound('move')
@@ -199,6 +215,11 @@ watch(
 )
 
 onMounted(() => {
+  // Prime/unlock Web Audio while the opening click is still a user gesture. Otherwise
+  // the first gamepad-driven navigation can arrive outside a gesture and stay silent.
+  unlockAudio()
+  window.addEventListener('pointerdown', unlockAudio, true)
+  window.addEventListener('keydown', unlockAudio, true)
   clockTimer = setInterval(() => {
     now.value = new Date()
   }, 1000)
@@ -210,9 +231,13 @@ onBeforeUnmount(() => {
   gamepadUnmounted = true
   unlistenGamepad?.()
   unlistenGamepad = null
+  window.removeEventListener('pointerdown', unlockAudio, true)
+  window.removeEventListener('keydown', unlockAudio, true)
   window.removeEventListener('keydown', onKeydown, true)
   if (clockTimer) clearInterval(clockTimer)
   void audioContext?.close()
+  audioContext = null
+  masterGain = null
 })
 
 function formatPlaytime(seconds = 0): string {
