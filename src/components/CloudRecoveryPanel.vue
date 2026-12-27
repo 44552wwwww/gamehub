@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import type { CloudGameCandidate, CloudGameInfo, CloudRootInfo } from '../ipc/contracts'
+import type { CloudGameCandidate, CloudGameInfo } from '../ipc/contracts'
 import * as ipc from '../ipc/client'
 import { formatBytes, formatDateTime } from '../utils/format'
 
@@ -15,10 +15,6 @@ const inspectingId = ref<string | null>(null)
 const busyGameId = ref<string | null>(null)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
-
-function rootLabel(root: CloudRootInfo): string {
-  return root.kind === 'directory' ? '目录根' : '单文件根'
-}
 
 async function loadCandidates(): Promise<void> {
   if (loading.value) return
@@ -123,13 +119,13 @@ async function recover(): Promise<void> {
 <template>
   <section class="cloud-recovery-panel" data-testid="cloud-recovery-panel" aria-labelledby="cloud-recovery-title">
     <div class="local-saves-section-head">
-      <h3 id="cloud-recovery-title">从网盘找回游戏</h3>
+      <h3 id="cloud-recovery-title">找回云端游戏</h3>
       <button class="btn btn-secondary btn-small" type="button" :disabled="loading || Boolean(inspectingId) || Boolean(busyGameId)" data-testid="cloud-scan-games" @click="loadCandidates">
-        {{ loading ? '正在读取云端游戏名…' : candidates === null ? '读取云端游戏列表' : '重新读取列表' }}
+        {{ loading ? '正在读取…' : candidates === null ? '读取云端游戏' : '刷新' }}
       </button>
     </div>
     <p class="local-saves-copy">
-      先只读取云端游戏目录名字，不检查任何快照。选中游戏后，才检查它自己的完整备份；找回时再选择本机游戏程序与每个云端根的本机目标。
+      先选游戏，再查看它的备份。
     </p>
     <div v-if="error" class="form-error local-saves-error" role="alert">
       <span aria-hidden="true">!</span><p>{{ error }}</p>
@@ -140,13 +136,12 @@ async function recover(): Promise<void> {
         <div class="snapshot-main">
           <div class="snapshot-line">
             <strong>{{ candidate.gameName }}</strong>
-            <span class="snapshot-badge">云端游戏 · 待检查</span>
+            <span class="snapshot-badge">云端</span>
           </div>
-          <p class="snapshot-id">{{ candidate.gameId }}</p>
         </div>
         <div class="snapshot-actions">
           <button class="btn btn-primary btn-small" type="button" :disabled="Boolean(inspectingId) || Boolean(busyGameId)" data-testid="cloud-inspect-game" @click="inspectCandidate(candidate)">
-            {{ inspectingId === candidate.gameId ? '正在检查此游戏…' : '检查这个游戏' }}
+            {{ inspectingId === candidate.gameId ? '正在读取…' : '查看备份' }}
           </button>
         </div>
       </li>
@@ -156,12 +151,12 @@ async function recover(): Promise<void> {
         <div class="snapshot-main">
           <div class="snapshot-line">
             <strong>{{ inspected.gameName }}</strong>
-            <span class="snapshot-badge">云端 · {{ inspected.snapshotCount }} 个完整版本</span>
+            <span class="snapshot-badge">{{ inspected.snapshotCount }} 个版本</span>
           </div>
           <p class="snapshot-meta">
             最新 {{ formatDateTime(inspected.latestCreatedAt) }} · {{ formatBytes(inspected.latestTotalBytes) }} 存档 / 归档 {{ formatBytes(inspected.latestArchiveSize) }}
           </p>
-          <p class="snapshot-id">云端根：{{ inspected.roots.map((root) => `${rootLabel(root)} ${root.rootId}`).join('；') }}</p>
+          <p class="snapshot-meta">{{ formatBytes(inspected.totalBytes) }} 云端占用 · {{ inspected.roots.length }} 个存档位置</p>
         </div>
       </div>
       <ul class="snapshot-list">
@@ -173,9 +168,9 @@ async function recover(): Promise<void> {
         </li>
       </ul>
       <div class="cloud-recovery-actions">
-        <button class="btn btn-quiet-bordered btn-small" type="button" :disabled="Boolean(busyGameId)" @click="backToCandidates">返回重新选择</button>
+        <button class="btn btn-quiet-bordered btn-small" type="button" :disabled="Boolean(busyGameId)" @click="backToCandidates">返回</button>
         <button class="btn btn-primary btn-small" type="button" :disabled="Boolean(busyGameId)" data-testid="cloud-adopt-game" @click="recover">
-          {{ busyGameId ? '正在等待本机路径…' : '找回此游戏…' }}
+          {{ busyGameId ? '正在选择本机路径…' : '关联本机游戏…' }}
         </button>
       </div>
     </template>

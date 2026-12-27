@@ -183,7 +183,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <header class="editor-head">
           <div>
             <p class="eyebrow">云端存档</p>
-            <h2 id="storage-title">{{ connected ? '网盘连接与找回' : '连接网盘' }}</h2>
+            <h2 id="storage-title">{{ connected ? '云备份与找回' : '连接网盘' }}</h2>
           </div>
           <button class="icon-button" type="button" aria-label="关闭" :disabled="busy" @click="emit('close')">×</button>
         </header>
@@ -202,10 +202,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           </div>
 
           <template v-if="connected">
-            <p class="storage-copy">
-              当前绑定：<strong>{{ activeLabel }}</strong>。网盘操作只经本机回环 WebDAV；密码保存在 Windows DPAPI 当前用户密文里，不会显示在界面、日志或安装包中。
-            </p>
-            <p class="rule-note">在游戏详情的“本地存档”中可上传云备份（保留本地）、查看云端快照或恢复。首次上传和恢复会先在应用数据缓存里完整校验；上传云备份不会删除本地存档。</p>
+            <p class="storage-copy">当前连接：<strong>{{ activeLabel }}</strong></p>
             <CloudRecoveryPanel @adopted="(gameId) => emit('adopted', gameId)" />
           </template>
 
