@@ -80,7 +80,7 @@ async function runUpdateCheck(manual = true): Promise<void> {
     }
   } catch (error) {
     updateStatus.value = 'error'
-    updateError.value = error instanceof Error ? error.message : '暂时无法连接 GitHub'
+    updateError.value = ipc.errorText(error)
     if (manual) updateOpen.value = true
   } finally {
     updateBusy = false

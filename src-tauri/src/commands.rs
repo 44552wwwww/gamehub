@@ -406,6 +406,60 @@ pub fn open_external_url(input: OpenExternalUrlInput) -> ApiResponse<bool> {
 }
 
 #[tauri::command]
+pub async fn fetch_latest_release() -> Result<ApiResponse<serde_json::Value>, String> {
+    let result = tauri::async_runtime::spawn_blocking(|| -> Result<serde_json::Value, String> {
+        let client = reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .timeout(std::time::Duration::from_secs(15))
+            .user_agent(format!("GameHub/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| "无法初始化网络请求".to_owned())?;
+        let response = client
+            .get("https://api.github.com/repos/44552wwwww/gamehub/releases/latest")
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .send()
+            .map_err(|error| {
+                if error.is_timeout() {
+                    "连接 GitHub 超时，请稍后重试".to_owned()
+                } else {
+                    "无法连接 GitHub，请检查网络后重试".to_owned()
+                }
+            })?;
+        let status = response.status();
+        let remaining = response
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        if !status.is_success() {
+            let message = if (status.as_u16() == 403 || status.as_u16() == 429) && remaining == "0"
+            {
+                "GitHub API 请求达到匿名限流，请稍后再试".to_owned()
+            } else if status.is_server_error() {
+                "GitHub 暂时不可用，请稍后重试".to_owned()
+            } else {
+                format!("GitHub 返回错误（HTTP {}）", status.as_u16())
+            };
+            return Err(message);
+        }
+        response
+            .json::<serde_json::Value>()
+            .map_err(|_| "GitHub 返回的数据无法解析".to_owned())
+    })
+    .await;
+    let result = match result {
+        Ok(result) => result,
+        Err(_) => Err("检查更新的后台任务异常，请重试".to_owned()),
+    };
+    Ok(match result {
+        Ok(data) => ApiResponse::success(data),
+        Err(message) => {
+            ApiResponse::failure(ApiError::new("UPDATE_CHECK_FAILED", &message, "RETRY"))
+        }
+    })
+}
+
+#[tauri::command]
 pub fn adopt_cloud_game(
     state: State<'_, AppState>,
     input: AdoptCloudGameInput,

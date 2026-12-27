@@ -56,38 +56,28 @@ export function latestInstallers(release: UpdateRelease): UpdateAsset[] {
 }
 
 export async function checkForUpdates(currentVersion: string): Promise<UpdateInfo> {
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 12000)
-  try {
-    const response = await fetch('https://api.github.com/repos/44552wwwww/gamehub/releases/latest', {
-      headers: { Accept: 'application/vnd.github+json' },
-      signal: controller.signal,
-    })
-    if (!response.ok) throw new Error(`GitHub 返回 ${response.status}`)
-    const raw = (await response.json()) as GithubRelease
-    if (!raw.tag_name || !raw.html_url) throw new Error('GitHub Release 数据不完整')
-    const release: UpdateRelease = {
-      tagName: raw.tag_name,
-      version: cleanVersion(raw.tag_name),
-      name: raw.name ?? raw.tag_name,
-      notes: (raw.body ?? '').trim(),
-      htmlUrl: raw.html_url,
-      publishedAt: raw.published_at ?? '',
-      assets: (raw.assets ?? [])
-        .filter((asset) => asset.name && asset.browser_download_url)
-        .map((asset) => ({
-          name: asset.name!,
-          size: asset.size ?? 0,
-          downloadUrl: asset.browser_download_url!,
-        })),
-    }
-    return {
-      currentVersion,
-      latestVersion: release.version,
-      hasUpdate: compareVersions(release.version, currentVersion) > 0,
-      release,
-    }
-  } finally {
-    clearTimeout(timeout)
+  const raw = (await fetchLatestRelease()) as GithubRelease
+  if (!raw.tag_name || !raw.html_url) throw new Error('GitHub Release 数据不完整')
+  const release: UpdateRelease = {
+    tagName: raw.tag_name,
+    version: cleanVersion(raw.tag_name),
+    name: raw.name ?? raw.tag_name,
+    notes: (raw.body ?? '').trim(),
+    htmlUrl: raw.html_url,
+    publishedAt: raw.published_at ?? '',
+    assets: (raw.assets ?? [])
+      .filter((asset) => asset.name && asset.browser_download_url)
+      .map((asset) => ({
+        name: asset.name!,
+        size: asset.size ?? 0,
+        downloadUrl: asset.browser_download_url!,
+      })),
+  }
+  return {
+    currentVersion,
+    latestVersion: release.version,
+    hasUpdate: compareVersions(release.version, currentVersion) > 0,
+    release,
   }
 }
+import { fetchLatestRelease } from '../ipc/client'
