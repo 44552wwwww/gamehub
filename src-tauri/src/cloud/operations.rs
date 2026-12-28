@@ -16,8 +16,9 @@ use super::bindings::{
 use super::types::{
     CheckStorageInput, CloudGameCandidate, CloudGameInfo, CloudPublishedSnapshot, CloudRootInfo,
     CloudSnapshotInfo, CloudSnapshotSource, CloudWarning, ConnectStorageInput,
-    DisconnectStorageInput, DisconnectStorageResult, ListCloudGameCandidatesResult,
-    ListCloudGamesInput, ListCloudGamesResult, ListCloudSnapshotsInput, ListCloudSnapshotsResult,
+    DeleteCloudSnapshotInput, DeleteCloudSnapshotResult, DisconnectStorageInput,
+    DisconnectStorageResult, ListCloudGameCandidatesResult, ListCloudGamesInput,
+    ListCloudGamesResult, ListCloudSnapshotsInput, ListCloudSnapshotsResult,
     SeedStorageBindingInput, StorageBindingView, VerifiedCloudSnapshot, BINDING_PROVIDER_ID,
     STORAGE_PROVIDER_DISPLAY,
 };
@@ -967,6 +968,56 @@ fn discover_cloud_game(
         directory_present,
         snapshots,
         warnings,
+    })
+}
+
+/// Permanently delete one validated cloud snapshot directory, then remove it from the
+/// local cloud index. Callers must have already obtained the user's explicit confirmation.
+pub fn delete_cloud_snapshot(
+    data_dir: &Path,
+    input: DeleteCloudSnapshotInput,
+) -> AppResult<DeleteCloudSnapshotResult> {
+    let game_id = input.game_id.trim();
+    let snapshot_id = input.snapshot_id.trim();
+    safe_id(game_id, "gameId")?;
+    safe_id(snapshot_id, "snapshotId")?;
+    let record = require_operational_binding(data_dir, input.binding_id.as_deref())?;
+    let config = config_for_record(&record)?;
+    let mut provider = provider_for_record(data_dir, &record)?;
+    let located = locate_cloud_snapshot(
+        &mut provider,
+        &config,
+        &record.binding_id,
+        game_id,
+        snapshot_id,
+    )?;
+    let path = config
+        .scope()
+        .resolve_readable(&format!(
+            "{CLOUD_GAMES_ROOT}/{}/snapshots/{}",
+            located.location.game_directory, located.location.snapshot_directory
+        ))
+        .map_err(cloud_storage_error)?;
+    provider.delete_scoped(&path).map_err(cloud_storage_error)?;
+    let game_name = located.info.game_name.clone();
+    let current = crate::cloud::cached_cloud_snapshots(data_dir, game_id, Some(&record.binding_id));
+    let remaining: Vec<CloudSnapshotInfo> = current
+        .into_iter()
+        .filter(|snapshot| snapshot.snapshot_id != snapshot_id)
+        .collect();
+    let remaining_count = remaining.len();
+    record_cloud_snapshots(
+        data_dir,
+        &record.binding_id,
+        game_id,
+        Some(&game_name),
+        remaining,
+    )?;
+    Ok(DeleteCloudSnapshotResult {
+        game_id: game_id.to_owned(),
+        snapshot_id: snapshot_id.to_owned(),
+        deleted: true,
+        remaining: remaining_count,
     })
 }
 

@@ -10,6 +10,8 @@ use crate::cloud::{
 };
 use crate::embedded_openlist::{self, EmbeddedOpenListInfo};
 use crate::error::{ApiError, ApiResponse, AppResult};
+use crate::game_media::GameMediaView;
+use crate::game_rules::{lookup_game_rule as lookup_local_game_rule, GameRuleLookup};
 use crate::models::*;
 use crate::{AppService, AppState};
 use serde::{Deserialize, Serialize};
@@ -403,6 +405,250 @@ pub fn open_external_url(input: OpenExternalUrlInput) -> ApiResponse<bool> {
             "RETRY",
         ))
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookupGameRuleInput {
+    pub program_path: String,
+}
+
+#[tauri::command]
+pub fn lookup_game_rule(input: LookupGameRuleInput) -> ApiResponse<GameRuleLookup> {
+    ApiResponse::success(lookup_local_game_rule(&input.program_path))
+}
+
+#[tauri::command]
+pub fn get_process_statuses(state: State<'_, AppState>) -> ApiResponse<ProcessStatusResult> {
+    with_service(state, |service| service.get_process_statuses())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameIdSettingInput {
+    pub game_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAutoBackupInput {
+    pub game_id: String,
+    pub enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkAutoBackupInput {
+    pub game_id: String,
+    pub fingerprint: String,
+    #[serde(default)]
+    pub snapshot_id: Option<String>,
+}
+
+#[tauri::command]
+pub fn get_auto_backup(
+    state: State<'_, AppState>,
+    input: GameIdSettingInput,
+) -> ApiResponse<crate::auto_backup::AutoBackupSettingView> {
+    with_service(state, |service| service.get_auto_backup(&input.game_id))
+}
+
+#[tauri::command]
+pub fn set_auto_backup(
+    state: State<'_, AppState>,
+    input: SetAutoBackupInput,
+) -> ApiResponse<crate::auto_backup::AutoBackupSettingView> {
+    with_service(state, |service| {
+        service.set_auto_backup(&input.game_id, input.enabled)
+    })
+}
+
+#[tauri::command]
+pub fn mark_auto_backup_success(
+    state: State<'_, AppState>,
+    input: MarkAutoBackupInput,
+) -> ApiResponse<crate::auto_backup::AutoBackupSettingView> {
+    with_service(state, |service| {
+        service.mark_auto_backup_success(
+            &input.game_id,
+            &input.fingerprint,
+            input.snapshot_id.as_deref(),
+        )
+    })
+}
+
+#[tauri::command]
+pub async fn prepare_auto_backup(
+    state: State<'_, AppState>,
+    input: GameIdSettingInput,
+) -> Result<ApiResponse<crate::auto_backup::AutoBackupState>, String> {
+    let service = state.service.clone();
+    let response = match tauri::async_runtime::spawn_blocking(move || {
+        let mut service = match service.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return ApiResponse::failure(ApiError::new(
+                    "BACKEND_UNAVAILABLE",
+                    "GameHub 本地后端状态异常，请重新启动应用",
+                    "RESTART_APP",
+                ))
+            }
+        };
+        ApiResponse::from_result(service.prepare_auto_backup(&input.game_id))
+    })
+    .await
+    {
+        Ok(response) => response,
+        Err(_) => ApiResponse::failure(ApiError::new(
+            "AUTO_BACKUP_PREPARE_FAILED",
+            "检查存档变化失败，本次不会自动上传",
+            "RETRY",
+        )),
+    };
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupAutoBackupsInput {
+    pub game_id: String,
+    #[serde(default)]
+    pub keep: usize,
+}
+
+#[tauri::command]
+pub async fn delete_cloud_snapshot(
+    state: State<'_, AppState>,
+    input: crate::cloud::DeleteCloudSnapshotInput,
+) -> Result<ApiResponse<crate::cloud::DeleteCloudSnapshotResult>, String> {
+    let service = state.service.clone();
+    let response = match tauri::async_runtime::spawn_blocking(move || {
+        let mut service = match service.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return ApiResponse::failure(ApiError::new(
+                    "BACKEND_UNAVAILABLE",
+                    "GameHub 本地后端状态异常，请重新启动应用",
+                    "RESTART_APP",
+                ))
+            }
+        };
+        ApiResponse::from_result(service.delete_cloud_snapshot(input))
+    })
+    .await
+    {
+        Ok(response) => response,
+        Err(_) => ApiResponse::failure(ApiError::new(
+            "CLOUD_DELETE_FAILED",
+            "删除云端快照的后台任务异常，请刷新列表确认结果",
+            "REFRESH",
+        )),
+    };
+    Ok(response)
+}
+
+#[tauri::command]
+pub async fn cleanup_auto_cloud_backups(
+    state: State<'_, AppState>,
+    input: CleanupAutoBackupsInput,
+) -> Result<ApiResponse<Vec<String>>, String> {
+    let service = state.service.clone();
+    let keep = if input.keep == 0 {
+        10
+    } else {
+        input.keep.min(100)
+    };
+    let response = match tauri::async_runtime::spawn_blocking(move || {
+        let mut service = match service.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return ApiResponse::failure(ApiError::new(
+                    "BACKEND_UNAVAILABLE",
+                    "GameHub 本地后端状态异常，请重新启动应用",
+                    "RESTART_APP",
+                ))
+            }
+        };
+        ApiResponse::from_result(service.cleanup_auto_cloud_backups(&input.game_id, keep))
+    })
+    .await
+    {
+        Ok(response) => response,
+        Err(_) => ApiResponse::failure(ApiError::new(
+            "CLOUD_CLEANUP_FAILED",
+            "清理过期自动备份的后台任务异常",
+            "RETRY",
+        )),
+    };
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterSuggestedRootInput {
+    pub edit_id: String,
+    pub path: String,
+    pub kind: crate::models::RootKind,
+}
+
+#[tauri::command]
+pub fn register_suggested_root(
+    state: State<'_, AppState>,
+    input: RegisterSuggestedRootInput,
+) -> ApiResponse<crate::models::LocalSelection> {
+    with_service(state, |service| service.register_suggested_root(input))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetGameMediaInput {
+    pub game_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchGameMediaInput {
+    pub game_id: String,
+    pub steam_id: u32,
+}
+
+#[tauri::command]
+pub fn get_game_media(
+    state: State<'_, AppState>,
+    input: GetGameMediaInput,
+) -> ApiResponse<GameMediaView> {
+    with_service(state, |service| service.get_game_media(&input.game_id))
+}
+
+#[tauri::command]
+pub async fn fetch_game_media(
+    state: State<'_, AppState>,
+    input: FetchGameMediaInput,
+) -> Result<ApiResponse<GameMediaView>, String> {
+    let service = state.service.clone();
+    let response = match tauri::async_runtime::spawn_blocking(move || {
+        let mut service = match service.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return ApiResponse::failure(ApiError::new(
+                    "BACKEND_UNAVAILABLE",
+                    "GameHub 本地后端状态异常，请重新启动应用",
+                    "RESTART_APP",
+                ))
+            }
+        };
+        ApiResponse::from_result(service.fetch_game_media(&input.game_id, input.steam_id))
+    })
+    .await
+    {
+        Ok(response) => response,
+        Err(_) => ApiResponse::failure(ApiError::new(
+            "GAME_MEDIA_UNAVAILABLE",
+            "暂时无法获取游戏素材，不影响添加和启动游戏",
+            "CONTINUE",
+        )),
+    };
+    Ok(response)
 }
 
 fn xml_text(value: &str) -> String {

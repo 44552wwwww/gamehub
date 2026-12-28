@@ -6,6 +6,7 @@ import type {
   ArtworkPreview,
   ArtworkSlot,
   GameDetail,
+  GameRuleMatch,
   PickPurpose,
   RootKind,
   SaveGameInput,
@@ -60,6 +61,9 @@ const icon = reactive<{ mode: ArtworkMode; preview: ArtworkPreview | null }>({
   preview: null,
 })
 const showArtwork = ref(false)
+const ruleLookup = ref<{ selected: GameRuleMatch | null; candidates: GameRuleMatch[] } | null>(null)
+const ruleNotice = ref<string | null>(null)
+const matchedSteamId = ref<number | null>(null)
 const posterFocus = reactive({
   x: props.game?.posterFocus.x ?? 0.5,
   y: props.game?.posterFocus.y ?? 0.5,
@@ -119,12 +123,71 @@ async function pickProgram(): Promise<void> {
       path: result.selection.path,
       fileName: result.selection.fileName,
     }
+    ruleLookup.value = null
+    ruleNotice.value = null
+    matchedSteamId.value = null
+    let applied = false
+    try {
+      const lookup = await ipc.lookupGameRule({ programPath: result.selection.path })
+      ruleLookup.value = lookup
+      if (lookup.selected) {
+        await applyRuleMatch(lookup.selected)
+        applied = true
+      }
+    } catch {
+      // Offline recognition is an optional helper; manual setup always remains available.
+    }
     if (!nameTouched.value) {
-      const stem = result.selection.fileName.replace(/\.exe$/i, '')
-      name.value = Array.from(stem).slice(0, 80).join('')
+      if (!applied) {
+        const stem = result.selection.fileName.replace(/\.exe$/i, '')
+        name.value = Array.from(stem).slice(0, 80).join('')
+      }
     }
   } catch (cause) {
     error.value = messageOf(cause)
+  } finally {
+    busy.value = null
+  }
+}
+
+async function applyRuleMatch(match: GameRuleMatch): Promise<void> {
+  if (!editId.value) return
+  matchedSteamId.value = match.steamId
+  if (!nameTouched.value) name.value = Array.from(match.name).slice(0, 80).join('')
+  let added = 0
+  if (roots.value.length === 0) {
+    for (const suggested of match.saveRoots.slice(0, 12)) {
+      if (roots.value.some((root) => root.path.toLowerCase() === suggested.path.toLowerCase())) continue
+      try {
+        const selection = await ipc.registerSuggestedRoot({
+          editId: editId.value,
+          path: suggested.path,
+          kind: suggested.kind,
+        })
+        roots.value.push({
+          key: uid('draft-root'),
+          rootId: null,
+          kind: suggested.kind,
+          path: selection.path,
+          fileName: selection.fileName,
+          selectionId: selection.selectionId,
+        })
+        added += 1
+      } catch {
+        // A missing/inaccessible candidate is skipped; the user can still pick manually.
+      }
+    }
+  }
+  ruleNotice.value = added
+    ? `已识别为 ${match.name}，并自动填入 ${added} 个存档位置`
+    : `已识别为 ${match.name}`
+}
+
+async function chooseRuleCandidate(match: GameRuleMatch): Promise<void> {
+  if (busy.value) return
+  busy.value = 'program'
+  try {
+    await applyRuleMatch(match)
   } finally {
     busy.value = null
   }
@@ -274,6 +337,16 @@ async function save(): Promise<void> {
   busy.value = 'save'
   try {
     const result = await ipc.saveGame(input)
+    if (matchedSteamId.value) {
+      try {
+        await ipc.fetchGameMedia({
+          gameId: result.game.gameId,
+          steamId: matchedSteamId.value,
+        })
+      } catch {
+        // Artwork is optional and never blocks saving the game.
+      }
+    }
     finished.value = true
     emit('saved', result.game.gameId)
   } catch (cause) {
@@ -377,6 +450,15 @@ onBeforeUnmount(() => {
                 <button class="btn btn-secondary" type="button" :disabled="!ready" @click="pickProgram">
                   {{ busy === 'program' ? '正在打开…' : program ? '更换程序' : '选择程序' }}
                 </button>
+              </div>
+              <div v-if="ruleNotice" class="rule-assist rule-assist-hit" role="status">{{ ruleNotice }}</div>
+              <div v-else-if="ruleLookup && !ruleLookup.selected && ruleLookup.candidates.length > 1" class="rule-assist">
+                <span>匹配到多个可能，选择一个自动填充：</span>
+                <div class="rule-candidates">
+                  <button v-for="candidate in ruleLookup.candidates.slice(0, 4)" :key="candidate.name" type="button" :disabled="Boolean(busy)" @click="chooseRuleCandidate(candidate)">
+                    {{ candidate.name }}<small v-if="candidate.saveRoots.length">{{ candidate.saveRoots.length }} 个存档位置</small>
+                  </button>
+                </div>
               </div>
             </section>
 

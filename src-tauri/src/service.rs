@@ -732,6 +732,121 @@ impl AppService {
         crate::cloud::inspect_cloud_game(&self.data_dir, input)
     }
 
+    pub fn get_game_media(&mut self, game_id: &str) -> AppResult<crate::game_media::GameMediaView> {
+        self.check_ready()?;
+        crate::game_media::read_game_media(&self.data_dir, game_id)
+    }
+
+    /// Lightweight status poll: no images, paths, poster/icon base64 or detail cloning.
+    pub fn get_process_statuses(&mut self) -> AppResult<ProcessStatusResult> {
+        self.check_ready()?;
+        self.reap_processes();
+        let library = self.library.as_ref().expect("checked ready");
+        let mut games = Vec::with_capacity(library.games.len());
+        for stored in &library.games {
+            let (playtime_seconds, last_played_at) = self.playtime.summary(&stored.game_id);
+            games.push(GameProcessStatus {
+                game_id: stored.game_id.clone(),
+                process_state: self.process_state_for(&stored.game_id),
+                playtime_seconds,
+                last_played_at,
+            });
+        }
+        Ok(ProcessStatusResult { games })
+    }
+
+    pub fn get_auto_backup(
+        &mut self,
+        game_id: &str,
+    ) -> AppResult<crate::auto_backup::AutoBackupSettingView> {
+        self.check_ready()?;
+        self.stored_game(game_id)?;
+        Ok(crate::auto_backup::get_setting(&self.data_dir, game_id))
+    }
+
+    pub fn set_auto_backup(
+        &mut self,
+        game_id: &str,
+        enabled: bool,
+    ) -> AppResult<crate::auto_backup::AutoBackupSettingView> {
+        self.check_ready()?;
+        self.stored_game(game_id)?;
+        crate::auto_backup::set_enabled(&self.data_dir, game_id, enabled)
+    }
+
+    pub fn prepare_auto_backup(
+        &mut self,
+        game_id: &str,
+    ) -> AppResult<crate::auto_backup::AutoBackupState> {
+        self.check_ready()?;
+        let stored = self.stored_game(game_id)?.clone();
+        crate::auto_backup::evaluate(&self.data_dir, &stored)
+    }
+
+    pub fn mark_auto_backup_success(
+        &mut self,
+        game_id: &str,
+        fingerprint: &str,
+        snapshot_id: Option<&str>,
+    ) -> AppResult<crate::auto_backup::AutoBackupSettingView> {
+        self.check_ready()?;
+        self.stored_game(game_id)?;
+        crate::auto_backup::mark_success(&self.data_dir, game_id, fingerprint, snapshot_id)?;
+        Ok(crate::auto_backup::get_setting(&self.data_dir, game_id))
+    }
+
+    pub fn delete_cloud_snapshot(
+        &mut self,
+        input: crate::cloud::DeleteCloudSnapshotInput,
+    ) -> AppResult<crate::cloud::DeleteCloudSnapshotResult> {
+        self.check_ready()?;
+        crate::cloud::delete_cloud_snapshot(&self.data_dir, input)
+    }
+
+    /// Retention only touches snapshots positively tagged as automatic. Manual/legacy
+    /// snapshots (and anything of unknown origin) are never candidates.
+    pub fn cleanup_auto_cloud_backups(
+        &mut self,
+        game_id: &str,
+        keep: usize,
+    ) -> AppResult<Vec<String>> {
+        self.check_ready()?;
+        let snapshots = crate::cloud::cached_cloud_snapshots(&self.data_dir, game_id, None);
+        let sources = crate::auto_backup::backup_sources(&self.data_dir);
+        let mut autos: Vec<_> = snapshots
+            .into_iter()
+            .filter(|snapshot| {
+                sources.get(&snapshot.snapshot_id).map(String::as_str) == Some("auto")
+            })
+            .collect();
+        autos.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+        if autos.len() <= keep {
+            return Ok(Vec::new());
+        }
+        let mut removed = Vec::new();
+        for snapshot in autos.into_iter().skip(keep) {
+            crate::cloud::delete_cloud_snapshot(
+                &self.data_dir,
+                crate::cloud::DeleteCloudSnapshotInput {
+                    binding_id: Some(snapshot.binding_id.clone()),
+                    game_id: game_id.to_owned(),
+                    snapshot_id: snapshot.snapshot_id.clone(),
+                },
+            )?;
+            removed.push(snapshot.snapshot_id);
+        }
+        Ok(removed)
+    }
+
+    pub fn fetch_game_media(
+        &mut self,
+        game_id: &str,
+        steam_id: u32,
+    ) -> AppResult<crate::game_media::GameMediaView> {
+        self.check_ready()?;
+        crate::game_media::fetch_game_media(&self.data_dir, game_id, steam_id)
+    }
+
     pub fn list_games(&mut self) -> AppResult<ListGamesResult> {
         let bootstrap = self.get_bootstrap()?;
         Ok(ListGamesResult {
@@ -859,6 +974,29 @@ impl AppService {
         Ok(PickLocalResult {
             selection: Some(selection),
         })
+    }
+
+    /// Register a rule-resolved save path into the current editor draft without opening
+    /// a picker. The path is checked to exist and then goes through the same selection
+    /// mechanism as a manually picked path.
+    pub fn register_suggested_root(
+        &mut self,
+        input: crate::commands::RegisterSuggestedRootInput,
+    ) -> AppResult<LocalSelection> {
+        self.check_ready()?;
+        let path = PathBuf::from(&input.path);
+        let purpose = match input.kind {
+            RootKind::Directory if path.is_dir() => PickPurpose::SaveDirectory,
+            RootKind::File if path.is_file() => PickPurpose::SaveFile,
+            _ => {
+                return Err(error(
+                    "SUGGESTED_ROOT_MISSING",
+                    "自动识别到的存档位置不存在或类型不匹配，请重新选择",
+                    "REPICK",
+                ))
+            }
+        };
+        self.record_selection(&input.edit_id, purpose, path)
     }
 
     pub fn preview_artwork(&mut self, input: PreviewArtworkInput) -> AppResult<ArtworkPreview> {

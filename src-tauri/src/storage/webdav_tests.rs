@@ -320,6 +320,9 @@ impl Transport for FakeDav {
         }
 
         match request.method() {
+            HttpMethod::Delete => {
+                return Ok(HttpResponse::new(405, Vec::new(), b"not implemented in fixture".to_vec()));
+            }
             HttpMethod::Propfind => {
                 let depth = request.header("depth").unwrap_or("0").trim();
                 let Some(node) = state.resources.get(&path).cloned() else {

@@ -322,6 +322,21 @@ pub struct TaskView {
     pub result: Option<TaskResult>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GameProcessStatus {
+    pub game_id: String,
+    pub process_state: ProcessState,
+    pub playtime_seconds: u64,
+    pub last_played_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessStatusResult {
+    pub games: Vec<GameProcessStatus>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmptyInput {}

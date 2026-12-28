@@ -1190,6 +1190,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "gilrs",
+ "glob",
  "hex",
  "image",
  "reqwest",

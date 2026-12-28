@@ -253,6 +253,24 @@ pub struct ListCloudGameCandidatesResult {
     pub listed_at: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteCloudSnapshotInput {
+    #[serde(default)]
+    pub binding_id: Option<String>,
+    pub game_id: String,
+    pub snapshot_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteCloudSnapshotResult {
+    pub game_id: String,
+    pub snapshot_id: String,
+    pub deleted: bool,
+    pub remaining: usize,
+}
+
 /// 已完整回读并逐文件校验、写入应用数据缓存目录的云端快照。
 #[derive(Debug, Clone)]
 pub struct VerifiedCloudSnapshot {

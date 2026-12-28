@@ -24,6 +24,8 @@ fn action_for_button(button: Button) -> Option<&'static str> {
         Button::DPadDown => Some("down"),
         Button::DPadLeft => Some("left"),
         Button::DPadRight => Some("right"),
+        Button::LeftTrigger | Button::LeftTrigger2 => Some("tab-prev"),
+        Button::RightTrigger | Button::RightTrigger2 => Some("tab-next"),
         Button::Start => Some("start"),
         Button::Select => Some("select"),
         _ => None,

@@ -4185,3 +4185,26 @@ html[data-theme="light"] .update-dialog { border-color: rgba(71, 108, 155, 0.2);
 html[data-theme="light"] .update-copy { color: #5d7899; }
 html[data-theme="light"] .update-notes { border-color: rgba(71, 108, 155, 0.14); background: rgba(230, 241, 252, 0.55); color: #426080; }
 html[data-theme="light"] .update-downloads button { border-color: rgba(71, 108, 155, 0.17); background: rgba(255, 255, 255, 0.6); color: #254463; }
+
+/* Auto-rule assistance in add-game editor */
+.rule-assist { margin-top: 10px; padding: 10px 12px; border: 1px solid rgba(137, 183, 243, 0.16); border-radius: 10px; background: rgba(5, 18, 35, 0.35); color: #9fbbda; font-size: 11.5px; line-height: 1.6; }
+.rule-assist-hit { border-color: rgba(97, 219, 172, 0.26); background: rgba(45, 129, 109, 0.1); color: #9ce8c7; }
+.rule-candidates { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.rule-candidates button { padding: 5px 9px; border: 1px solid rgba(137, 183, 243, 0.22); border-radius: 8px; background: rgba(18, 44, 72, 0.5); color: #d4e8ff; font-size: 11px; cursor: pointer; }
+.rule-candidates button:hover { border-color: rgba(126, 210, 255, 0.55); background: rgba(33, 71, 105, 0.62); }
+.rule-candidates small { margin-left: 5px; color: #83a5c7; }
+
+/* Per-game exit-time auto cloud backup toggle */
+.auto-backup-toggle { display: flex; align-items: center; gap: 11px; margin-top: 15px; padding: 11px 15px; border: 1px solid rgba(137, 183, 243, 0.16); border-radius: 13px; background: rgba(8, 24, 44, 0.42); color: #cfe1fb; cursor: pointer; }
+.auto-backup-toggle input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.auto-backup-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
+.auto-backup-copy strong { font-size: 12.5px; font-weight: 620; }
+.auto-backup-copy small { color: #86a1c0; font-size: 10.5px; line-height: 1.5; }
+.auto-backup-switch { display: flex; width: 38px; height: 22px; flex: 0 0 38px; align-items: center; padding: 2px; border: 1px solid rgba(163, 201, 242, 0.25); border-radius: 999px; background: rgba(3, 16, 30, 0.55); transition: background 160ms ease, border-color 160ms ease; }
+.auto-backup-switch b { display: block; width: 16px; height: 16px; border-radius: 50%; background: #7f9cbd; transition: transform 160ms ease, background 160ms ease; }
+.auto-backup-toggle.is-on .auto-backup-switch { border-color: rgba(102, 230, 183, 0.5); background: rgba(48, 171, 133, 0.35); }
+.auto-backup-toggle.is-on .auto-backup-switch b { transform: translateX(16px); background: #8af0cb; }
+.auto-backup-toggle.is-on { border-color: rgba(103, 229, 181, 0.28); }
+.auto-backup-toggle.is-busy { opacity: 0.65; }
+html[data-theme="light"] .auto-backup-toggle { border-color: rgba(88, 125, 172, 0.18); background: rgba(255, 255, 255, 0.56); color: #274561; }
+html[data-theme="light"] .auto-backup-copy small { color: #6985a5; }

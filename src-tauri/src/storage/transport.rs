@@ -1,7 +1,8 @@
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::config::parse_loopback_request_url;
 
@@ -15,6 +16,86 @@ pub const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_BUFFERED_STREAM_FALLBACK: u64 = 8 * 1024 * 1024;
 
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
+/// Suggested initial request spacing. Not a documented Quark limit — tune with tests.
+const REQUEST_SPACING: Duration = Duration::from_millis(500);
+
+struct RequestSchedule {
+    next_allowed: Option<Instant>,
+    cooldown_until: Option<Instant>,
+    consecutive_limits: u32,
+}
+
+impl RequestSchedule {
+    fn new() -> Self {
+        Self {
+            next_allowed: None,
+            cooldown_until: None,
+            consecutive_limits: 0,
+        }
+    }
+}
+
+fn request_schedule() -> &'static Mutex<RequestSchedule> {
+    static SCHEDULE: OnceLock<Mutex<RequestSchedule>> = OnceLock::new();
+    SCHEDULE.get_or_init(|| Mutex::new(RequestSchedule::new()))
+}
+
+/// Account-wide serial gate for OpenList/Quark. The guard is held for the entire request,
+/// so two uploads/downloads/metadata calls cannot overlap. Sleeping drops the lock, then
+/// rechecks so a concurrent rate-limit response can extend the common cooldown.
+fn acquire_request_slot() -> MutexGuard<'static, RequestSchedule> {
+    loop {
+        let mut schedule = request_schedule()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        let wait_until = match (schedule.cooldown_until, schedule.next_allowed) {
+            (Some(cooldown), Some(next)) => Some(cooldown.max(next)),
+            (Some(cooldown), None) => Some(cooldown),
+            (None, Some(next)) => Some(next),
+            (None, None) => None,
+        };
+        if let Some(until) = wait_until {
+            if until > now {
+                drop(schedule);
+                std::thread::sleep((until - now).min(Duration::from_secs(5)));
+                continue;
+            }
+        }
+        schedule.next_allowed = Some(now + REQUEST_SPACING);
+        return schedule;
+    }
+}
+
+impl RequestSchedule {
+    fn observe(&mut self, status: u16, headers: &[(String, String)], body: &[u8]) {
+        let retry_after = headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("retry-after"))
+            .and_then(|(_, value)| value.trim().parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let text = String::from_utf8_lossy(body).to_lowercase();
+        let limited = status == 429
+            || (status >= 500 && (text.contains("限流") || text.contains("rate limit")));
+        if limited {
+            self.consecutive_limits = self.consecutive_limits.saturating_add(1).min(4);
+            let backoff = Duration::from_secs(60 * self.consecutive_limits as u64)
+                .min(Duration::from_secs(300));
+            let wait = retry_after
+                .map(|value| {
+                    value
+                        .max(Duration::from_secs(5))
+                        .min(Duration::from_secs(600))
+                })
+                .unwrap_or(backoff);
+            let until = Instant::now() + wait;
+            self.cooldown_until = Some(self.cooldown_until.map_or(until, |old| old.max(until)));
+        } else if status < 500 && status != 429 {
+            // A real response means the account is not currently in a limit window.
+            self.consecutive_limits = 0;
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HttpMethod {
@@ -23,6 +104,7 @@ pub enum HttpMethod {
     Put,
     Get,
     Head,
+    Delete,
 }
 
 impl HttpMethod {
@@ -33,6 +115,7 @@ impl HttpMethod {
             HttpMethod::Put => "PUT",
             HttpMethod::Get => "GET",
             HttpMethod::Head => "HEAD",
+            HttpMethod::Delete => "DELETE",
         }
     }
 }
@@ -448,6 +531,9 @@ pub struct LoopbackHttpTransport {
     /// response bytes arrive; the normal 60s response read timeout would cancel the
     /// upload (observed at part 76 of a 340 MB archive). Only bodies over 16 MiB use it.
     upload_client: reqwest::Client,
+    /// Production instances share the account-wide serial gate. Tests that construct
+    /// custom-timeout transports talk to local fakes without artificial spacing.
+    paced: bool,
 }
 
 impl fmt::Debug for LoopbackHttpTransport {
@@ -463,7 +549,9 @@ impl fmt::Debug for LoopbackHttpTransport {
 impl LoopbackHttpTransport {
     /// 生产构造：建连 10 秒，读空闲 60 秒，无整请求总时限。
     pub fn new() -> Result<Self, TransportFailure> {
-        Self::with_timeouts(CONNECT_TIMEOUT, READ_IDLE_TIMEOUT)
+        let mut transport = Self::with_timeouts(CONNECT_TIMEOUT, READ_IDLE_TIMEOUT)?;
+        transport.paced = true;
+        Ok(transport)
     }
 
     /// 自定义超时的构造入口；主要用于本机回环测试（缩短 60 秒等待）。
@@ -494,6 +582,7 @@ impl LoopbackHttpTransport {
         Ok(Self {
             client,
             upload_client,
+            paced: false,
         })
     }
 
@@ -586,6 +675,7 @@ impl Transport for LoopbackHttpTransport {
         request: &HttpRequest,
         credential_source: &mut dyn CredentialSource,
     ) -> Result<HttpResponse, TransportFailure> {
+        let mut slot = self.paced.then(acquire_request_slot);
         let builder = self.prepare(&self.client, request, credential_source, None)?;
         let builder = if request.body().is_empty() {
             builder
@@ -607,6 +697,12 @@ impl Transport for LoopbackHttpTransport {
             Ok(HttpResponse::new(status, headers, body.to_vec()))
         });
         drop(runtime);
+        if let Ok(response) = &result {
+            if let Some(slot) = slot.as_mut() {
+                slot.observe(response.status(), response.headers(), response.body());
+            }
+        }
+        drop(slot);
         result
     }
 
@@ -619,6 +715,7 @@ impl Transport for LoopbackHttpTransport {
         if !request.body().is_empty() {
             return Err(TransportFailure::new(TransportFailureKind::Protocol));
         }
+        let mut slot = self.paced.then(acquire_request_slot);
         let builder = self.prepare(&self.client, request, credential_source, None)?;
         let runtime = new_loopback_runtime()?;
         let result = runtime.block_on(async {
@@ -644,6 +741,12 @@ impl Transport for LoopbackHttpTransport {
             Ok(HttpResponseHead::new(status, headers))
         });
         drop(runtime);
+        if let Ok(response) = &result {
+            if let Some(slot) = slot.as_mut() {
+                slot.observe(response.status(), response.headers(), &[]);
+            }
+        }
+        drop(slot);
         result
     }
 
@@ -657,6 +760,7 @@ impl Transport for LoopbackHttpTransport {
         if !request.body().is_empty() {
             return Err(TransportFailure::new(TransportFailureKind::Protocol));
         }
+        let mut slot = self.paced.then(acquire_request_slot);
         let client = if content_length > 16 * 1024 * 1024 {
             &self.upload_client
         } else {
@@ -714,6 +818,12 @@ impl Transport for LoopbackHttpTransport {
         // the producer then observes the closed channel and exits.
         drop(runtime);
         let _ = producer.join();
+        if let Ok(response) = &result {
+            if let Some(slot) = slot.as_mut() {
+                slot.observe(response.status(), response.headers(), response.body());
+            }
+        }
+        drop(slot);
         result
     }
 }

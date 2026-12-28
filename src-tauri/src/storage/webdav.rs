@@ -171,6 +171,15 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
         )
     }
 
+    fn build_delete_request(&self, path: &CloudPath) -> HttpRequest {
+        HttpRequest::new(
+            HttpMethod::Delete,
+            self.url_for(path),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
     fn put_headers(condition: &PutCondition) -> StorageResult<Vec<(String, String)>> {
         let mut headers = vec![(
             "Content-Type".to_owned(),
@@ -562,6 +571,38 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
                 "INVALID_DAV_RESPONSE",
                 "WebDAV 属性响应未包含目标资源",
             ))
+        }
+    }
+
+    /// Permanently delete one scoped snapshot directory (WebDAV DELETE). Missing paths
+    /// are treated as already deleted. This is only called after an explicit user
+    /// confirmation or by retention cleanup for positively tagged automatic backups.
+    pub fn delete_scoped(&mut self, path: &ScopedPath) -> StorageResult<()> {
+        self.check_scoped(path)?;
+        let request = self.build_delete_request(path.full_path());
+        match self.transport.send(&request, &mut self.credentials) {
+            Ok(response) => {
+                let status = response.status();
+                match status {
+                    200 | 202 | 204 | 404 => Ok(()),
+                    401 => {
+                        self.credentials.invalidate();
+                        Err(
+                            StorageError::auth_required("AUTH_REQUIRED", "网盘要求重新授权")
+                                .with_status(status),
+                        )
+                    }
+                    429 => Err(error_for_status(
+                        status,
+                        parse_retry_after(response.header("retry-after"), self.clock.now()),
+                    )),
+                    _ => Err(error_for_status(status, None)),
+                }
+            }
+            Err(_) => Err(StorageError::unknown_outcome(
+                "CLOUD_DELETE_OUTCOME_UNKNOWN",
+                "删除云端快照的结果未知；请刷新云端列表确认，不要立即重复删除",
+            )),
         }
     }
 

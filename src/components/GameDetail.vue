@@ -11,6 +11,7 @@ import type {
   TaskView,
 } from '../ipc/contracts'
 import { formatBytes, formatDateTime } from '../utils/format'
+import AutoBackupToggle from './AutoBackupToggle.vue'
 
 const props = defineProps<{
   game: GameDetail
@@ -485,6 +486,8 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
           <span>未登记存档位置，GameHub 只负责启动游戏，不读取或改动存档。</span>
         </div>
       </div>
+
+      <AutoBackupToggle :game-id="game.gameId" />
 
       <section class="local-saves-entry" aria-labelledby="local-saves-entry-title">
         <div class="local-saves-entry-copy">

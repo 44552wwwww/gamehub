@@ -27,6 +27,14 @@ import {
   type ListCloudGameCandidatesResult,
   type ListCloudSnapshotsInput,
   type ListCloudSnapshotsResult,
+  type GameRuleLookup,
+  type GameMediaView,
+  type ProcessStatusResult,
+  type AutoBackupSettingView,
+  type AutoBackupState,
+  type DeleteCloudSnapshotResult,
+  type LocalSelection,
+  type RootKind,
   type ListRecoveryItemsInput,
   type ListRecoveryItemsResult,
   type ListGamesResult,
@@ -263,6 +271,71 @@ export async function openExternalUrl(input: { url: string }): Promise<boolean> 
 
 export async function fetchLatestRelease(): Promise<unknown> {
   return invokeLogical('fetchLatestRelease', {})
+}
+
+export async function lookupGameRule(input: { programPath: string }): Promise<GameRuleLookup> {
+  return invokeLogical('lookupGameRule', input)
+}
+
+export async function registerSuggestedRoot(input: {
+  editId: string
+  path: string
+  kind: RootKind
+}): Promise<LocalSelection> {
+  return invokeLogical('registerSuggestedRoot', input)
+}
+
+export async function getGameMedia(input: { gameId: string }): Promise<GameMediaView> {
+  return invokeLogical('getGameMedia', input)
+}
+
+export async function fetchGameMedia(input: {
+  gameId: string
+  steamId: number
+}): Promise<GameMediaView> {
+  return invokeLogical('fetchGameMedia', input)
+}
+
+export async function getProcessStatuses(): Promise<ProcessStatusResult> {
+  return invokeLogical('getProcessStatuses', {})
+}
+
+export async function getAutoBackup(input: { gameId: string }): Promise<AutoBackupSettingView> {
+  return invokeLogical('getAutoBackup', input)
+}
+
+export async function setAutoBackup(input: {
+  gameId: string
+  enabled: boolean
+}): Promise<AutoBackupSettingView> {
+  return invokeLogical('setAutoBackup', input)
+}
+
+export async function prepareAutoBackup(input: { gameId: string }): Promise<AutoBackupState> {
+  return invokeLogical('prepareAutoBackup', input)
+}
+
+export async function markAutoBackupSuccess(input: {
+  gameId: string
+  fingerprint: string
+  snapshotId?: string | null
+}): Promise<AutoBackupSettingView> {
+  return invokeLogical('markAutoBackupSuccess', input)
+}
+
+export async function deleteCloudSnapshot(input: {
+  bindingId?: string | null
+  gameId: string
+  snapshotId: string
+}): Promise<DeleteCloudSnapshotResult> {
+  return invokeLogical('deleteCloudSnapshot', input)
+}
+
+export async function cleanupAutoCloudBackups(input: {
+  gameId: string
+  keep?: number
+}): Promise<string[]> {
+  return invokeLogical('cleanupAutoCloudBackups', input)
 }
 
 /** Register user-picked local program + root destinations for a cloud-discovered game. */

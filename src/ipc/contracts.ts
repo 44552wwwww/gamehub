@@ -326,6 +326,36 @@ export interface TaskView {
   result: TaskResult | null
 }
 
+export interface GameProcessStatus {
+  gameId: string
+  processState: ProcessState
+  playtimeSeconds: number
+  lastPlayedAt: string | null
+}
+
+export interface ProcessStatusResult {
+  games: GameProcessStatus[]
+}
+
+export interface AutoBackupSettingView {
+  enabled: boolean
+  lastSuccessAt: string | null
+}
+
+export interface AutoBackupState {
+  enabled: boolean
+  lastSuccessAt: string | null
+  changed: boolean
+  fingerprint: string | null
+}
+
+export interface DeleteCloudSnapshotResult {
+  gameId: string
+  snapshotId: string
+  deleted: boolean
+  remaining: number
+}
+
 export interface TaskChangedEvent extends TaskView {
   recoverableErrorCode: string | null
 }
@@ -423,6 +453,34 @@ export interface SaveGameInput {
 }
 export interface SaveGameResult {
   game: GameDetail
+}
+
+export interface SuggestedRoot {
+  path: string
+  kind: RootKind
+}
+
+export interface GameRuleMatch {
+  name: string
+  steamId: number | null
+  score: number
+  installDirs: string[]
+  executables: string[]
+  saveRoots: SuggestedRoot[]
+}
+
+export interface GameRuleLookup {
+  selected: GameRuleMatch | null
+  candidates: GameRuleMatch[]
+}
+
+export interface GameMediaView {
+  steamId: number | null
+  fetchedAt: string | null
+  backdropUrl: string | null
+  coverUrl: string | null
+  logoUrl: string | null
+  posterUrl: string | null
 }
 
 export interface RequestInput {
@@ -652,6 +710,17 @@ export const COMMAND_NAMES = {
   pickDeleteTarget: 'pick_delete_target',
   openExternalUrl: 'open_external_url',
   fetchLatestRelease: 'fetch_latest_release',
+  lookupGameRule: 'lookup_game_rule',
+  registerSuggestedRoot: 'register_suggested_root',
+  getGameMedia: 'get_game_media',
+  fetchGameMedia: 'fetch_game_media',
+  getProcessStatuses: 'get_process_statuses',
+  getAutoBackup: 'get_auto_backup',
+  setAutoBackup: 'set_auto_backup',
+  markAutoBackupSuccess: 'mark_auto_backup_success',
+  prepareAutoBackup: 'prepare_auto_backup',
+  deleteCloudSnapshot: 'delete_cloud_snapshot',
+  cleanupAutoCloudBackups: 'cleanup_auto_cloud_backups',
 } as const
 
 export type LogicalCommand = keyof typeof COMMAND_NAMES
@@ -691,6 +760,17 @@ export interface CommandInputMap {
   pickDeleteTarget: PickDeleteTargetInput
   openExternalUrl: { url: string }
   fetchLatestRelease: Record<string, never>
+  lookupGameRule: { programPath: string }
+  registerSuggestedRoot: { editId: string; path: string; kind: RootKind }
+  getGameMedia: { gameId: string }
+  fetchGameMedia: { gameId: string; steamId: number }
+  getProcessStatuses: Record<string, never>
+  getAutoBackup: { gameId: string }
+  setAutoBackup: { gameId: string; enabled: boolean }
+  markAutoBackupSuccess: { gameId: string; fingerprint: string; snapshotId?: string | null }
+  prepareAutoBackup: { gameId: string }
+  deleteCloudSnapshot: { bindingId?: string | null; gameId: string; snapshotId: string }
+  cleanupAutoCloudBackups: { gameId: string; keep?: number }
 }
 
 /** 命令返回值（已解包 data）。 */
@@ -728,4 +808,15 @@ export interface CommandResultMap {
   pickDeleteTarget: PickDeleteTargetResult
   openExternalUrl: boolean
   fetchLatestRelease: unknown
+  lookupGameRule: GameRuleLookup
+  registerSuggestedRoot: LocalSelection
+  getGameMedia: GameMediaView
+  fetchGameMedia: GameMediaView
+  getProcessStatuses: ProcessStatusResult
+  getAutoBackup: AutoBackupSettingView
+  setAutoBackup: AutoBackupSettingView
+  markAutoBackupSuccess: AutoBackupSettingView
+  prepareAutoBackup: AutoBackupState
+  deleteCloudSnapshot: DeleteCloudSnapshotResult
+  cleanupAutoCloudBackups: string[]
 }

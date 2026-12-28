@@ -43,6 +43,8 @@ const updateError = ref<string | null>(null)
 let updateBusy = false
 let updateTimer: number | null = null
 let bigPictureRunningGameId: string | null = null
+const autoBackupPending = new Map<string, { gameId: string; fingerprint: string; snapshotId: string | null }>()
+const autoBackupStarting = new Set<string>()
 function toggleTheme(): void {
   theme.value = theme.value === 'dark' ? 'light' : 'dark'
   applyTheme(theme.value)
@@ -171,12 +173,10 @@ const bigPictureGames = computed(() =>
 )
 const bigPictureBlocked = computed(() =>
   Boolean(
-    localSavesGameId.value ||
-      editor.value ||
+    editor.value ||
       unlinkTarget.value ||
       storageOpen.value ||
-      deleteGameId.value ||
-      pendingConfirm.value,
+      deleteGameId.value,
   ),
 )
 const activeTasks = computed<TaskView[]>(() =>
@@ -270,6 +270,29 @@ watch(
           // technical task strip pinned on screen. Failures/WAITING_USER stay until handled.
           window.setTimeout(() => dismissTask(task.taskId), 6000)
         }
+        const autoBackup = autoBackupPending.get(task.taskId)
+        if (autoBackup) {
+          autoBackupPending.delete(task.taskId)
+          if (task.error) {
+            store.setNotice(`自动云备份失败：${task.error.message}`)
+          } else if (task.result && task.result.failedItems.length === 0) {
+            void ipc
+              .markAutoBackupSuccess(autoBackup)
+              .then(async () => {
+                store.setNotice('已自动备份到云端')
+                try {
+                  const removed = await ipc.cleanupAutoCloudBackups({
+                    gameId: autoBackup.gameId,
+                    keep: 10,
+                  })
+                  if (removed.length) store.setNotice(`已自动备份到云端，清理了 ${removed.length} 个旧自动版本`)
+                } catch {
+                  // Retention failures never invalidate the successful backup.
+                }
+              })
+              .catch((error) => store.setNotice(`自动云备份记录失败：${ipc.errorText(error)}`))
+          }
+        }
       }
     }
   },
@@ -294,7 +317,24 @@ onMounted(async () => {
     processPollBusy = true
     void (async () => {
       try {
-        for (const game of running) await store.refreshGame(game.gameId)
+        const before = new Map(running.map((game) => [game.gameId, game.processState]))
+        const statuses = await ipc.getProcessStatuses()
+        store.applyProcessStatuses(statuses.games)
+        // Full detail is only re-read when the state actually changed; steady 2-second
+        // polling now exposes ids/status/playtime without re-sending posters/icons.
+        for (const gameId of before.keys()) {
+          if (state.gamesById[gameId]?.processState !== before.get(gameId)) {
+            await store.refreshGame(gameId)
+          }
+        }
+        for (const [gameId, previousState] of before) {
+          if (
+            previousState === 'RUNNING' &&
+            state.gamesById[gameId]?.processState === 'STOPPED'
+          ) {
+            void maybeAutoBackupAfterExit(gameId)
+          }
+        }
         if (
           bigPictureRunningGameId &&
           state.gamesById[bigPictureRunningGameId]?.processState !== 'RUNNING'
@@ -333,6 +373,41 @@ async function reloadLibrary() {
   const boot = await store.load()
   if (boot) taskStore.applyBootstrap(boot.tasks)
   return boot
+}
+
+async function maybeAutoBackupAfterExit(gameId: string): Promise<void> {
+  if (autoBackupStarting.has(gameId)) return
+  if (
+    Object.values(taskStore.state.tasksById).some(
+      (task) => task.gameId === gameId && task.state !== 'FINISHED',
+    )
+  ) {
+    return
+  }
+  autoBackupStarting.add(gameId)
+  try {
+    const auto = await ipc.prepareAutoBackup({ gameId })
+    if (!auto.enabled || !auto.changed || !auto.fingerprint) return
+    const plan = await ipc.planAction({ gameId, action: 'CLOUD_BACKUP' })
+    if (plan.action !== 'CLOUD_BACKUP') return
+    const requestId = ipc.createRequestId()
+    const result = await ipc.startAction({
+      requestId,
+      planId: plan.planId,
+      confirmations: [...plan.requiredConfirmations],
+    })
+    autoBackupPending.set(result.task.taskId, {
+      gameId,
+      fingerprint: auto.fingerprint,
+      snapshotId: result.task.snapshotId,
+    })
+    taskStore.replaceTask(result.task)
+    store.setNotice('检测到新的存档进度，正在自动备份到云端')
+  } catch (error) {
+    store.setNotice(`自动云备份未执行：${ipc.errorText(error)}`)
+  } finally {
+    autoBackupStarting.delete(gameId)
+  }
 }
 
 async function refreshAfterTask(task: TaskView): Promise<void> {
@@ -967,7 +1042,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
     />
 
     <LocalSaveDialog
-      v-if="localSavesGame"
+      v-if="localSavesGame && !bigPictureOpen"
       v-bind="localSavesView"
       :game="localSavesGame"
       :storage="state.storage"
@@ -991,10 +1066,32 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       :games="bigPictureGames"
       :initial-game-id="state.selectedGameId"
       :blocked="bigPictureBlocked"
+      :tasks="activeTasks"
+      :local-saves-game="localSavesGame"
+      :local-saves-view="localSavesGame ? localSavesView : null"
+      :local-action-error="localActionError"
+      :pending-confirm="pendingConfirm"
+      :confirm-busy="confirmBusy"
+      :confirm-error="confirmError"
+      :confirm-can-replan="confirmErrorCanReplan"
+      :cloud-connected="state.storage.state === 'CONNECTED'"
       @close="closeBigPicture"
       @launch="launchFromBigPicture"
       @open-local-saves="backupFromBigPicture"
-      @edit="editFromBigPicture"
+      @close-saves="closeLocalSaves"
+      @backup-local="beginLocalAction('BACKUP')"
+      @clear-local="beginLocalAction('CLEAR_LOCAL')"
+      @undo-clear="beginUndoClear"
+      @restore-local="(snapshotId) => beginSnapshotAction('RESTORE', snapshotId)"
+      @restore-local-launch="(snapshotId) => beginSnapshotAction('RESTORE_AND_LAUNCH', snapshotId)"
+      @retry-local="retryLocalSaves"
+      @upload-cloud="beginCloudBackup()"
+      @refresh-cloud="retryCloudSnapshots"
+      @restore-cloud="(snapshotId) => beginCloudSnapshotAction('RESTORE', snapshotId)"
+      @restore-cloud-launch="(snapshotId) => beginCloudSnapshotAction('RESTORE_AND_LAUNCH', snapshotId)"
+      @confirm="confirmPlan"
+      @cancel-confirm="cancelPlan"
+      @replan="replanPending"
     />
 
     <UpdateDialog
@@ -1016,7 +1113,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
     />
 
     <ActionConfirmDialog
-      v-if="pendingConfirm"
+      v-if="pendingConfirm && !bigPictureOpen"
       :plan="pendingConfirm.plan"
       :game-name="pendingConfirm.request.gameName"
       :busy="confirmBusy"

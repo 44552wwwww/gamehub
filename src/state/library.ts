@@ -10,6 +10,7 @@ import type {
   ListRecoveryItemsResult,
   ListCloudSnapshotsResult,
   ListSnapshotsResult,
+  GameProcessStatus,
   RecoveryItem,
   SnapshotInfo,
   StorageStatus,
@@ -200,6 +201,24 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     }
   }
 
+  /** Apply lightweight poll results without re-reading images or full game details. */
+  function applyProcessStatuses(statuses: GameProcessStatus[]): void {
+    for (const status of statuses) {
+      const summary = state.gamesById[status.gameId]
+      if (summary) {
+        summary.processState = status.processState
+        summary.playtimeSeconds = status.playtimeSeconds
+        summary.lastPlayedAt = status.lastPlayedAt
+      }
+      const detail = state.detailsById[status.gameId]
+      if (detail) {
+        detail.processState = status.processState
+        detail.playtimeSeconds = status.playtimeSeconds
+        detail.lastPlayedAt = status.lastPlayedAt
+      }
+    }
+  }
+
   /**
    * 读取某款游戏的本地快照与可撤销恢复项。两路并行、按 gameId 分开缓存；
    * 失败时保留已有数据并给出错误，由界面提供显式重试。
@@ -338,6 +357,7 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     load,
     selectGame,
     refreshGame,
+    applyProcessStatuses,
     ensureDetail,
     forgetGame,
     setNotice,

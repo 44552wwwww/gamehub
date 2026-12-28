@@ -1,11 +1,14 @@
 pub mod actions;
 mod artwork;
+mod auto_backup;
 pub mod cloud;
 mod commands;
 pub mod embedded_openlist;
 mod error;
 mod external_openlist;
 pub mod game_delete;
+mod game_media;
+mod game_rules;
 mod gamepad;
 pub mod jobs;
 mod models;
@@ -93,6 +96,17 @@ pub fn run() {
             commands::inspect_cloud_game,
             commands::open_external_url,
             commands::fetch_latest_release,
+            commands::lookup_game_rule,
+            commands::register_suggested_root,
+            commands::get_game_media,
+            commands::fetch_game_media,
+            commands::get_process_statuses,
+            commands::get_auto_backup,
+            commands::set_auto_backup,
+            commands::mark_auto_backup_success,
+            commands::prepare_auto_backup,
+            commands::delete_cloud_snapshot,
+            commands::cleanup_auto_cloud_backups,
             commands::adopt_cloud_game,
             commands::start_embedded_openlist,
             commands::finish_embedded_openlist,
