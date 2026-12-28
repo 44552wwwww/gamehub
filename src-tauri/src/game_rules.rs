@@ -68,6 +68,58 @@ fn lower(value: &str) -> String {
     value.to_ascii_lowercase()
 }
 
+// Read version resources without starting or loading the selected program.
+#[cfg(windows)]
+fn product_names(path: &Path) -> Vec<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the filename and keys are NUL-terminated. Query offsets are checked
+    // against the owned, aligned version buffer before reading UTF-16 units.
+    let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), std::ptr::null_mut()) };
+    if size == 0 || size > 4 * 1024 * 1024 {
+        return vec![];
+    }
+    let mut data = vec![0u32; (size as usize).div_ceil(4)];
+    if unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) } == 0 {
+        return vec![];
+    }
+    let query = |key: &str, unit: usize| -> Vec<u16> {
+        let key: Vec<u16> = key.encode_utf16().chain([0]).collect();
+        let mut ptr = std::ptr::null_mut();
+        let mut n = 0;
+        if unsafe { VerQueryValueW(data.as_ptr().cast(), key.as_ptr(), &mut ptr, &mut n) } == 0 {
+            return vec![];
+        }
+        let offset = (ptr as usize).wrapping_sub(data.as_ptr() as usize);
+        let len = (n as usize).saturating_mul(unit);
+        if offset.saturating_add(len) > size as usize || offset % 2 != 0 {
+            return vec![];
+        }
+        unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u16>().add(offset / 2), len / 2) }
+            .to_vec()
+    };
+    let mut names = Vec::new();
+    for pair in query(r"\VarFileInfo\Translation", 1)
+        .chunks_exact(2)
+        .take(8)
+    {
+        for field in ["ProductName", "FileDescription"] {
+            let key = format!(r"\StringFileInfo\{:04x}{:04x}\{field}", pair[0], pair[1]);
+            let name = String::from_utf16_lossy(&query(&key, 2))
+                .trim_end_matches('\0')
+                .trim()
+                .to_lowercase();
+            if name.len() >= 4 {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
 fn install_base(program_path: &Path, rule: &GameRule) -> Option<PathBuf> {
     let exe = lower(program_path.file_name()?.to_string_lossy().as_ref());
     if let Some(base) = program_path.ancestors().find(|ancestor| {
@@ -90,33 +142,40 @@ fn install_base(program_path: &Path, rule: &GameRule) -> Option<PathBuf> {
             .split('/')
             .filter(|part| !part.is_empty())
             .collect();
-        if parts.last().map(|part| lower(part)) != Some(exe.clone()) {
+        if parts.last().map(|part| lower(part)) != Some(exe.clone())
+            || !parts
+                .iter()
+                .rev()
+                .zip(program_path.iter().rev())
+                .all(|(expected, actual)| expected.eq_ignore_ascii_case(&actual.to_string_lossy()))
+        {
             continue;
         }
         if let Some(base) = program_path.ancestors().nth(parts.len()) {
             return Some(base.to_path_buf());
         }
     }
-    program_path.parent().map(Path::to_path_buf)
+    None
 }
 
 fn expand_variables(template: &str, base: &Path) -> Option<String> {
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from)?;
     let local_appdata = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
-    let documents = home.join("Documents");
+    let documents = dirs::document_dir().unwrap_or_else(|| home.join("Documents"));
+    let literal = |path: &Path| glob::Pattern::escape(&path.to_string_lossy());
     let expanded = template
-        .replace("<base>", &base.to_string_lossy())
-        .replace("<home>", &home.to_string_lossy())
-        .replace("<winDocuments>", &documents.to_string_lossy())
-        .replace("<winAppData>", &appdata.to_string_lossy())
-        .replace("<winLocalAppData>", &local_appdata.to_string_lossy())
+        .replace("<base>", &literal(&base))
+        .replace("<home>", &literal(&home))
+        .replace("<winDocuments>", &literal(&documents))
+        .replace("<winAppData>", &literal(&appdata))
+        .replace("<winLocalAppData>", &literal(&local_appdata))
         .replace("<storeUserId>", "*");
     Some(expanded)
 }
 
 fn normalize_path(path: &Path) -> String {
-    std::fs::canonicalize(path)
+    dunce::canonicalize(path)
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
         .into_owned()
@@ -129,13 +188,13 @@ fn add_root(
     kind: RootKind,
     base: &Path,
 ) {
-    if path.as_os_str().is_empty() {
+    if !path.is_absolute() || path.parent().is_none() {
         return;
     }
     if let (Ok(base_canon), Ok(path_canon)) =
         (std::fs::canonicalize(base), std::fs::canonicalize(path))
     {
-        if base_canon == path_canon {
+        if base_canon.starts_with(&path_canon) {
             return;
         }
     }
@@ -162,7 +221,10 @@ fn resolve_roots(rule: &GameRule, base: Option<&Path>) -> Vec<SuggestedRoot> {
         let Some(pattern) = expand_variables(template, base) else {
             continue;
         };
-        if pattern.contains('<') {
+        if pattern.contains('<')
+            || !Path::new(&pattern).is_absolute()
+            || pattern.split('/').any(|part| part == "..")
+        {
             continue;
         }
         let wildcard = pattern.contains('*') || pattern.contains('?') || pattern.contains('[');
@@ -189,8 +251,28 @@ fn resolve_roots(rule: &GameRule, base: Option<&Path>) -> Vec<SuggestedRoot> {
             if meta.is_dir() {
                 add_root(&mut roots, &mut seen, &path, RootKind::Directory, base);
             } else if meta.is_file() {
-                if let Some(parent) = path.parent() {
+                // Never widen a file glob to a shared directory. A dedicated numeric
+                // player folder is safe to suggest only if every entry matches.
+                let dedicated = path.parent().filter(|parent| {
+                    template.contains("/<storeUserId>/")
+                        && parent.file_name().is_some_and(|name| {
+                            name.to_string_lossy().chars().all(|c| c.is_ascii_digit())
+                        })
+                        && glob::Pattern::new(&pattern).is_ok_and(|glob| {
+                            std::fs::read_dir(parent).is_ok_and(|mut entries| {
+                                entries.all(|entry| {
+                                    entry.is_ok_and(|e| {
+                                        e.file_type().is_ok_and(|t| t.is_file())
+                                            && glob.matches_path_with(&e.path(), options)
+                                    })
+                                })
+                            })
+                        })
+                });
+                if let Some(parent) = dedicated {
                     add_root(&mut roots, &mut seen, parent, RootKind::Directory, base);
+                } else {
+                    add_root(&mut roots, &mut seen, &path, RootKind::File, base);
                 }
             }
             if roots.len() >= 24 {
@@ -217,6 +299,10 @@ pub fn lookup_game_rule(program_path: &str) -> GameRuleLookup {
         .components()
         .filter_map(|part| part.as_os_str().to_str().map(lower))
         .collect();
+    #[cfg(windows)]
+    let names = product_names(path);
+    #[cfg(not(windows))]
+    let names: Vec<String> = Vec::new();
     let mut matches: Vec<(u32, &'static GameRule)> = Vec::new();
     for rule in &database().games {
         let exe_match = rule.executables.iter().any(|item| lower(item) == exe);
@@ -224,10 +310,13 @@ pub fn lookup_game_rule(program_path: &str) -> GameRuleLookup {
             let dir = lower(dir);
             components.iter().any(|part| part == &dir)
         });
-        if !exe_match && !install_match {
+        let product_match = names
+            .iter()
+            .any(|name| rule.name.eq_ignore_ascii_case(name));
+        if !exe_match && !install_match && !product_match {
             continue;
         }
-        let mut score = 0u32;
+        let mut score = if product_match { 55u32 } else { 0 };
         if exe_match {
             score += 40;
         }
@@ -262,12 +351,9 @@ pub fn lookup_game_rule(program_path: &str) -> GameRuleLookup {
         .first()
         .filter(|best| {
             best.score >= 90
-                || (candidates.len() == 1 && best.score >= 40)
-                || (best.score >= 40
-                    && candidates
-                        .get(1)
-                        .map(|next| best.score >= next.score + 20)
-                        .unwrap_or(true))
+                && candidates
+                    .get(1)
+                    .map_or(true, |next| best.score >= next.score + 20)
         })
         .cloned();
     GameRuleLookup {
@@ -296,6 +382,39 @@ mod tests {
         assert!(selected.save_roots.iter().any(|root| {
             root.kind == RootKind::Directory && Path::new(&root.path).ends_with("12345")
         }));
+    }
+
+    #[test]
+    fn directory_alone_is_not_authority_and_globs_exclude_unrelated_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("BlackMythWukong");
+        let dir = base.join("b1/Saved/SaveGames/12345");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("slot.sav"), b"data").unwrap();
+        std::fs::write(dir.join("unrelated.log"), b"keep").unwrap();
+        assert!(
+            lookup_game_rule(&base.join("unrelated.exe").to_string_lossy())
+                .selected
+                .is_none()
+        );
+        let game = lookup_game_rule(&base.join("b1.exe").to_string_lossy())
+            .selected
+            .unwrap();
+        assert_eq!(game.save_roots.len(), 1);
+        assert_eq!(game.save_roots[0].kind, RootKind::File);
+        assert!(game.save_roots[0].path.ends_with("slot.sav"));
+    }
+
+    #[test]
+    fn nested_launch_requires_all_path_components() {
+        let rule: GameRule =
+            serde_json::from_str(r#"{"name":"demo","launchPaths":["bin/win64/demo.exe"]}"#)
+                .unwrap();
+        assert!(install_base(Path::new("D:/Games/Other/tools/demo.exe"), &rule).is_none());
+        assert_eq!(
+            install_base(Path::new("D:/Games/Other/Bin/Win64/Demo.exe"), &rule),
+            Some(PathBuf::from("D:/Games/Other"))
+        );
     }
 
     #[test]

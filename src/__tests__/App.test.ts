@@ -11,6 +11,11 @@ vi.mock('../ipc/client', async (importOriginal) => {
   return {
     ...actual,
     getBootstrap: vi.fn(),
+    getProcessStatuses: vi.fn(),
+    prepareAutoBackup: vi.fn(),
+    lookupGameRule: vi.fn(),
+    registerSuggestedRoot: vi.fn(),
+    fetchGameMedia: vi.fn(),
     getGame: vi.fn(),
     beginEdit: vi.fn(),
     cancelEdit: vi.fn(),
@@ -286,6 +291,60 @@ describe('详情状态卡与上传反馈', () => {
     expect(wrapper.find('.task-activity-hint').text()).toContain('正在上传存档到云端')
     expect(wrapper.find('.task-progress-track').classes()).toContain('is-indeterminate')
     expect(wrapper.find('.task-progress-track').attributes('role')).toBe('progressbar')
+    wrapper.unmount()
+  })
+})
+
+
+describe('退出备份与添加游戏', () => {
+  it.each([true, false])('稳定运行只轮询轻量状态，确认退出后仅在没有额外确认项时上传 %s', async (safe) => {
+    vi.useFakeTimers({toFake:['setInterval','clearInterval']})
+    let status: GameSummary['processState'] = 'RUNNING'
+    vi.mocked(ipc.getBootstrap).mockResolvedValue(bootstrap([{...summary('demo'),processState:status}]))
+    vi.mocked(ipc.getGame).mockImplementation(async () => ({game:{...detail('demo'),processState:status}}))
+    vi.mocked(ipc.getProcessStatuses).mockImplementation(async () => ({games:[{gameId:GAME_ID,processState:status,playtimeSeconds:90,lastPlayedAt:null}]}))
+    vi.mocked(ipc.prepareAutoBackup).mockResolvedValue({enabled:true,changed:true,fingerprint:'digest',lastSuccessAt:null})
+    vi.mocked(ipc.planAction).mockResolvedValue({planId:'plan',action:'CLOUD_BACKUP',requiredConfirmations:safe ? [] : ['REPLACE_LOCAL']} as Awaited<ReturnType<typeof ipc.planAction>>)
+    vi.mocked(ipc.startAction).mockResolvedValue({created:true,requestId:'req',originalRequestId:'req',task:{taskId:'t1',gameId:GAME_ID,requestId:'req',bindingId:'binding',snapshotId:'snap-auto-1',action:'CLOUD_BACKUP',state:'RUNNING',seq:1,error:null,progress:null,result:null}})
+    const wrapper=mount(App)
+    try {
+      await settle()
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(ipc.getProcessStatuses).toHaveBeenCalledTimes(3)
+      expect(ipc.getGame).toHaveBeenCalledTimes(1)
+      status='UNKNOWN'
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(ipc.prepareAutoBackup).not.toHaveBeenCalled()
+      status='STOPPED'
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(ipc.prepareAutoBackup).toHaveBeenCalledTimes(1)
+      expect(ipc.planAction).toHaveBeenCalledWith({gameId:GAME_ID,action:'CLOUD_BACKUP',options:{automatic:true}})
+      expect(ipc.startAction).toHaveBeenCalledTimes(safe ? 1 : 0)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it('更换 EXE 移除旧自动推荐，多用户存档等待选择，入库不等待下载', async () => {
+    vi.mocked(ipc.beginEdit).mockResolvedValue({editId:'edit'})
+    vi.mocked(ipc.pickLocal).mockResolvedValue({selection:{selectionId:'exe',purpose:'PROGRAM',path:'D:/game.exe',fileName:'game.exe'}})
+    vi.mocked(ipc.registerSuggestedRoot).mockImplementation(async input => ({selectionId:'suggested',purpose:'SAVE_DIRECTORY',fileName:'slot',path:input.path}))
+    const match = {name:'game',steamId:1,score:100,installDirs:[],executables:[],saveRoots:[{path:'D:/saves/old',kind:'DIRECTORY' as const}]}
+    vi.mocked(ipc.lookupGameRule).mockResolvedValueOnce({selected:match,candidates:[]}).mockResolvedValueOnce({selected:{...match,name:'new',steamId:2,saveRoots:['1','2'].map(id => ({path:'D:/saves/'+id,kind:'DIRECTORY'}))},candidates:[]})
+    vi.mocked(ipc.saveGame).mockResolvedValue({game:detail('new')})
+    vi.mocked(ipc.fetchGameMedia).mockReturnValue(new Promise(()=>{}))
+    const wrapper=mount(GameEditor,{props:{game:null},global:{stubs:{Teleport:true}}})
+    await settle()
+    await wrapper.get('.path-picker button').trigger('click')
+    await settle()
+    expect(wrapper.text()).toContain('D:/saves/old')
+    await wrapper.get('.path-picker button').trigger('click')
+    await settle()
+    expect(wrapper.text()).not.toContain('D:/saves/old')
+    expect(wrapper.findAll('.rule-candidates button')).toHaveLength(2)
+    await wrapper.get('.editor-form').trigger('submit')
+    await settle()
+    expect(ipc.saveGame).toHaveBeenCalledWith(expect.objectContaining({name:'new',roots:[]}))
+    expect(ipc.fetchGameMedia).toHaveBeenCalledWith({gameId:GAME_ID,steamId:2})
+    expect(wrapper.emitted('saved')).toEqual([[GAME_ID]])
     wrapper.unmount()
   })
 })

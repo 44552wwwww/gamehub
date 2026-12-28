@@ -178,6 +178,7 @@ mod tests {
                     poster_id: None,
                     icon_id: None,
                     poster_focus: PosterFocus::default(),
+                    ..Default::default()
                 },
                 rules_version: 0,
                 save_state: SaveState::NotConfigured,

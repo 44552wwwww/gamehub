@@ -1157,6 +1157,10 @@ fn ensure_staged_cloud_snapshot(
 
 impl AppService {
     pub fn plan_action(&mut self, input: PlanActionInput) -> AppResult<PlanActionView> {
+        self.prepare_plan(input)?.run()
+    }
+
+    pub(crate) fn prepare_plan(&mut self, input: PlanActionInput) -> AppResult<ActionPreflight> {
         let action = JobAction::parse(&input.action)?;
         // OFFLOAD 已下线：无论是否有网盘连接、本地状态如何，都直接给出业务错误。
         // 这里早于任何读取/写入/占用检查，保证不创建计划、不改动任务或文件。
@@ -1195,6 +1199,49 @@ impl AppService {
         {
             return Err(task_busy_error(&active.task_id));
         }
+        let others = if action == JobAction::DeleteGame {
+            self.all_stored_games()
+                .into_iter()
+                .filter(|game| game.game_id != game_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(ActionPreflight {
+            data_dir: self.data_dir.clone(),
+            store,
+            stored,
+            others,
+            input,
+            options,
+            action,
+        })
+    }
+}
+
+// Snapshotted under the service lock. Slow hashing/downloads do not block process
+// heartbeats. accept_action rechecks the process, job exclusivity and target freshness.
+pub(crate) struct ActionPreflight {
+    data_dir: PathBuf,
+    store: Arc<JobStore>,
+    stored: StoredGame,
+    others: Vec<StoredGame>,
+    input: PlanActionInput,
+    options: Value,
+    action: JobAction,
+}
+impl ActionPreflight {
+    pub(crate) fn run(self) -> AppResult<PlanActionView> {
+        let Self {
+            store,
+            stored,
+            others,
+            input,
+            options,
+            action,
+            ..
+        } = self;
+        let game_id = stored.game_id.clone();
         let now = Utc::now();
 
         match action {
@@ -1368,7 +1415,15 @@ impl AppService {
                 })
             }
             JobAction::CloudBackup => {
-                ensure_only_options(&options, &[])?;
+                ensure_only_options(&options, &["automatic"])?;
+                let automatic = match options.get("automatic") {
+                    Some(Value::Bool(value)) => *value,
+                    None => false,
+                    _ => return Err(bad_input("automatic 必须是布尔值")),
+                };
+                if automatic && !crate::auto_backup::get_setting(&self.data_dir, &game_id).enabled {
+                    return Err(bad_input("已关闭退出自动云备份"));
+                }
                 if input
                     .snapshot_id
                     .as_deref()
@@ -1394,7 +1449,8 @@ impl AppService {
                         "CHECK_PATH",
                     ));
                 }
-                let snapshot_id = format!("snap-{}", Uuid::new_v4());
+                let source = if automatic { "auto" } else { "manual" };
+                let snapshot_id = format!("snap-{source}-{}", Uuid::new_v4());
                 let mut plan_input = CreatePlanInput::new(&game_id, action);
                 plan_input.binding_id = Some(binding.binding_id.clone());
                 plan_input.snapshot_id = Some(snapshot_id.clone());
@@ -1403,6 +1459,7 @@ impl AppService {
                     "bindingId": binding.binding_id,
                     "rootsDigest": roots_digest(&stored.roots),
                     "localOnly": false,
+                    "automatic": automatic,
                 });
                 // 上传云备份保留本地，不属于危险操作，无需额外确认项。
                 plan_input.required_confirmations = Vec::new();
@@ -1423,11 +1480,6 @@ impl AppService {
                 })
             }
             JobAction::DeleteGame => {
-                let others: Vec<StoredGame> = self
-                    .all_stored_games()
-                    .into_iter()
-                    .filter(|game| game.game_id != game_id)
-                    .collect();
                 let cloud_count =
                     crate::game_delete::confirmed_cloud_backup_count(&self.data_dir, &game_id);
                 let material = crate::game_delete::build_delete_plan(
@@ -1459,7 +1511,9 @@ impl AppService {
             JobAction::Uninstall => Err(disabled_action_error(action)),
         }
     }
+}
 
+impl AppService {
     /// 受理 startAction：先做受控动作与互斥检查，再由 `JobStore::accept` 原子地校验
     /// 计划有效期、确认项、幂等键并持久化任务目录 + 索引。这里不做任何文件副作用。
     pub fn accept_action(&mut self, input: StartActionInput) -> AppResult<AcceptResult> {
@@ -1528,6 +1582,14 @@ impl AppService {
                     let binding =
                         crate::cloud::require_operational_binding(&self.data_dir, Some(binding_id))
                             .map_err(|_| changed())?;
+                    if plan.options.get("automatic").and_then(Value::as_bool) == Some(true)
+                        && (!crate::auto_backup::get_setting(&self.data_dir, &plan.game_id).enabled
+                            || crate::cloud::require_operational_binding(&self.data_dir, None)?
+                                .binding_id
+                                != binding_id)
+                    {
+                        return Err(changed());
+                    }
                     if binding.binding_id != binding_id {
                         return Err(changed());
                     }
@@ -2499,9 +2561,36 @@ fn execute_cloud_backup(
         .with_task_id(Some(task_id.to_owned()));
         return mark_waiting_user(store, task_id, waiting, emit);
     }
+    let automatic = initial_log
+        .accepted
+        .options
+        .get("automatic")
+        .and_then(Value::as_bool)
+        == Some(true);
+    // Serialize the small settings write with the user's toggle. No network I/O
+    // under the service mutex. A failed receipt must never trigger retention.
+    let recorded = {
+        let _guard = lock_service(service)?;
+        crate::auto_backup::record_upload(&data_dir, &package.manifest, &snapshot_info, automatic)
+    };
+    if let Err(error) = recorded {
+        return mark_waiting_user(
+            store,
+            task_id,
+            error.with_task_id(Some(task_id.to_owned())),
+            emit,
+        );
+    }
+    // Retention is a separate best-effort step. Its failure must not replay the upload.
+    let cleanup_failed = automatic
+        && crate::auto_backup::prune_verified_automatic(&data_dir, &snapshot_info).is_err();
     emit(store.update_progress(
         task_id,
-        "VERIFYING",
+        if cleanup_failed {
+            "RETENTION_DEFERRED"
+        } else {
+            "VERIFYING"
+        },
         package.archive_size,
         package.archive_size,
         Utc::now(),
@@ -2912,6 +3001,7 @@ fn execute_restore_action(
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
     {
+        emit(store.update_progress(task_id, "DOWNLOADING", 0, 0, Utc::now())?);
         let snapshot_id = options
             .get("cloudSnapshotId")
             .and_then(Value::as_str)
@@ -2935,6 +3025,7 @@ fn execute_restore_action(
         Ok(staged) => staged,
         Err(error) => return finish_failed_with(store, task_id, error, emit),
     };
+    emit(store.update_progress(task_id, "RESTORING", 0, 0, Utc::now())?);
     let step_id = next_step_id(&log.steps, "restore-files");
     let rollback_dir = data_dir.join("rollback").join(task_id);
     let intent = json!({

@@ -35,6 +35,7 @@ pub use credentials::{
 };
 pub use crypto::Sha256Hex;
 pub use error::{StorageError, StorageErrorKind, StorageResult};
+pub(crate) use layout::cloud_archive_file;
 pub use layout::{
     is_readable_snapshot_directory_name, publish_snapshot, publish_snapshot_streaming,
     sanitize_snapshot_game_name, snapshot_directory_matches_id, snapshot_wall_clock_timestamp,
@@ -49,6 +50,7 @@ pub use provider::{
     StorageIdentity, StorageProvider, StreamingStorageProvider, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT,
 };
 pub use readback::{verify_reader, ExpectedObject, ReadbackVersion, VerifiedReadback};
+pub(crate) use transport::on_cooldown;
 pub use transport::{
     CredentialError, CredentialSource, HttpMethod, HttpRequest, HttpResponse, HttpResponseHead,
     LoopbackHttpTransport, RetryClock, SecretHeader, SystemClock, Transport, TransportFailure,

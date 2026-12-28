@@ -15,8 +15,8 @@ export type ApiResponse<T> =
   | { ok: false; error: ApiErrorInfo }
 
 export type RootKind = 'DIRECTORY' | 'FILE'
-export type ArtworkSlot = 'POSTER' | 'ICON'
-export type PickPurpose = 'PROGRAM' | 'SAVE_DIRECTORY' | 'SAVE_FILE' | 'POSTER' | 'ICON'
+export type ArtworkSlot = 'POSTER' | 'ICON' | 'BACKDROP' | 'COVER' | 'LOGO'
+export type PickPurpose = 'PROGRAM' | 'SAVE_DIRECTORY' | 'SAVE_FILE' | 'POSTER' | 'ICON' | 'BACKDROP' | 'COVER' | 'LOGO'
 export type ArtworkMode = 'KEEP' | 'RESET' | 'REPLACE'
 
 export type InstallState = 'INSTALLED' | 'MISSING'
@@ -428,6 +428,9 @@ export interface ArtworkChoice {
 
 export interface AppearanceInput {
   expectedRevision: number
+  backdrop?: ArtworkChoice
+  cover?: ArtworkChoice
+  logo?: ArtworkChoice
   poster: ArtworkChoice
   icon: ArtworkChoice
   posterFocus: PosterFocus
@@ -712,15 +715,14 @@ export const COMMAND_NAMES = {
   fetchLatestRelease: 'fetch_latest_release',
   lookupGameRule: 'lookup_game_rule',
   registerSuggestedRoot: 'register_suggested_root',
+  currentGamepad: 'current_gamepad',
   getGameMedia: 'get_game_media',
   fetchGameMedia: 'fetch_game_media',
   getProcessStatuses: 'get_process_statuses',
   getAutoBackup: 'get_auto_backup',
   setAutoBackup: 'set_auto_backup',
-  markAutoBackupSuccess: 'mark_auto_backup_success',
   prepareAutoBackup: 'prepare_auto_backup',
   deleteCloudSnapshot: 'delete_cloud_snapshot',
-  cleanupAutoCloudBackups: 'cleanup_auto_cloud_backups',
 } as const
 
 export type LogicalCommand = keyof typeof COMMAND_NAMES
@@ -762,15 +764,14 @@ export interface CommandInputMap {
   fetchLatestRelease: Record<string, never>
   lookupGameRule: { programPath: string }
   registerSuggestedRoot: { editId: string; path: string; kind: RootKind }
+  currentGamepad: Record<string, never>
   getGameMedia: { gameId: string }
   fetchGameMedia: { gameId: string; steamId: number }
   getProcessStatuses: Record<string, never>
   getAutoBackup: { gameId: string }
   setAutoBackup: { gameId: string; enabled: boolean }
-  markAutoBackupSuccess: { gameId: string; fingerprint: string; snapshotId?: string | null }
   prepareAutoBackup: { gameId: string }
   deleteCloudSnapshot: { bindingId?: string | null; gameId: string; snapshotId: string }
-  cleanupAutoCloudBackups: { gameId: string; keep?: number }
 }
 
 /** 命令返回值（已解包 data）。 */
@@ -810,13 +811,12 @@ export interface CommandResultMap {
   fetchLatestRelease: unknown
   lookupGameRule: GameRuleLookup
   registerSuggestedRoot: LocalSelection
+  currentGamepad: string
   getGameMedia: GameMediaView
   fetchGameMedia: GameMediaView
   getProcessStatuses: ProcessStatusResult
   getAutoBackup: AutoBackupSettingView
   setAutoBackup: AutoBackupSettingView
-  markAutoBackupSuccess: AutoBackupSettingView
   prepareAutoBackup: AutoBackupState
   deleteCloudSnapshot: DeleteCloudSnapshotResult
-  cleanupAutoCloudBackups: string[]
 }

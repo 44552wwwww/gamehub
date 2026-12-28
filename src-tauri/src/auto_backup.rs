@@ -10,48 +10,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "auto-backup.json";
-const BACKUP_SOURCE_FILE: &str = "backup-sources.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+// The receipt identifies the actual verified package and the destination account.
+// Missing legacy receipts cannot prove that an upload is still present.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct BackupSourceFile {
-    #[serde(default)]
-    snapshots: BTreeMap<String, String>,
+struct Receipt {
+    binding_id: String,
+    snapshot_id: String,
+    manifest_sha256: String,
 }
 
-pub fn tag_backup_source(data_dir: &Path, snapshot_id: &str, source: &str) {
-    if snapshot_id.is_empty() {
-        return;
+impl Receipt {
+    fn matches(&self, snapshot: &crate::cloud::CloudSnapshotInfo) -> bool {
+        self.binding_id == snapshot.binding_id
+            && self.snapshot_id == snapshot.snapshot_id
+            && self.manifest_sha256 == snapshot.manifest_sha256
     }
-    let path = data_dir.join("storage").join(BACKUP_SOURCE_FILE);
-    let mut file: BackupSourceFile = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    file.snapshots
-        .insert(snapshot_id.to_owned(), source.to_owned());
-    if file.snapshots.len() > 2000 {
-        let keep: Vec<String> = file.snapshots.keys().rev().take(1000).cloned().collect();
-        let mut next = BTreeMap::new();
-        for key in keep.into_iter().rev() {
-            if let Some(value) = file.snapshots.get(&key) {
-                next.insert(key, value.clone());
-            }
-        }
-        file.snapshots = next;
-    }
-    if let Ok(bytes) = serde_json::to_vec_pretty(&file) {
-        let _ = fs::write(path, bytes);
-    }
-}
-
-pub fn backup_sources(data_dir: &Path) -> BTreeMap<String, String> {
-    let path = data_dir.join("storage").join(BACKUP_SOURCE_FILE);
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<BackupSourceFile>(&text).ok())
-        .map(|file| file.snapshots)
-        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -61,6 +36,10 @@ pub struct AutoBackupEntry {
     pub enabled: bool,
     #[serde(default)]
     pub last_fingerprint: Option<String>,
+    #[serde(default)]
+    last_upload: Option<Receipt>,
+    #[serde(default)]
+    automatic: Vec<Receipt>,
     #[serde(default)]
     pub last_success_at: Option<String>,
 }
@@ -148,21 +127,98 @@ pub fn set_enabled(
     Ok(view)
 }
 
-pub fn mark_success(
+fn manifest_fingerprint(manifest: &crate::saves::SnapshotManifest) -> String {
+    let mut lines = Vec::new();
+    for root in &manifest.roots {
+        let kind = match root.kind {
+            crate::saves::ManifestRootKind::Directory => "directory",
+            crate::saves::ManifestRootKind::File => "file",
+        };
+        lines.push(format!("root|{}|{kind}", root.root_id));
+    }
+    for file in &manifest.files {
+        lines.push(format!(
+            "file|{}|{}|{}|{}",
+            file.root_id, file.path, file.size, file.sha256
+        ));
+    }
+    lines.sort();
+    sha256_bytes(lines.join("\n").as_bytes())
+}
+
+/// Only the worker which completed independent readback may create receipts.
+pub fn record_upload(
     data_dir: &Path,
-    game_id: &str,
-    fingerprint: &str,
-    snapshot_id: Option<&str>,
+    manifest: &crate::saves::SnapshotManifest,
+    snapshot: &crate::cloud::CloudSnapshotInfo,
+    automatic: bool,
 ) -> AppResult<()> {
     let mut file = read_file(data_dir);
-    let entry = file.games.entry(game_id.to_owned()).or_default();
-    entry.last_fingerprint = Some(fingerprint.to_owned());
-    entry.last_success_at =
-        Some(chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false));
-    if let Some(snapshot_id) = snapshot_id {
-        tag_backup_source(data_dir, snapshot_id, "auto");
+    let entry = file.games.entry(manifest.game_id.clone()).or_default();
+    let receipt = Receipt {
+        binding_id: snapshot.binding_id.clone(),
+        snapshot_id: snapshot.snapshot_id.clone(),
+        manifest_sha256: snapshot.manifest_sha256.clone(),
+    };
+    entry.last_fingerprint = Some(manifest_fingerprint(manifest));
+    entry.last_upload = Some(receipt.clone());
+    if automatic {
+        entry.last_success_at =
+            Some(chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false));
+        if !entry.automatic.iter().any(|item| item.matches(snapshot)) {
+            entry.automatic.push(receipt);
+        }
     }
     write_file(data_dir, &file)
+}
+
+fn expired(
+    entry: &AutoBackupEntry,
+    current: &crate::cloud::CloudSnapshotInfo,
+    snapshots: Vec<crate::cloud::CloudSnapshotInfo>,
+) -> Vec<crate::cloud::CloudSnapshotInfo> {
+    // The index is sorted by parsed timestamps, newest first. Do not clean if the
+    // fresh upload is absent, the clock moved backwards or the binding changed.
+    if !snapshots.first().is_some_and(|first| first == current) {
+        return Vec::new();
+    }
+    snapshots
+        .into_iter()
+        .filter(|snapshot| {
+            snapshot.game_id == current.game_id
+                && snapshot.binding_id == current.binding_id
+                && chrono::DateTime::parse_from_rfc3339(&snapshot.created_at).is_ok()
+                && entry.automatic.iter().any(|item| item.matches(snapshot))
+        })
+        .skip(10)
+        .collect()
+}
+
+pub fn prune_verified_automatic(
+    data_dir: &Path,
+    current: &crate::cloud::CloudSnapshotInfo,
+) -> AppResult<()> {
+    let file = read_file(data_dir);
+    let Some(entry) = file.games.get(&current.game_id) else {
+        return Ok(());
+    };
+    let snapshots = crate::cloud::cached_cloud_snapshots(data_dir, &current.game_id, None);
+    if expired(entry, current, snapshots).is_empty() {
+        return Ok(());
+    }
+    // Old index entries may have been deleted on another device. Confirm that
+    // ten newer automatic versions are still available before removing anything.
+    let listed = crate::cloud::list_cloud_snapshots(
+        data_dir,
+        crate::cloud::ListCloudSnapshotsInput {
+            game_id: current.game_id.clone(),
+            binding_id: Some(current.binding_id.clone()),
+        },
+    )?;
+    for snapshot in expired(entry, current, listed.snapshots) {
+        crate::cloud::delete_verified_automatic(data_dir, &snapshot)?;
+    }
+    Ok(())
 }
 
 pub fn fingerprint_roots(roots: &[SaveRoot]) -> AppResult<String> {
@@ -200,7 +256,12 @@ pub fn evaluate(data_dir: &Path, stored: &StoredGame) -> AppResult<AutoBackupSta
         });
     }
     let fingerprint = fingerprint_roots(&stored.roots)?;
-    let changed = entry.last_fingerprint.as_deref() != Some(fingerprint.as_str());
+    let known = crate::cloud::cached_cloud_snapshots(data_dir, &stored.game_id, None);
+    let changed = entry.last_fingerprint.as_deref() != Some(fingerprint.as_str())
+        || !entry
+            .last_upload
+            .as_ref()
+            .is_some_and(|receipt| known.first().is_some_and(|latest| receipt.matches(latest)));
     Ok(AutoBackupState {
         enabled: true,
         last_success_at: entry.last_success_at,
@@ -209,5 +270,50 @@ pub fn evaluate(data_dir: &Path, stored: &StoredGame) -> AppResult<AutoBackupSta
     })
 }
 
-#[allow(dead_code)]
-fn _schema_is_used(_: u32) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn retain_ten_and_ignore_unverified_or_foreign_versions() {
+        let mut entry = AutoBackupEntry::default();
+        let mut snapshots = Vec::new();
+        for n in (1..=14).rev() {
+            let snapshot = crate::cloud::CloudSnapshotInfo {
+                game_id: "game".into(),
+                game_name: "demo".into(),
+                snapshot_id: format!("id-{n}"),
+                parent_id: None,
+                created_at: format!("2026-12-{n:02}T12:00:00Z"),
+                binding_id: "account".into(),
+                file_count: 1,
+                total_bytes: 1,
+                archive_size: 1,
+                manifest_sha256: format!("digest-{n}"),
+                archive_sha256: "data".into(),
+                source: crate::cloud::CloudSnapshotSource::Cloud,
+            };
+            if n != 2 {
+                entry.automatic.push(Receipt {
+                    snapshot_id: snapshot.snapshot_id.clone(),
+                    binding_id: if n == 3 {
+                        "other".into()
+                    } else {
+                        snapshot.binding_id.clone()
+                    },
+                    manifest_sha256: if n == 4 {
+                        "different".into()
+                    } else {
+                        snapshot.manifest_sha256.clone()
+                    },
+                });
+            }
+            snapshots.push(snapshot);
+        }
+        assert_eq!(
+            expired(&entry, &snapshots[0], snapshots.clone()),
+            vec![snapshots[13].clone()]
+        );
+        assert!(expired(&entry, &snapshots[1], snapshots.clone()).is_empty());
+        assert!(expired(&entry, &snapshots[0], snapshots[..13].to_vec()).is_empty());
+    }
+}

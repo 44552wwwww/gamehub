@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, ref, watch, onBeforeUnmount, onMounted } from 'vue'
 import type { CloudSnapshotInfo, GameAction, GameDetail, RecoveryItem, SnapshotInfo, StorageStatus } from '../ipc/contracts'
 import { formatBytes, formatDateTime } from '../utils/format'
 
@@ -12,6 +12,7 @@ const props = withDefaults(
     loaded: boolean
     error: string | null
     actionError?: string | null
+    operation?: string
     storage: StorageStatus
     cloudSnapshots: CloudSnapshotInfo[]
     cloudLoading: boolean
@@ -39,10 +40,19 @@ const emit = defineEmits<{
   clearLocal: []
   undoClear: [recoveryId: string]
   retryCloud: []
+  deleteCloud: [snapshotId: string]
   cloudBackup: []
   restoreCloud: [snapshotId: string]
   restoreCloudLaunch: [snapshotId: string]
 }>()
+
+const deleting = ref<CloudSnapshotInfo | null>(null)
+watch(() => props.cloudSnapshots, () => { deleting.value = null })
+function confirmDelete(item: CloudSnapshotInfo) {
+  if (deleting.value?.snapshotId !== item.snapshotId || deleting.value.bindingId !== item.bindingId || deleting.value.manifestSha256 !== item.manifestSha256) return
+  deleting.value = null
+  emit('deleteCloud', item.snapshotId)
+}
 
 function allows(action: GameAction): boolean {
   return props.game.allowedActions.includes(action)
@@ -57,17 +67,17 @@ const canCloudBackup = computed(
     cloudConnected.value &&
     allows('CLOUD_BACKUP') &&
     props.game.installState === 'INSTALLED' &&
-    props.game.processState !== 'RUNNING',
+    props.game.processState === 'STOPPED',
 )
 const canCloudRestore = computed(
   () =>
     cloudConnected.value &&
     props.cloudSnapshots.length > 0 &&
     props.game.installState === 'INSTALLED' &&
-    props.game.processState !== 'RUNNING',
+    props.game.processState === 'STOPPED',
 )
 const canCloudRestoreAndLaunch = computed(
-  () => canCloudRestore.value && props.game.processState !== 'RUNNING',
+  () => canCloudRestore.value && props.game.processState === 'STOPPED',
 )
 const cloudBackupTitle = computed(() =>
   canCloudBackup.value
@@ -80,7 +90,7 @@ const cloudRestoreTitle = computed(() =>
 const canRestore = computed(() => allows('RESTORE') || allows('RESTORE_AND_LAUNCH'))
 /** 本地快照的“恢复并启动”是本机动作；后端 planAction 会再次校验程序是否可启动。 */
 const canRestoreAndLaunch = computed(
-  () => canRestore.value && props.game.installState === 'INSTALLED' && props.game.processState !== 'RUNNING',
+  () => canRestore.value && props.game.installState === 'INSTALLED' && props.game.processState === 'STOPPED',
 )
 
 const backupTitle = computed(() =>
@@ -98,7 +108,9 @@ const restoreLaunchTitle = computed(() =>
 const undoTitle = computed(() => (canUndo.value ? '用清空前的恢复副本恢复本地进度' : '当前状态不能撤销清空'))
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && !props.blocked) emit('close')
+  if (event.key !== 'Escape' || props.blocked) return
+  if (deleting.value) deleting.value = null
+  else emit('close')
 }
 
 function onBackdrop(): void {
@@ -238,6 +250,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 <p>{{ cloudError }}</p>
                 <button class="btn btn-quiet-bordered btn-small" type="button" :disabled="cloudLoading" @click="emit('retryCloud')">重试</button>
               </div>
+              <p v-if="operation" class="local-saves-loading" role="status">{{ operation }}</p>
               <p v-if="cloudConnected && cloudLoading && !cloudLoaded" class="local-saves-loading" role="status">正在读取云端完整快照列表…</p>
               <ul v-if="cloudConnected && cloudSnapshots.length" class="snapshot-list">
                 <li v-for="(snapshot, snapshotIndex) in cloudSnapshots" :key="snapshot.snapshotId" class="snapshot-item" data-testid="cloud-snapshot-item">
@@ -245,13 +258,19 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                     <div class="snapshot-line">
                       <strong>{{ formatDateTime(snapshot.createdAt) }}</strong>
                       <span v-if="snapshotIndex === 0" class="snapshot-badge is-latest">最新</span>
-                      <span class="snapshot-badge is-cloud">云端</span>
+                      <span class="snapshot-badge is-cloud">{{ snapshot.snapshotId.startsWith('snap-auto-') ? '自动备份' : snapshot.snapshotId.startsWith('snap-manual-') ? '手动备份' : '云端' }}</span>
                     </div>
                     <p class="snapshot-meta">{{ formatBytes(snapshot.totalBytes) }} · {{ snapshot.fileCount }} 个文件 · 归档 {{ formatBytes(snapshot.archiveSize) }}</p>
                     <p class="snapshot-id" :title="snapshot.snapshotId">{{ snapshot.snapshotId }}</p>
                   </div>
-                  <div class="snapshot-actions">
-                    <button class="btn btn-secondary btn-small" type="button" :disabled="!canCloudRestore" :title="cloudRestoreTitle" data-testid="cloud-restore" @click="emit('restoreCloud', snapshot.snapshotId)">从云端恢复</button>
+                  <div v-if="deleting?.snapshotId === snapshot.snapshotId" class="snapshot-actions" role="alert">
+                    <span>永久删除此云端版本？</span>
+                    <button type="button" class="btn btn-secondary btn-small" @click="deleting = null">取消</button>
+                    <button type="button" class="text-button danger-text" :disabled="Boolean(operation) || cloudLoading" @click="confirmDelete(snapshot)">确认删除</button>
+                  </div>
+                  <div v-else class="snapshot-actions">
+                    <button type="button" class="text-button danger-text" :disabled="Boolean(operation) || cloudLoading || game.processState !== 'STOPPED'" @click="deleting = snapshot">删除</button>
+                    <button class="btn btn-secondary btn-small" type="button" :disabled="!canCloudRestore || Boolean(operation)" :title="cloudRestoreTitle" data-testid="cloud-restore" @click="emit('restoreCloud', snapshot.snapshotId)">从云端恢复</button>
                     <button class="btn btn-quiet-bordered btn-small" type="button" :disabled="!canCloudRestoreAndLaunch" :title="cloudRestoreTitle" data-testid="cloud-restore-launch" @click="emit('restoreCloudLaunch', snapshot.snapshotId)">从云端恢复并启动</button>
                   </div>
                 </li>

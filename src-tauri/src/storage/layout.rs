@@ -176,6 +176,37 @@ pub struct SnapshotLayout {
     snapshot_directory: String,
 }
 
+/// Only new, source-qualified IDs use a readable physical cloud object name.
+/// The package format, local cache and all older directories still use save.zip.
+pub(crate) fn cloud_archive_file(game_directory: &str, snapshot_directory: &str) -> String {
+    let legacy = || SNAPSHOT_ARCHIVE_FILE.to_owned();
+    let Some((timestamp, id)) = snapshot_directory.split_once("__") else {
+        return legacy();
+    };
+    let Some((name, _)) = game_directory.rsplit_once("__") else {
+        return legacy();
+    };
+    let (source, uuid) = if let Some(id) = id.strip_prefix("snap-auto-") {
+        ("自动", id)
+    } else if let Some(id) = id.strip_prefix("snap-manual-") {
+        ("手动", id)
+    } else {
+        return legacy();
+    };
+    if uuid::Uuid::parse_str(uuid).is_err() {
+        return legacy();
+    }
+    let Ok(at) = chrono::NaiveDateTime::parse_from_str(timestamp, SNAPSHOT_TIME_DIRECTORY_FORMAT)
+    else {
+        return legacy();
+    };
+    format!(
+        "{}_{}_{source}.zip",
+        sanitize_snapshot_game_name(name),
+        at.format("%Y%m%d_%H%M%S")
+    )
+}
+
 impl SnapshotLayout {
     pub fn new(game_id: &str, snapshot_id: &str) -> StorageResult<Self> {
         let game_id = SafeId::parse_with(
@@ -290,7 +321,7 @@ impl SnapshotLayout {
         CloudPath::parse_readable(&format!(
             "{}/{}",
             self.directory_relative().as_str(),
-            SNAPSHOT_ARCHIVE_FILE
+            cloud_archive_file(self.game_directory(), self.snapshot_directory())
         ))
         .expect("validated IDs always form a canonical snapshot archive path")
     }

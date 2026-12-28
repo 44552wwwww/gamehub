@@ -877,3 +877,75 @@ fn direct_verify_retries_transient_get_500_without_relisting_directories() {
     assert!(verify_requests.len() > 2);
     assert_eq!(verified.manifest, package.manifest);
 }
+
+#[test]
+fn readable_automatic_and_manual_archives_coexist_with_legacy_and_deduplicate() {
+    let fx = CloudFixture::new();
+    let data = fx.data.path();
+    let legacy = fx.build("g1", "测试", "old", "2026-12-25T02:01:00+08:00");
+    fx.seed("g1", "old", &legacy);
+    crate::auto_backup::set_enabled(data, "g1", true).unwrap();
+    for (source, label, day) in [("auto", "自动", 26), ("manual", "手动", 27)] {
+        let id = format!("snap-{source}-{}", uuid::Uuid::new_v4());
+        let date = format!("2026-12-{day}T02:01:00+08:00");
+        let package = fx.build("g1", "测试", &id, &date);
+        let before = super::bindings::DiscoveryBaseline::capture(data);
+        let published = fx.upload(&package);
+        let layout = SnapshotLayout::readable("g1", &id, "测试", &date).unwrap();
+        let name = format!("测试_202612{day}_020100_{label}.zip");
+        let remote =
+            fx.snapshot_remote(layout.game_directory(), layout.snapshot_directory(), &name);
+        assert_eq!(
+            fx.server.stored_body(&remote),
+            Some(fs::read(&package.archive_path).unwrap())
+        );
+        let verified =
+            verify_newly_uploaded_cloud_snapshot(data, None, &package.manifest_bytes).unwrap();
+        assert_eq!(verified.manifest, package.manifest);
+        assert!(before
+            .publish(data, &published.binding_id, "g1", None, vec![])
+            .is_err());
+        crate::auto_backup::record_upload(
+            data,
+            &package.manifest,
+            &published.snapshot,
+            source == "auto",
+        )
+        .unwrap();
+        let game = crate::models::StoredGame {
+            game_id: "g1".into(),
+            name: "测试".into(),
+            revision: 1,
+            program_path: String::new(),
+            roots: vec![SaveRoot {
+                root_id: "root-1".into(),
+                kind: RootKind::Directory,
+                path: fx
+                    .work
+                    .path()
+                    .join(format!("saves-g1-{id}"))
+                    .to_string_lossy()
+                    .into_owned(),
+            }],
+            appearance: Default::default(),
+            rules_version: 1,
+            save_state: crate::models::SaveState::Local,
+            created_at: date.clone(),
+            updated_at: date,
+        };
+        assert!(!crate::auto_backup::evaluate(data, &game).unwrap().changed);
+        super::bindings::forget_snapshot(data, &published.snapshot).unwrap();
+        assert!(crate::auto_backup::evaluate(data, &game).unwrap().changed);
+        let listed = list_snapshots(&fx, "g1");
+        assert_eq!(listed.snapshots[0], published.snapshot);
+        assert_eq!(listed.snapshots.len(), if source == "auto" { 2 } else { 3 });
+        let cache = download_cloud_snapshot_to_cache(data, None, "g1", &id).unwrap();
+        assert_eq!(cache.archive_sha256, package.archive_sha256);
+        fs::write(
+            Path::new(&game.roots[0].path).join("slot1.dat"),
+            b"new content",
+        )
+        .unwrap();
+        assert!(crate::auto_backup::evaluate(data, &game).unwrap().changed);
+    }
+}

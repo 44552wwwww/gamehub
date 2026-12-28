@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import type { CloudSnapshotInfo, RecoveryItem, SnapshotInfo, TaskView } from '../ipc/contracts'
+import type { CloudSnapshotInfo, GameSummary, RecoveryItem, SnapshotInfo, TaskView } from '../ipc/contracts'
 import { formatBytes, formatDateTime } from '../utils/format'
 
 interface SavesView {
@@ -16,10 +16,12 @@ interface SavesView {
 }
 
 const props = defineProps<{
-  gameName: string
+  game: Pick<GameSummary, 'name' | 'allowedActions' | 'processState' | 'installState'>
   view: SavesView
   cloudConnected: boolean
+  initialTab?: Tab
   actionError?: string | null
+  operation?: string
   task?: TaskView | null
   glyphs: { a: string; b: string; x: string; y: string }
 }>()
@@ -34,6 +36,7 @@ const emit = defineEmits<{
   restoreLocalLaunch: [snapshotId: string]
   retryLocal: []
   uploadCloud: []
+  loadCloud: []
   refreshCloud: []
   restoreCloud: [snapshotId: string]
   restoreCloudLaunch: [snapshotId: string]
@@ -52,38 +55,44 @@ interface Action {
   secondaryLabel?: string
 }
 
-const tab = ref<Tab>(props.cloudConnected ? 'cloud' : 'local')
+const phaseLabels: Record<string,string> = {PACKING:'打包中',UPLOADING:'上传中',VERIFYING:'校验中',DOWNLOADING:'下载中',RESTORING:'恢复中'}
+const tab = ref<Tab>(props.initialTab ?? (props.cloudConnected ? 'cloud' : 'local'))
 const focus = ref(0)
 const deleteCandidate = ref<CloudSnapshotInfo | null>(null)
 const deleteFocus = ref<'cancel' | 'delete'>('cancel')
 
 const actions = computed<Action[]>(() => {
+  const { allowedActions, processState, installState } = props.game
+  const busy = Boolean(props.task || props.operation) || processState !== 'STOPPED' || installState !== 'INSTALLED'
+  const localBlocked = busy || props.view.loading
+  const cloudBlocked = busy || props.view.cloudLoading || !props.cloudConnected
   if (tab.value === 'local') {
     const list: Action[] = [
       {
         key: 'backup-local',
         title: '立即备份',
         detail: '在本机生成一份新的存档快照',
-        disabled: props.view.loading,
+        disabled: localBlocked || !allowedActions.includes('BACKUP'),
         run: () => emit('backupLocal'),
       },
     ]
-    if (props.view.recoveryItems.length) {
+    if (allowedActions.includes('CLEAR_LOCAL')) {
       list.push({
         key: 'clear-local',
         title: '清空本地存档',
         detail: '先创建撤销副本，再清空已登记的存档',
         danger: true,
-        disabled: props.view.loading,
+        disabled: localBlocked || !allowedActions.includes('CLEAR_LOCAL'),
         run: () => emit('clearLocal'),
       })
     }
+    if (props.view.error) list.unshift({ key:'retry', title:'重新读取本地存档',detail:'重试读取本地快照和恢复项',disabled:busy || props.view.loading,run:()=>emit('retryLocal') })
     for (const item of props.view.snapshots) {
       list.push({
         key: `local-${item.snapshotId}`,
         title: `恢复 ${formatDateTime(item.createdAt)}`,
         detail: `${formatBytes(item.totalBytes)} · ${item.fileCount} 个文件`,
-        disabled: props.view.loading,
+        disabled: localBlocked || !(allowedActions.includes('RESTORE') || allowedActions.includes('RESTORE_AND_LAUNCH')),
         run: () => emit('restoreLocal', item.snapshotId),
         secondary: () => emit('restoreLocalLaunch', item.snapshotId),
         secondaryLabel: '恢复并启动',
@@ -94,7 +103,7 @@ const actions = computed<Action[]>(() => {
         key: `undo-${item.recoveryId}`,
         title: `撤销清空 ${formatDateTime(item.createdAt)}`,
         detail: `${formatBytes(item.totalBytes)} · ${item.fileCount} 个文件`,
-        disabled: props.view.loading,
+        disabled: localBlocked || !allowedActions.includes('UNDO_CLEAR'),
         run: () => emit('undoClear', item.recoveryId),
       })
     }
@@ -105,14 +114,14 @@ const actions = computed<Action[]>(() => {
       key: 'upload-cloud',
       title: '上传云备份',
       detail: '保留本地存档；上传后完整回读校验',
-      disabled: props.view.cloudLoading || !props.cloudConnected,
+      disabled: cloudBlocked || !allowedActions.includes('CLOUD_BACKUP'),
       run: () => emit('uploadCloud'),
     },
     {
       key: 'refresh-cloud',
       title: props.view.cloudLoading ? '正在刷新云端列表…' : '刷新云端列表',
       detail: '只查询当前游戏，不读取其他游戏目录',
-      disabled: props.view.cloudLoading || !props.cloudConnected,
+      disabled: cloudBlocked,
       run: () => emit('refreshCloud'),
     },
   ]
@@ -120,8 +129,8 @@ const actions = computed<Action[]>(() => {
     list.push({
       key: `cloud-${item.snapshotId}`,
       title: `恢复 ${formatDateTime(item.createdAt)}`,
-      detail: `${formatBytes(item.totalBytes)} · ${item.fileCount} 个文件 · 归档 ${formatBytes(item.archiveSize)}`,
-      disabled: props.view.cloudLoading,
+      detail: `${item.snapshotId.startsWith('snap-auto-') ? '自动备份 · ' : item.snapshotId.startsWith('snap-manual-') ? '手动备份 · ' : ''}${formatBytes(item.totalBytes)} · ${item.fileCount} 个文件 · 归档 ${formatBytes(item.archiveSize)}`,
+      disabled: cloudBlocked,
       run: () => emit('restoreCloud', item.snapshotId),
       secondary: () => emit('restoreCloudLaunch', item.snapshotId),
       secondaryLabel: '恢复并启动',
@@ -133,8 +142,8 @@ const actions = computed<Action[]>(() => {
 const focused = computed(() => actions.value[focus.value] ?? null)
 
 onMounted(() => {
-  if (tab.value === 'cloud' && props.cloudConnected && !props.view.cloudLoaded && !props.view.cloudLoading) {
-    emit('refreshCloud')
+  if (tab.value === 'cloud' && props.cloudConnected) {
+    emit('loadCloud')
   }
 })
 
@@ -150,8 +159,8 @@ function switchTab(next: Tab): void {
   tab.value = next
   focus.value = 0
   emit('feedback', 'move')
-  if (next === 'cloud' && props.cloudConnected && !props.view.cloudLoaded && !props.view.cloudLoading) {
-    emit('refreshCloud')
+  if (next === 'cloud' && props.cloudConnected) {
+    emit('loadCloud')
   }
 }
 
@@ -250,7 +259,7 @@ defineExpose({ handleAction, handleKey })
     <header class="bp-page-head">
       <div>
         <p class="bp-page-eyebrow">SAVE ARCHIVE</p>
-        <h2>{{ gameName }}</h2>
+        <h2>{{ game.name }}</h2>
       </div>
       <div class="bp-page-tabs">
         <button type="button" :class="{ 'is-active': tab === 'local' }" @click="switchTab('local')">本地存档 <span>{{ view.snapshots.length }}</span></button>
@@ -267,14 +276,15 @@ defineExpose({ handleAction, handleKey })
       <aside class="bp-save-info">
         <span class="bp-save-icon" aria-hidden="true">{{ tab === 'cloud' ? '☁' : '◈' }}</span>
         <h3>{{ tab === 'cloud' ? '云端存档' : '本地快照' }}</h3>
-        <p v-if="tab === 'cloud'">{{ cloudConnected ? '先选备份，再恢复；上传前会再次完整校验。' : '还没有连接网盘。先到桌面模式连接云盘。' }}</p>
+        <p v-if="tab === 'cloud'">{{ cloudConnected ? '选择云备份后可查看恢复预览。' : '还没有连接网盘。先到桌面模式连接云盘。' }}</p>
         <p v-else>本地快照只保存在这台电脑，不需要网络。</p>
         <div v-if="tab === 'cloud' && view.cloudLoading" class="bp-save-loading"><i></i> 正在读取当前游戏…</div>
         <div v-if="tab === 'local' && view.loading" class="bp-save-loading"><i></i> 正在读取本地快照…</div>
-        <p v-if="tab === 'cloud' && view.cloudLoaded && !view.cloudLoading && !view.cloudSnapshots.length && !view.cloudError" class="bp-save-empty">还没有云端存档。上传一次后，这里会显示版本。</p>
-        <p v-if="tab === 'local' && view.loaded && !view.loading && !view.snapshots.length && !view.error" class="bp-save-empty">还没有本地快照。立即备份，给当前进度留一份。</p>
-        <div v-if="task" class="bp-save-task">
-          <span>任务</span><strong>{{ task.action }}</strong><small>{{ task.state }}<template v-if="task.progress?.phase"> · {{ task.progress.phase }}</template></small>
+        <p v-if="tab === 'cloud' && view.cloudLoaded && !view.cloudLoading && !view.cloudSnapshots.length && !view.cloudError" class="bp-save-empty">还没有云端存档。</p>
+        <p v-if="tab === 'local' && view.loaded && !view.loading && !view.snapshots.length && !view.error" class="bp-save-empty">还没有本地快照。</p>
+        <div v-if="operation" class="bp-save-loading" role="status">{{ operation }}</div>
+        <div v-else-if="task" class="bp-save-task">
+          <span>后台任务</span><strong>{{ task.state === 'WAITING_USER' ? '请返回更多选项继续核对' : phaseLabels[task.progress?.phase ?? ''] ?? '正在处理' }}</strong>
         </div>
       </aside>
 
@@ -293,10 +303,9 @@ defineExpose({ handleAction, handleKey })
         >
           <span class="bp-save-arrow" aria-hidden="true">›</span>
           <span class="bp-save-row-copy"><strong>{{ action.title }}</strong><small>{{ action.detail }}</small></span>
-          <span v-if="action.secondaryLabel && index === focus" class="bp-save-secondary"><i class="bp-mini-key">{{ glyphs.x }}</i>{{ action.secondaryLabel }}</span>
-          <span v-if="tab === 'cloud' && action.key.startsWith('cloud-') && index === focus" class="bp-save-secondary"><i class="bp-mini-key bp-mini-b">{{ glyphs.y }}</i> 删除</span>
+          <span v-if="!action.disabled && action.secondaryLabel && index === focus" class="bp-save-secondary"><i class="bp-mini-key">{{ glyphs.x }}</i>{{ action.secondaryLabel }}</span>
+          <span v-if="!action.disabled && tab === 'cloud' && action.key.startsWith('cloud-') && index === focus" class="bp-save-secondary"><i class="bp-mini-key bp-mini-b">{{ glyphs.y }}</i> 删除</span>
         </button>
-        <button v-if="view.error" class="bp-save-retry" type="button" @click="emit('retryLocal')">重试读取本地快照</button>
       </div>
     </div>
 
@@ -304,8 +313,8 @@ defineExpose({ handleAction, handleKey })
       <span><i class="bp-mini-key">↔</i> 本地 / 云端</span>
       <span><i class="bp-mini-key">↑↓</i> 选择</span>
       <span><i class="bp-mini-key bp-mini-a">{{ glyphs.a }}</i> 确认</span>
-      <span><i class="bp-mini-key bp-mini-x">{{ glyphs.x }}</i> 恢复并启动</span>
-      <span v-if="tab === 'cloud'"><i class="bp-mini-key bp-mini-b">{{ glyphs.y }}</i> 删除云端版本</span>
+      <span v-if="focused?.secondary && !focused.disabled"><i class="bp-mini-key bp-mini-x">{{ glyphs.x }}</i> 恢复并启动</span>
+      <span v-if="focused?.key.startsWith('cloud-') && !focused.disabled"><i class="bp-mini-key bp-mini-b">{{ glyphs.y }}</i> 删除云端版本</span>
       <span><i class="bp-mini-key bp-mini-b">{{ glyphs.b }}</i> 返回</span>
     </footer>
 

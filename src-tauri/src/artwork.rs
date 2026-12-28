@@ -134,6 +134,13 @@ fn ensure_icon_pixel_budget(width: u32, height: u32) -> AppResult<()> {
 }
 
 /// 由后端重新解码并生成图标，不信任扩展名，也不把原路径保存进库。
+pub(crate) fn transparent_logo(image: &DynamicImage) -> bool {
+    use image::GenericImageView;
+    image.color().has_alpha()
+        && image.pixels().any(|(_, _, p)| p[3] < 255)
+        && image.pixels().any(|(_, _, p)| p[3] > 0)
+}
+
 pub fn prepare_artwork(path: &Path, slot: ArtworkSlot) -> AppResult<PreparedArtwork> {
     let metadata = fs::metadata(path)
         .map_err(|_| artwork_error("ARTWORK_UNREADABLE", "无法读取所选图片", "CHOOSE_ANOTHER"))?;
@@ -176,7 +183,8 @@ pub fn prepare_artwork(path: &Path, slot: ArtworkSlot) -> AppResult<PreparedArtw
         )
     })?;
     let allowed = match slot {
-        ArtworkSlot::Poster => matches!(
+        ArtworkSlot::Logo => format == ImageFormat::Png,
+        ArtworkSlot::Poster | ArtworkSlot::Cover | ArtworkSlot::Backdrop => matches!(
             format,
             ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
         ),
@@ -188,7 +196,9 @@ pub fn prepare_artwork(path: &Path, slot: ArtworkSlot) -> AppResult<PreparedArtw
     if !allowed {
         return Err(artwork_error(
             "ARTWORK_UNSUPPORTED_FORMAT",
-            if slot == ArtworkSlot::Poster {
+            if slot == ArtworkSlot::Logo {
+                "标题 Logo 需要透明 PNG"
+            } else if slot != ArtworkSlot::Icon {
                 "海报只支持 PNG、JPEG、静态 WebP"
             } else {
                 "图标只支持 PNG、JPEG、静态 WebP、ICO"
@@ -251,7 +261,14 @@ pub fn prepare_artwork(path: &Path, slot: ArtworkSlot) -> AppResult<PreparedArtw
         )
     })?;
 
-    if slot == ArtworkSlot::Poster || format == ImageFormat::Ico {
+    if slot == ArtworkSlot::Logo && !transparent_logo(&decoded) {
+        return Err(artwork_error(
+            "LOGO_NOT_TRANSPARENT",
+            "请使用带透明背景和可见内容的 PNG 标题",
+            "CHOOSE_ANOTHER",
+        ));
+    }
+    if slot != ArtworkSlot::Icon || format == ImageFormat::Ico {
         // 海报保留原始字节；多尺寸 ICO 保留所有尺寸、透明通道和内嵌结构。
         return Ok(PreparedArtwork {
             bytes,
@@ -337,6 +354,9 @@ pub fn persist_asset(
         )
     })?;
     let prefix = match slot {
+        ArtworkSlot::Backdrop => "backdrop",
+        ArtworkSlot::Cover => "cover",
+        ArtworkSlot::Logo => "logo",
         ArtworkSlot::Poster => "poster",
         ArtworkSlot::Icon => "icon",
     };

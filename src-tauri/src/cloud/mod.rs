@@ -18,6 +18,7 @@ pub use bindings::{
     StorageBindingRecord, StorageBindingsFile, BINDINGS_SCHEMA_VERSION, CLOUD_INDEX_SCHEMA_VERSION,
     MAX_LABEL_CHARS,
 };
+pub(crate) use operations::delete_verified_automatic;
 pub use operations::{
     check_storage, connect_storage, delete_cloud_snapshot, disconnect_storage,
     download_cloud_snapshot_to_cache, ensure_interrupted_cloud_manifest, inspect_cloud_game,

@@ -7,6 +7,8 @@ import type {
   ArtworkSlot,
   GameDetail,
   GameRuleMatch,
+  SuggestedRoot,
+  GameMediaView,
   PickPurpose,
   RootKind,
   SaveGameInput,
@@ -22,6 +24,7 @@ const emit = defineEmits<{
 }>()
 
 interface EditableRoot {
+  automatic?: boolean
   key: string
   rootId: string | null
   kind: RootKind
@@ -60,7 +63,27 @@ const icon = reactive<{ mode: ArtworkMode; preview: ArtworkPreview | null }>({
   mode: 'KEEP',
   preview: null,
 })
+const cinemaSlots = [
+  { key: 'BACKDROP', title: '大屏背景', url: 'backdropUrl' },
+  { key: 'COVER', title: '横版封面', url: 'coverUrl' },
+  { key: 'LOGO', title: '透明标题 Logo · PNG', url: 'logoUrl' },
+] as const
+const draftArt = () => ({ mode: 'KEEP' as ArtworkMode, preview: null as ArtworkPreview | null })
+const artwork = reactive({ POSTER: poster, ICON: icon, BACKDROP: draftArt(), COVER: draftArt(), LOGO: draftArt() })
+const media = ref<GameMediaView | null>(null)
+const suggestions = ref<SuggestedRoot[]>([])
+const remainingSuggestions = computed(() => suggestions.value.filter(item => !roots.value.some(root => root.path.toLowerCase() === item.path.toLowerCase())))
 const showArtwork = ref(false)
+function toggleArtwork() {
+  showArtwork.value = !showArtwork.value
+  if (showArtwork.value && props.game && !media.value) {
+    void ipc.getGameMedia({gameId: props.game.gameId}).then(result => { media.value = result }).catch(() => {})
+  }
+}
+function artworkChoice(slot: ArtworkSlot) {
+  const draft = artwork[slot]
+  return {mode: draft.mode, previewId: draft.mode === 'REPLACE' ? draft.preview?.previewId ?? null : null}
+}
 const ruleLookup = ref<{ selected: GameRuleMatch | null; candidates: GameRuleMatch[] } | null>(null)
 const ruleNotice = ref<string | null>(null)
 const matchedSteamId = ref<number | null>(null)
@@ -123,6 +146,8 @@ async function pickProgram(): Promise<void> {
       path: result.selection.path,
       fileName: result.selection.fileName,
     }
+    roots.value = roots.value.filter(root => !root.automatic)
+    suggestions.value = []
     ruleLookup.value = null
     ruleNotice.value = null
     matchedSteamId.value = null
@@ -154,33 +179,26 @@ async function applyRuleMatch(match: GameRuleMatch): Promise<void> {
   if (!editId.value) return
   matchedSteamId.value = match.steamId
   if (!nameTouched.value) name.value = Array.from(match.name).slice(0, 80).join('')
-  let added = 0
-  if (roots.value.length === 0) {
-    for (const suggested of match.saveRoots.slice(0, 12)) {
-      if (roots.value.some((root) => root.path.toLowerCase() === suggested.path.toLowerCase())) continue
-      try {
-        const selection = await ipc.registerSuggestedRoot({
-          editId: editId.value,
-          path: suggested.path,
-          kind: suggested.kind,
-        })
-        roots.value.push({
-          key: uid('draft-root'),
-          rootId: null,
-          kind: suggested.kind,
-          path: selection.path,
-          fileName: selection.fileName,
-          selectionId: selection.selectionId,
-        })
-        added += 1
-      } catch {
-        // A missing/inaccessible candidate is skipped; the user can still pick manually.
-      }
-    }
+  roots.value = roots.value.filter(root => !root.automatic)
+  suggestions.value = match.saveRoots
+  if (!roots.value.length && match.saveRoots.length === 1 && match.saveRoots[0]) {
+    await registerRoot(match.saveRoots[0], true)
   }
-  ruleNotice.value = added
-    ? `已识别为 ${match.name}，并自动填入 ${added} 个存档位置`
-    : `已识别为 ${match.name}`
+  ruleNotice.value = `已识别为 ${match.name}` + (roots.value.some(root => root.automatic) ? '，已自动填入存档位置' : '')
+}
+
+async function registerRoot(suggested: SuggestedRoot, automatic = false) {
+  if (!editId.value || (!automatic && busy.value)) return
+  if (!automatic) busy.value = 'root'
+  try {
+    const selection = await ipc.registerSuggestedRoot({ editId: editId.value, ...suggested })
+    roots.value.push({key: uid('draft-root'), rootId: null, kind: suggested.kind, path: selection.path,
+      fileName: selection.fileName, selectionId: selection.selectionId, automatic})
+  } catch (cause) {
+    error.value = messageOf(cause)
+  } finally {
+    if (!automatic) busy.value = null
+  }
 }
 
 async function chooseRuleCandidate(match: GameRuleMatch): Promise<void> {
@@ -242,7 +260,7 @@ async function chooseArtwork(slot: ArtworkSlot): Promise<void> {
       error.value = '配图用途与当前编辑项不一致，已保留原图'
       return
     }
-    const draft = slot === 'POSTER' ? poster : icon
+    const draft = artwork[slot]
     draft.preview = preview
     draft.mode = 'REPLACE'
   } catch (cause) {
@@ -253,7 +271,7 @@ async function chooseArtwork(slot: ArtworkSlot): Promise<void> {
 }
 
 function resetArtwork(slot: ArtworkSlot): void {
-  const draft = slot === 'POSTER' ? poster : icon
+  const draft = artwork[slot]
   draft.mode = 'RESET'
   draft.preview = null
 }
@@ -322,14 +340,11 @@ async function save(): Promise<void> {
     })),
     appearance: {
       expectedRevision: props.game?.revision ?? 0,
-      poster: {
-        mode: poster.mode,
-        previewId: poster.mode === 'REPLACE' ? (poster.preview?.previewId ?? null) : null,
-      },
-      icon: {
-        mode: icon.mode,
-        previewId: icon.mode === 'REPLACE' ? (icon.preview?.previewId ?? null) : null,
-      },
+      poster: artworkChoice('POSTER'),
+      icon: artworkChoice('ICON'),
+      backdrop: artworkChoice('BACKDROP'),
+      cover: artworkChoice('COVER'),
+      logo: artworkChoice('LOGO'),
       posterFocus: { x: posterFocus.x, y: posterFocus.y },
     },
   }
@@ -338,14 +353,7 @@ async function save(): Promise<void> {
   try {
     const result = await ipc.saveGame(input)
     if (matchedSteamId.value) {
-      try {
-        await ipc.fetchGameMedia({
-          gameId: result.game.gameId,
-          steamId: matchedSteamId.value,
-        })
-      } catch {
-        // Artwork is optional and never blocks saving the game.
-      }
+      void ipc.fetchGameMedia({ gameId: result.game.gameId, steamId: matchedSteamId.value }).catch(() => {})
     }
     finished.value = true
     emit('saved', result.game.gameId)
@@ -452,10 +460,10 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <div v-if="ruleNotice" class="rule-assist rule-assist-hit" role="status">{{ ruleNotice }}</div>
-              <div v-else-if="ruleLookup && !ruleLookup.selected && ruleLookup.candidates.length > 1" class="rule-assist">
-                <span>匹配到多个可能，选择一个自动填充：</span>
+              <div v-else-if="ruleLookup && !ruleLookup.selected && ruleLookup.candidates.length > 0" class="rule-assist">
+                <span>请核对候选游戏，点击后填入信息</span>
                 <div class="rule-candidates">
-                  <button v-for="candidate in ruleLookup.candidates.slice(0, 4)" :key="candidate.name" type="button" :disabled="Boolean(busy)" @click="chooseRuleCandidate(candidate)">
+                  <button v-for="candidate in ruleLookup.candidates" :key="candidate.name" type="button" :disabled="Boolean(busy)" @click="chooseRuleCandidate(candidate)">
                     {{ candidate.name }}<small v-if="candidate.saveRoots.length">{{ candidate.saveRoots.length }} 个存档位置</small>
                   </button>
                 </div>
@@ -487,6 +495,12 @@ onBeforeUnmount(() => {
                 <strong>暂不管理存档</strong>
                 <span>保存后仍可随时补充目录或文件。</span>
               </div>
+              <div v-if="remainingSuggestions.length" class="rule-assist">
+                <span>请选择要管理的存档位置</span>
+                <div class="rule-candidates">
+                  <button v-for="item in remainingSuggestions" :key="item.path" type="button" :disabled="!ready" @click="registerRoot(item)">{{ item.path }}</button>
+                </div>
+              </div>
               <div class="root-add-row">
                 <button class="btn btn-quiet-bordered" type="button" :disabled="!ready" @click="addRoot('DIRECTORY')">
                   <span aria-hidden="true">＋</span> 添加存档目录
@@ -504,10 +518,10 @@ onBeforeUnmount(() => {
               <div class="section-title">
                 <span class="step-number">03</span>
                 <div>
-                  <h3>海报与图标 <span class="optional-tag">可选</span></h3>
+                  <h3>海报、图标与大屏素材 <span class="optional-tag">可选</span></h3>
                   <p>让它更好看一点；可以稍后再设置。</p>
                 </div>
-                <button class="artwork-toggle" type="button" :aria-expanded="showArtwork" @click="showArtwork = !showArtwork">
+                <button class="artwork-toggle" type="button" :aria-expanded="showArtwork" @click="toggleArtwork">
                   {{ showArtwork ? '收起' : '展开' }}
                 </button>
               </div>
@@ -516,7 +530,7 @@ onBeforeUnmount(() => {
                   <div class="artwork-card-head">
                     <div>
                       <strong>详情海报</strong>
-                      <span>PNG / JPEG / 静态 WebP · 最长边不超过 20 MiB 文件</span>
+                      <span>PNG / JPEG / 静态 WebP · 文件不超过 20 MiB</span>
                     </div>
                     <button
                       class="text-button"
@@ -591,6 +605,17 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </div>
+              <div v-if="showArtwork" class="cinema-slots">
+                <div v-for="slot in cinemaSlots" :key="slot.key" class="artwork-card">
+                  <strong>{{ slot.title }}</strong>
+                  <img v-if="artwork[slot.key].mode !== 'RESET' && (artwork[slot.key].preview || media?.[slot.url])" :src="artwork[slot.key].preview?.dataUrl ?? media?.[slot.url] ?? undefined" :alt="slot.title" />
+                  <small v-else>使用默认素材</small>
+                  <div class="artwork-actions">
+                    <button type="button" class="btn btn-secondary btn-small" :disabled="!ready" @click="chooseArtwork(slot.key)">选择图片</button>
+                    <button type="button" class="text-button" :disabled="!ready" @click="resetArtwork(slot.key)">恢复默认</button>
+                  </div>
+                </div>
+              </div>
               <p v-show="showArtwork" class="rule-note">配图只保存在本机，不会上传到网盘。</p>
             </section>
           </div>
@@ -609,3 +634,9 @@ onBeforeUnmount(() => {
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.cinema-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.cinema-slots img, .cinema-slots small { display: grid; width: 100%; height: 86px; object-fit: contain; place-items: center; background: #101820; color: #bbb; border-radius: 8px; }
+.rule-candidates button { overflow-wrap: anywhere; text-align: left; }
+</style>

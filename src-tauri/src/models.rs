@@ -14,6 +14,9 @@ pub enum RootKind {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ArtworkSlot {
     Poster,
+    Backdrop,
+    Cover,
+    Logo,
     Icon,
 }
 
@@ -24,12 +27,18 @@ pub enum PickPurpose {
     SaveDirectory,
     SaveFile,
     Poster,
+    Backdrop,
+    Cover,
+    Logo,
     Icon,
 }
 
 impl PickPurpose {
     pub fn artwork_slot(self) -> Option<ArtworkSlot> {
         match self {
+            Self::Backdrop => Some(ArtworkSlot::Backdrop),
+            Self::Cover => Some(ArtworkSlot::Cover),
+            Self::Logo => Some(ArtworkSlot::Logo),
             Self::Poster => Some(ArtworkSlot::Poster),
             Self::Icon => Some(ArtworkSlot::Icon),
             _ => None,
@@ -199,6 +208,12 @@ pub struct GameDetail {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredAppearance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo_id: Option<String>,
     pub poster_id: Option<String>,
     pub icon_id: Option<String>,
     pub poster_focus: PosterFocus,
@@ -207,6 +222,9 @@ pub struct StoredAppearance {
 impl Default for StoredAppearance {
     fn default() -> Self {
         Self {
+            backdrop_id: None,
+            cover_id: None,
+            logo_id: None,
             poster_id: None,
             icon_id: None,
             poster_focus: PosterFocus::default(),
@@ -460,6 +478,9 @@ pub struct ArtworkChoice {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceInput {
+    pub backdrop: Option<ArtworkChoice>,
+    pub cover: Option<ArtworkChoice>,
+    pub logo: Option<ArtworkChoice>,
     pub expected_revision: u64,
     pub poster: ArtworkChoice,
     pub icon: ArtworkChoice,

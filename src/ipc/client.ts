@@ -285,15 +285,20 @@ export async function registerSuggestedRoot(input: {
   return invokeLogical('registerSuggestedRoot', input)
 }
 
+export function currentGamepad() { return invokeLogical('currentGamepad', {}) }
+
 export async function getGameMedia(input: { gameId: string }): Promise<GameMediaView> {
   return invokeLogical('getGameMedia', input)
 }
 
-export async function fetchGameMedia(input: {
-  gameId: string
-  steamId: number
-}): Promise<GameMediaView> {
-  return invokeLogical('fetchGameMedia', input)
+const downloads = new Map<string, Promise<GameMediaView>>()
+export function fetchGameMedia(input: { gameId: string; steamId: number }): Promise<GameMediaView> {
+  const key = `${input.gameId}:${input.steamId}`
+  const pending = downloads.get(key)
+  if (pending) return pending
+  const request = invokeLogical('fetchGameMedia', input).finally(() => downloads.delete(key))
+  downloads.set(key, request)
+  return request
 }
 
 export async function getProcessStatuses(): Promise<ProcessStatusResult> {
@@ -315,27 +320,12 @@ export async function prepareAutoBackup(input: { gameId: string }): Promise<Auto
   return invokeLogical('prepareAutoBackup', input)
 }
 
-export async function markAutoBackupSuccess(input: {
-  gameId: string
-  fingerprint: string
-  snapshotId?: string | null
-}): Promise<AutoBackupSettingView> {
-  return invokeLogical('markAutoBackupSuccess', input)
-}
-
 export async function deleteCloudSnapshot(input: {
   bindingId?: string | null
   gameId: string
   snapshotId: string
 }): Promise<DeleteCloudSnapshotResult> {
   return invokeLogical('deleteCloudSnapshot', input)
-}
-
-export async function cleanupAutoCloudBackups(input: {
-  gameId: string
-  keep?: number
-}): Promise<string[]> {
-  return invokeLogical('cleanupAutoCloudBackups', input)
 }
 
 /** Register user-picked local program + root destinations for a cloud-discovered game. */

@@ -32,7 +32,57 @@ fn action_for_button(button: Button) -> Option<&'static str> {
     }
 }
 
+static CURRENT_PAD: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+#[tauri::command]
+pub fn current_gamepad() -> crate::ApiResponse<String> {
+    crate::ApiResponse::success(
+        CURRENT_PAD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+    )
+}
+
+fn pad_name(pad: &gilrs::Gamepad<'_>) -> String {
+    if pad.vendor_id() == Some(0x054c) {
+        format!("PlayStation · {}", pad.os_name())
+    } else {
+        pad.name().to_owned()
+    }
+}
+
+fn announce(app: &AppHandle, gilrs: &Gilrs) {
+    let name = gilrs
+        .gamepads()
+        .find(|(_, pad)| pad.is_connected() && !is_virtual(pad.name()))
+        .map(|(_, pad)| pad_name(&pad));
+    if let Some(name) = name {
+        emit_action(app, "connected", &name);
+    } else {
+        emit_action(app, "no-gamepad", "");
+    }
+}
+
+fn stick_direction(x: f32, y: f32) -> Option<&'static str> {
+    if x.abs().max(y.abs()) < 0.65 {
+        return None;
+    }
+    Some(if x.abs() >= y.abs() {
+        if x > 0.0 {
+            "right"
+        } else {
+            "left"
+        }
+    } else if y > 0.0 {
+        "up"
+    } else {
+        "down"
+    })
+}
+
 fn emit_action(app: &AppHandle, action: &str, name: &str) {
+    *CURRENT_PAD.lock().unwrap_or_else(|e| e.into_inner()) = name.to_owned();
     let _ = app.emit("gamepadInput", json!({ "action": action, "name": name }));
 }
 
@@ -44,23 +94,13 @@ pub fn spawn(app: AppHandle) {
                 Ok(gilrs) => gilrs,
                 Err(_) => return,
             };
-            // Announce already-connected real controllers so the UI can show status.
-            let mut had_any = false;
-            for (_, gamepad) in gilrs.gamepads() {
-                if gamepad.is_connected() && !is_virtual(gamepad.name()) {
-                    emit_action(&app, "connected", gamepad.name());
-                    had_any = true;
-                }
-            }
-            if !had_any {
-                emit_action(&app, "no-gamepad", "");
-            }
-
-            let mut last_stick_emit = Instant::now() - Duration::from_secs(1);
+            announce(&app, &gilrs);
+            let mut held = None;
+            let mut repeat_at = Instant::now();
             loop {
                 // Handle discrete buttons and connect/disconnect events.
                 while let Some(event) = gilrs.next_event() {
-                    let name = gilrs.gamepad(event.id).name().to_owned();
+                    let name = pad_name(&gilrs.gamepad(event.id));
                     if is_virtual(&name) {
                         continue;
                     }
@@ -68,45 +108,72 @@ pub fn spawn(app: AppHandle) {
                         EventType::ButtonPressed(button, _) => {
                             if let Some(action) = action_for_button(button) {
                                 emit_action(&app, action, &name);
+                                if matches!(action, "left" | "right" | "up" | "down") {
+                                    held = Some((event.id, action));
+                                    repeat_at = Instant::now() + Duration::from_millis(360);
+                                }
                             }
                         }
-                        EventType::Connected => emit_action(&app, "connected", &name),
-                        EventType::Disconnected => emit_action(&app, "disconnected", &name),
+                        EventType::Connected | EventType::Disconnected => announce(&app, &gilrs),
                         _ => {}
                     }
                 }
 
-                // Poll the left stick so holding it also repeats navigation. This is
-                // important because a stick emits AxisChanged only when its value moves.
+                // Repeat directions only. Holding confirm or delete never replays it.
                 let now = Instant::now();
-                if now.duration_since(last_stick_emit) >= Duration::from_millis(240) {
-                    'pads: for (_, gamepad) in gilrs.gamepads() {
-                        if !gamepad.is_connected() || is_virtual(gamepad.name()) {
-                            continue;
-                        }
-                        let x = gamepad.value(Axis::LeftStickX);
-                        let y = gamepad.value(Axis::LeftStickY);
-                        if x.abs().max(y.abs()) < 0.65 {
-                            continue;
-                        }
-                        let action = if x.abs() >= y.abs() {
-                            if x > 0.0 {
-                                "right"
-                            } else {
-                                "left"
-                            }
-                        } else if y > 0.0 {
-                            "down"
-                        } else {
-                            "up"
-                        };
-                        emit_action(&app, action, gamepad.name());
-                        last_stick_emit = now;
-                        break 'pads;
+                let direction = gilrs.gamepads().find_map(|(id, pad)| {
+                    if !pad.is_connected() || is_virtual(pad.name()) {
+                        return None;
+                    }
+                    let action = [
+                        Button::DPadLeft,
+                        Button::DPadRight,
+                        Button::DPadUp,
+                        Button::DPadDown,
+                    ]
+                    .into_iter()
+                    .find(|&button| pad.is_pressed(button))
+                    .and_then(action_for_button)
+                    .or_else(|| {
+                        stick_direction(pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY))
+                    })?;
+                    Some((id, action))
+                });
+                if let Some((id, action)) = direction {
+                    if direction != held || now >= repeat_at {
+                        emit_action(&app, action, &pad_name(&gilrs.gamepad(id)));
+                        repeat_at =
+                            now + Duration::from_millis(if direction == held { 155 } else { 360 });
                     }
                 }
+                held = direction;
                 std::thread::sleep(Duration::from_millis(16));
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stick_and_dpad_agree() {
+        assert_eq!(stick_direction(0.1, 0.5), None);
+        assert_eq!(
+            stick_direction(0.5, 0.95),
+            action_for_button(Button::DPadUp)
+        );
+        assert_eq!(
+            stick_direction(0.1, -0.8),
+            action_for_button(Button::DPadDown)
+        );
+        assert_eq!(
+            stick_direction(-0.8, 0.1),
+            action_for_button(Button::DPadLeft)
+        );
+        assert_eq!(
+            stick_direction(0.8, 0.1),
+            action_for_button(Button::DPadRight)
+        );
+    }
 }

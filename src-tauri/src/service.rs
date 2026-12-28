@@ -206,8 +206,12 @@ fn pick_dialog(purpose: PickPurpose) -> Option<PathBuf> {
             .pick_file(),
         PickPurpose::SaveDirectory => dialog.set_title("选择这个游戏专用的存档目录").pick_folder(),
         PickPurpose::SaveFile => dialog.set_title("选择单个存档文件").pick_file(),
-        PickPurpose::Poster => dialog
-            .set_title("选择详情海报（PNG / JPEG / 静态 WebP）")
+        PickPurpose::Logo => dialog
+            .set_title("选择透明游戏标题")
+            .add_filter("透明 PNG", &["png"])
+            .pick_file(),
+        PickPurpose::Poster | PickPurpose::Backdrop | PickPurpose::Cover => dialog
+            .set_title("选择游戏图片（PNG / JPEG / 静态 WebP）")
             .add_filter("海报图片", &["png", "jpg", "jpeg", "webp"])
             .pick_file(),
         PickPurpose::Icon => dialog
@@ -732,11 +736,6 @@ impl AppService {
         crate::cloud::inspect_cloud_game(&self.data_dir, input)
     }
 
-    pub fn get_game_media(&mut self, game_id: &str) -> AppResult<crate::game_media::GameMediaView> {
-        self.check_ready()?;
-        crate::game_media::read_game_media(&self.data_dir, game_id)
-    }
-
     /// Lightweight status poll: no images, paths, poster/icon base64 or detail cloning.
     pub fn get_process_statuses(&mut self) -> AppResult<ProcessStatusResult> {
         self.check_ready()?;
@@ -772,79 +771,6 @@ impl AppService {
         self.check_ready()?;
         self.stored_game(game_id)?;
         crate::auto_backup::set_enabled(&self.data_dir, game_id, enabled)
-    }
-
-    pub fn prepare_auto_backup(
-        &mut self,
-        game_id: &str,
-    ) -> AppResult<crate::auto_backup::AutoBackupState> {
-        self.check_ready()?;
-        let stored = self.stored_game(game_id)?.clone();
-        crate::auto_backup::evaluate(&self.data_dir, &stored)
-    }
-
-    pub fn mark_auto_backup_success(
-        &mut self,
-        game_id: &str,
-        fingerprint: &str,
-        snapshot_id: Option<&str>,
-    ) -> AppResult<crate::auto_backup::AutoBackupSettingView> {
-        self.check_ready()?;
-        self.stored_game(game_id)?;
-        crate::auto_backup::mark_success(&self.data_dir, game_id, fingerprint, snapshot_id)?;
-        Ok(crate::auto_backup::get_setting(&self.data_dir, game_id))
-    }
-
-    pub fn delete_cloud_snapshot(
-        &mut self,
-        input: crate::cloud::DeleteCloudSnapshotInput,
-    ) -> AppResult<crate::cloud::DeleteCloudSnapshotResult> {
-        self.check_ready()?;
-        crate::cloud::delete_cloud_snapshot(&self.data_dir, input)
-    }
-
-    /// Retention only touches snapshots positively tagged as automatic. Manual/legacy
-    /// snapshots (and anything of unknown origin) are never candidates.
-    pub fn cleanup_auto_cloud_backups(
-        &mut self,
-        game_id: &str,
-        keep: usize,
-    ) -> AppResult<Vec<String>> {
-        self.check_ready()?;
-        let snapshots = crate::cloud::cached_cloud_snapshots(&self.data_dir, game_id, None);
-        let sources = crate::auto_backup::backup_sources(&self.data_dir);
-        let mut autos: Vec<_> = snapshots
-            .into_iter()
-            .filter(|snapshot| {
-                sources.get(&snapshot.snapshot_id).map(String::as_str) == Some("auto")
-            })
-            .collect();
-        autos.sort_by(|left, right| right.created_at.cmp(&left.created_at));
-        if autos.len() <= keep {
-            return Ok(Vec::new());
-        }
-        let mut removed = Vec::new();
-        for snapshot in autos.into_iter().skip(keep) {
-            crate::cloud::delete_cloud_snapshot(
-                &self.data_dir,
-                crate::cloud::DeleteCloudSnapshotInput {
-                    binding_id: Some(snapshot.binding_id.clone()),
-                    game_id: game_id.to_owned(),
-                    snapshot_id: snapshot.snapshot_id.clone(),
-                },
-            )?;
-            removed.push(snapshot.snapshot_id);
-        }
-        Ok(removed)
-    }
-
-    pub fn fetch_game_media(
-        &mut self,
-        game_id: &str,
-        steam_id: u32,
-    ) -> AppResult<crate::game_media::GameMediaView> {
-        self.check_ready()?;
-        crate::game_media::fetch_game_media(&self.data_dir, game_id, steam_id)
     }
 
     pub fn list_games(&mut self) -> AppResult<ListGamesResult> {
@@ -1450,48 +1376,56 @@ impl AppService {
             }
         };
 
-        let mut poster_id = match &poster_plan {
-            AssetPlan::Existing(asset) => asset.clone(),
-            AssetPlan::Replace(_) => None,
-        };
-        if let AssetPlan::Replace(preview) = &poster_plan {
-            match artwork::persist_asset(
-                &self.data_dir,
-                &game_id,
-                ArtworkSlot::Poster,
-                &preview.prepared,
-            ) {
-                Ok(asset) => {
-                    new_asset_ids.push(asset.clone());
-                    poster_id = Some(asset);
-                }
-                Err(failure) => {
-                    rollback_new_assets(&self.data_dir, &game_id, &new_asset_ids);
-                    return Err(failure);
+        let mut persist = |slot, plan: AssetPlan| -> AppResult<Option<String>> {
+            match plan {
+                AssetPlan::Existing(id) => Ok(id),
+                AssetPlan::Replace(preview) => {
+                    let id =
+                        artwork::persist_asset(&self.data_dir, &game_id, slot, &preview.prepared)?;
+                    new_asset_ids.push(id.clone());
+                    Ok(Some(id))
                 }
             }
-        }
-        let mut icon_id = match &icon_plan {
-            AssetPlan::Existing(asset) => asset.clone(),
-            AssetPlan::Replace(_) => None,
         };
-        if let AssetPlan::Replace(preview) = &icon_plan {
-            match artwork::persist_asset(
-                &self.data_dir,
-                &game_id,
-                ArtworkSlot::Icon,
-                &preview.prepared,
-            ) {
-                Ok(asset) => {
-                    new_asset_ids.push(asset.clone());
-                    icon_id = Some(asset);
-                }
-                Err(failure) => {
-                    rollback_new_assets(&self.data_dir, &game_id, &new_asset_ids);
-                    return Err(failure);
-                }
-            }
-        }
+        let extra = |choice: &Option<ArtworkChoice>, slot, old: &Option<String>| match choice {
+            Some(choice) => Self::plan_artwork(choice, slot, old.clone(), &session),
+            None => Ok(AssetPlan::Existing(old.clone())),
+        };
+        let mut appearance = (|| -> AppResult<StoredAppearance> {
+            Ok(StoredAppearance {
+                poster_id: persist(ArtworkSlot::Poster, poster_plan)?,
+                icon_id: persist(ArtworkSlot::Icon, icon_plan)?,
+                backdrop_id: persist(
+                    ArtworkSlot::Backdrop,
+                    extra(
+                        &input.appearance.backdrop,
+                        ArtworkSlot::Backdrop,
+                        &old_appearance.backdrop_id,
+                    )?,
+                )?,
+                cover_id: persist(
+                    ArtworkSlot::Cover,
+                    extra(
+                        &input.appearance.cover,
+                        ArtworkSlot::Cover,
+                        &old_appearance.cover_id,
+                    )?,
+                )?,
+                logo_id: persist(
+                    ArtworkSlot::Logo,
+                    extra(
+                        &input.appearance.logo,
+                        ArtworkSlot::Logo,
+                        &old_appearance.logo_id,
+                    )?,
+                )?,
+                poster_focus: PosterFocus::default(),
+            })
+        })()
+        .map_err(|failure| {
+            rollback_new_assets(&self.data_dir, &game_id, &new_asset_ids);
+            failure
+        })?;
 
         let clamp_focus = |value: f64| -> f64 {
             if value.is_finite() {
@@ -1500,7 +1434,7 @@ impl AppService {
                 0.5
             }
         };
-        let poster_focus = PosterFocus {
+        appearance.poster_focus = PosterFocus {
             x: clamp_focus(input.appearance.poster_focus.x),
             y: clamp_focus(input.appearance.poster_focus.y),
         };
@@ -1512,11 +1446,7 @@ impl AppService {
             name: trimmed_name.to_owned(),
             program_path: program_path.to_string_lossy().into_owned(),
             roots,
-            appearance: StoredAppearance {
-                poster_id: poster_id.clone(),
-                icon_id: icon_id.clone(),
-                poster_focus,
-            },
+            appearance,
             rules_version,
             save_state,
             created_at: existing
@@ -1540,19 +1470,19 @@ impl AppService {
         // 库文件已经成功落盘后才清理旧配图；清理失败只留下孤立文件，不影响新库。
         self.library = Some(next_library);
         self.sessions.remove(&input.edit_id);
-        let mut stale_assets = Vec::new();
-        if old_appearance.poster_id != poster_id {
-            if let Some(old) = old_appearance.poster_id {
-                stale_assets.push(old);
+        let next = &stored_game.appearance;
+        for (old, new) in [
+            (old_appearance.poster_id, &next.poster_id),
+            (old_appearance.icon_id, &next.icon_id),
+            (old_appearance.backdrop_id, &next.backdrop_id),
+            (old_appearance.cover_id, &next.cover_id),
+            (old_appearance.logo_id, &next.logo_id),
+        ] {
+            if &old != new {
+                if let Some(id) = old {
+                    artwork::remove_asset(&self.data_dir, &game_id, &id);
+                }
             }
-        }
-        if old_appearance.icon_id != icon_id {
-            if let Some(old) = old_appearance.icon_id {
-                stale_assets.push(old);
-            }
-        }
-        for stale in stale_assets {
-            artwork::remove_asset(&self.data_dir, &game_id, &stale);
         }
 
         Ok(SaveGameResult {
@@ -1717,6 +1647,9 @@ impl AppService {
                 program_selection_id: Some(input.program_selection_id),
                 roots,
                 appearance: AppearanceInput {
+                    backdrop: None,
+                    cover: None,
+                    logo: None,
                     expected_revision: 0,
                     poster: ArtworkChoice {
                         mode: ArtworkMode::Keep,
@@ -2062,6 +1995,9 @@ mod tests {
 
     fn appearance() -> AppearanceInput {
         AppearanceInput {
+            backdrop: None,
+            cover: None,
+            logo: None,
             expected_revision: 0,
             poster: ArtworkChoice {
                 mode: ArtworkMode::Keep,
@@ -2173,6 +2109,9 @@ mod tests {
                 })
                 .collect(),
             appearance: AppearanceInput {
+                backdrop: None,
+                cover: None,
+                logo: None,
                 expected_revision: detail.revision,
                 poster: ArtworkChoice {
                     mode: ArtworkMode::Keep,
@@ -2487,6 +2426,49 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(failed.code, "DRAFT_EXPIRED");
+    }
+
+    #[test]
+    fn cinema_art_is_saved_separately_and_overrides_downloads() {
+        let mut fx = fixture();
+        let path = fx.root.join("hero.png");
+        write_png(&path, 80, 42);
+        assert!(artwork::prepare_artwork(&path, ArtworkSlot::Logo).is_err());
+        let edit = fx
+            .service
+            .begin_edit(BeginEditInput { game_id: None })
+            .unwrap()
+            .edit_id;
+        let program = select(&mut fx.service, &edit, PickPurpose::Program, &fx.program);
+        let selection_id = select(&mut fx.service, &edit, PickPurpose::Backdrop, &path);
+        let preview = fx
+            .service
+            .preview_artwork(PreviewArtworkInput {
+                edit_id: edit.clone(),
+                selection_id,
+            })
+            .unwrap();
+        let mut input = input_for(&edit, Some(program), None, "cinema");
+        input.appearance.backdrop = Some(ArtworkChoice {
+            mode: ArtworkMode::Replace,
+            preview_id: Some(preview.preview_id),
+        });
+        let game = fx.service.save_game(input).unwrap().game;
+        assert!(game.poster_id.is_none());
+        let dir = fx.data_dir.join("media").join(&game.game_id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("meta.json"),
+            r#"{"backdrop":"backdrop.png","cover":"cover.png"}"#,
+        )
+        .unwrap();
+        write_png(&dir.join("backdrop.png"), 25, 10);
+        write_png(&dir.join("cover.png"), 20, 10);
+        let appearance = fx.service.stored_game(&game.game_id).unwrap().appearance;
+        let view =
+            crate::game_media::read_game_media(&fx.data_dir, &game.game_id, &appearance).unwrap();
+        assert_eq!(view.backdrop_url, Some(preview.data_url));
+        assert!(view.cover_url.is_some());
     }
 
     #[test]

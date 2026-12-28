@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import * as ipc from '../ipc/client'
+import { formatDateTime } from '../utils/format'
 import type {
   CloudSnapshotInfo,
-  GameMediaView,
   PlanActionResult,
   RecoveryItem,
   SnapshotInfo,
@@ -16,20 +16,7 @@ import backSoundUrl from '../assets/sounds/ui-back.ogg?url'
 import launchSoundUrl from '../assets/sounds/ui-launch.ogg?url'
 import BigPictureSaves from './BigPictureSaves.vue'
 import BigPictureConfirm from './BigPictureConfirm.vue'
-
-interface BigPictureGame {
-  gameId: string
-  name: string
-  iconUrl: string | null
-  posterUrl?: string | null
-  programPath?: string
-  installState: string
-  processState: string
-  saveState: string
-  cloudState: string
-  playtimeSeconds?: number
-  lastPlayedAt?: string | null
-}
+import { useBigPictureArt, type BigPictureGame } from './useBigPictureArt'
 
 interface SavesView {
   snapshots: SnapshotInfo[]
@@ -48,18 +35,23 @@ const props = defineProps<{
   initialGameId?: string | null
   blocked?: boolean
   tasks?: TaskView[]
-  localSavesGame?: { gameId: string; name: string } | null
+  localSavesGame?: BigPictureGame | null
   localSavesView?: SavesView | null
   localActionError?: string | null
   pendingConfirm?: { plan: PlanActionResult; request: { gameName: string; gameId: string; action: string } } | null
   confirmBusy?: boolean
   confirmError?: string | null
   confirmCanReplan?: boolean
+  operation?: string
+  deleting?: boolean
+  cooldown?: boolean
+  notice?: string | null
   cloudConnected?: boolean
 }>()
 
 const emit = defineEmits<{
   close: []
+  requestDetail: [gameId: string]
   launch: [gameId: string]
   openLocalSaves: [gameId: string]
   closeSaves: []
@@ -70,6 +62,10 @@ const emit = defineEmits<{
   restoreLocalLaunch: [snapshotId: string]
   retryLocal: []
   uploadCloud: []
+  loadCloud: []
+  deleteCloud: [snapshotId: string]
+  resume: [taskId: string]
+  cancelTask: [taskId: string]
   refreshCloud: []
   restoreCloud: [snapshotId: string]
   restoreCloudLaunch: [snapshotId: string]
@@ -78,25 +74,71 @@ const emit = defineEmits<{
   replan: []
 }>()
 
-const selectedIndex = ref(Math.max(0, props.games.findIndex((game) => game.gameId === props.initialGameId)))
-const selected = computed(() => props.games[selectedIndex.value] ?? null)
-const gameRunning = computed(() => props.games.some((game) => game.processState === 'RUNNING'))
+const games = computed(() => {
+  const timestamp = (game: BigPictureGame) => Date.parse(game.lastPlayedAt ?? '') || 0
+  return [...props.games].sort((a, b) => timestamp(b) - timestamp(a))
+})
+const selectedId = ref(props.initialGameId)
+const selectedIndex = computed(() => Math.max(0, games.value.findIndex(game => game.gameId === selectedId.value)))
+const selected = computed(() => games.value[selectedIndex.value] ?? null)
+const railStart = computed(() => Math.max(0, Math.min(selectedIndex.value - 2, games.value.length - 5)))
+const rail = computed(() => games.value.slice(railStart.value, railStart.value + 5))
+const nearby = computed(() => {
+  const list = games.value
+  if (!list.length) return []
+  const index = selectedIndex.value
+  const next = list[(index + 1) % list.length]!
+  const previous = list[(index + list.length - 1) % list.length]!
+  return [...new Set([list[index]!, next, previous, ...rail.value])]
+})
+const requested = new Set<string>()
+watch(nearby, list => {
+  for (const { gameId } of list) {
+    if (requested.has(gameId)) continue
+    requested.add(gameId)
+    emit('requestDetail', gameId)
+  }
+}, { immediate: true })
+const { backdrop, cover, logo, icon } = useBigPictureArt(nearby, selected)
+const railTitle = computed(() => rail.value.every(game => game.lastPlayedAt) ? '最近游玩' : '游戏库')
+const gameRunning = computed(() => props.games.some((game) => game.processState !== 'STOPPED'))
 const now = ref(new Date())
 const gamepadName = ref('')
 const muted = ref(false)
 const page = ref<'home' | 'saves'>('home')
-const deleteError = ref<string | null>(null)
-const mediaMap = ref<Record<string, GameMediaView>>({})
+const initialTab = ref<'local' | 'cloud'>('local')
+const home = ref<HTMLElement | null>(null)
+const panel = ref<'全部游戏' | '游戏记录' | '游戏详情' | '更多选项' | null>(null)
+const panelBody = ref<HTMLElement | null>(null)
+const records = computed(() => games.value.filter(game => game.lastPlayedAt || game.playtimeSeconds))
 const savesRef = ref<InstanceType<typeof BigPictureSaves> | null>(null)
 const confirmRef = ref<InstanceType<typeof BigPictureConfirm> | null>(null)
-const selectedMedia = computed(() => (selected.value ? mediaMap.value[selected.value.gameId] ?? null : null))
-const backdropUrl = computed(
-  () => selectedMedia.value?.backdropUrl ?? selected.value?.posterUrl ?? selected.value?.iconUrl ?? null,
-)
 const activeTasks = computed(() => (props.tasks ?? []).filter((task) => task.state !== 'FINISHED'))
 const focusedTask = computed(
   () => activeTasks.value.find((task) => task.gameId === selected.value?.gameId) ?? activeTasks.value[0] ?? null,
 )
+// Only direct-launch actions go to launch_game. Recovery still goes through the
+// existing snapshot picker and confirmation flow.
+const primary = computed(() => {
+  const game = selected.value
+  if (!game) return { label: '', enabled: false }
+  if (game.processState === 'UNKNOWN') return { label: '运行状态待确认', enabled: false }
+  if (game.processState === 'RUNNING') return { label: '正在游戏', enabled: false }
+  if (activeTasks.value.some(task => task.gameId === game.gameId)) return { label: '任务处理中', enabled: false }
+  if (game.installState === 'MISSING') return { label: '需重新关联', enabled: false }
+  const enabled = game.allowedActions.includes(game.primaryAction)
+  switch (game.primaryAction) {
+    case 'LAUNCH':
+    case 'LAUNCH_ONLY': return { label: '开始游戏', enabled }
+    case 'START_NEW': return { label: '开始新游戏', enabled }
+    case 'RESTORE_AND_LAUNCH': return { label: '选择云存档', enabled: enabled && props.cloudConnected }
+    case 'CHOOSE_PROGRESS': return { label: '选择进度', enabled }
+    case 'CONNECT_STORAGE': return { label: '需连接网盘', enabled: false }
+    case 'CHECK_PATH': return { label: '需检查路径', enabled: false }
+    case 'RELINK': return { label: '需重新关联', enabled: false }
+    default: return { label: '暂不可启动', enabled: false }
+  }
+})
 const glyphs = computed(() =>
   /playstation|dualshock|dualsense|ps4|ps5|wireless controller/i.test(gamepadName.value)
     ? { a: '✕', b: '○', x: '□', y: '△' }
@@ -117,7 +159,6 @@ const sampleUrls: Record<SoundKind, string> = {
 }
 const sampleBuffers: Partial<Record<SoundKind, AudioBuffer>> = {}
 let samplesRequested = false
-const mediaLookupAttempted = new Set<string>()
 
 function ensureAudio(): AudioContext | null {
   try {
@@ -237,44 +278,92 @@ function toggleMuted(): void {
   }
 }
 
-function move(delta: number): void {
-  if (!props.games.length) return
-  selectedIndex.value = (selectedIndex.value + delta + props.games.length) % props.games.length
+function choose(game: BigPictureGame): void {
+  selectedId.value = game.gameId
+  panel.value = null
+  nextTick(() => home.value?.focus({ preventScroll: true }))
   sound('move')
 }
 
-function launchSelected(): void {
-  if (!selected.value) return
+function move(delta: number): void {
+  const list = games.value
+  const next = list[(selectedIndex.value + delta + list.length) % list.length]
+  if (next) choose(next)
+}
+
+let lastWheel = -Infinity
+function onWheel(event: WheelEvent): void {
+  const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+  if (!delta || event.timeStamp - lastWheel < 140) return
+  lastWheel = event.timeStamp
+  move(Math.sign(delta))
+}
+
+function runPrimary(): void {
+  if (!selected.value || !primary.value.enabled) return
+  if (selected.value.primaryAction === 'RESTORE_AND_LAUNCH') return openSaves('cloud')
+  if (selected.value.primaryAction === 'CHOOSE_PROGRESS') return openSaves()
+  panel.value = null
   sound('launch')
   emit('launch', selected.value.gameId)
 }
 
-function openSaves(): void {
+function openSaves(tab: 'local' | 'cloud' = props.cloudConnected ? 'cloud' : 'local'): void {
   if (!selected.value) return
+  panel.value = null
+  initialTab.value = tab
   sound('confirm')
-  deleteError.value = null
   page.value = 'saves'
   emit('openLocalSaves', selected.value.gameId)
 }
 
-async function deleteCloudSnapshot(snapshotId: string): Promise<void> {
-  if (!selected.value || !props.localSavesGame) return
-  deleteError.value = null
-  try {
-    await ipc.deleteCloudSnapshot({
-      gameId: props.localSavesGame.gameId,
-      snapshotId,
-    })
-    emit('refreshCloud')
-  } catch (error) {
-    deleteError.value = ipc.errorText(error)
+function showPanel(title: typeof panel.value): void {
+  panel.value = title
+  sound(title ? 'confirm' : 'back')
+  nextTick(() => {
+    if (!title) home.value?.focus()
+    else panelBody.value?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+  })
+}
+
+function cycleFocus(container: HTMLElement | null, step: number): void {
+  if (!container) return
+  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+  const current = buttons.findIndex(button => button === document.activeElement)
+  const index = current < 0 && step < 0 ? buttons.length - 1 : (current + step + buttons.length) % buttons.length
+  buttons[index]?.focus()
+}
+
+function handleHome(action: string): void {
+  if (panel.value) {
+    if (action === 'back' || action === 'start') showPanel(null)
+    else if (action === 'activate') {
+      const button = panelBody.value?.querySelector<HTMLButtonElement>('button:focus')
+      if (button) button.click()
+      else cycleFocus(panelBody.value, 1)
+    } else if (['up', 'left', 'down', 'right'].includes(action)) {
+      cycleFocus(panelBody.value, action === 'up' || action === 'left' ? -1 : 1)
+      sound('move')
+    }
+    return
   }
+  if (action === 'activate') runPrimary()
+  else if (action === 'back') close()
+  else if (action === 'backup') openSaves()
+  else if (action === 'edit' || action === 'start') showPanel('更多选项')
+  else if (action === 'select') showPanel('全部游戏')
+  else if (action === 'up') showPanel('全部游戏')
+  else if (action === 'down' && selected.value) showPanel('游戏详情')
+  else if (action === 'left' || action === 'tab-prev') move(-1)
+  else if (action === 'right' || action === 'tab-next') move(1)
 }
 
 function closeSaves(): void {
+  if (props.deleting) return
   sound('back')
   page.value = 'home'
   emit('closeSaves')
+  nextTick(() => home.value?.focus())
 }
 
 function close(): void {
@@ -285,6 +374,7 @@ function close(): void {
 function onKeydown(event: KeyboardEvent): void {
   if (props.blocked) return
   if (props.pendingConfirm) {
+    if (event.repeat && !event.key.startsWith('Arrow')) { event.preventDefault(); return }
     if (['arrowup', 'arrowdown', 'enter', ' ', 'escape'].includes(event.key.toLowerCase())) event.preventDefault()
     const key = event.key.toLowerCase()
     if (key === 'arrowup') confirmRef.value?.handleAction('up')
@@ -294,6 +384,11 @@ function onKeydown(event: KeyboardEvent): void {
     return
   }
   if (page.value === 'saves') {
+    if (!savesRef.value && event.key === 'Escape') {
+      event.preventDefault()
+      closeSaves()
+      return
+    }
     if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'enter', ' ', 'escape', 'backspace', 'x', 'a', 'd', 'w', 's'].includes(event.key.toLowerCase())) {
       event.preventDefault()
       event.stopPropagation()
@@ -302,15 +397,26 @@ function onKeydown(event: KeyboardEvent): void {
     return
   }
   const key = event.key.toLowerCase()
-  if (['arrowleft', 'arrowup', 'arrowright', 'arrowdown', 'enter', 'escape', ' ', 'x'].includes(key)) {
-    event.stopPropagation()
+  const action = keyActions[key]
+  if (!action && key !== 'tab') return
+  event.preventDefault()
+  event.stopPropagation()
+  if (key === 'tab') {
+    cycleFocus(panelBody.value ?? home.value, event.shiftKey ? -1 : 1)
+    return
   }
-  if (event.repeat) return
-  if (key === 'arrowleft' || key === 'arrowup') move(-1)
-  else if (key === 'arrowright' || key === 'arrowdown') move(1)
-  else if (key === 'enter' || key === ' ') launchSelected()
-  else if (key === 'escape') close()
-  else if (key === 'x') openSaves()
+  if (!action || (event.repeat && !key.startsWith('arrow'))) return
+  const focused = document.activeElement
+  if (!panel.value && action === 'activate' && focused instanceof HTMLButtonElement && home.value?.contains(focused)) {
+    focused.click()
+    return
+  }
+  handleHome(action)
+}
+
+const keyActions: Record<string, string> = {
+  arrowleft: 'left', arrowright: 'right', arrowdown: 'down', arrowup: 'up',
+  enter: 'activate', ' ': 'activate', escape: 'back', x: 'backup', y: 'edit', contextmenu: 'start',
 }
 
 function onGamepadInput(payload: { action?: string; name?: string }): void {
@@ -328,75 +434,36 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
   if (props.blocked) return
   // While a game owns the controller, the launcher must not react to its ordinary
   // buttons (only connection state above remains live).
-  if (gameRunning.value) return
+  if (gameRunning.value || document.hidden) return
   if (props.pendingConfirm) {
     confirmRef.value?.handleAction(action)
     return
   }
   if (page.value === 'saves') {
-    savesRef.value?.handleAction(action)
+    if (!savesRef.value && action === 'back') closeSaves()
+    else savesRef.value?.handleAction(action)
     return
   }
-  if (action === 'activate') launchSelected()
-  else if (action === 'back' || action === 'start') close()
-  else if (action === 'backup') openSaves()
-  else if (action === 'left' || action === 'up') move(-1)
-  else if (action === 'right' || action === 'down') move(1)
+  handleHome(action)
 }
 
 async function startGamepadListener(): Promise<void> {
   try {
+    let received = false
     const stop = await listen<{ action?: string; name?: string }>('gamepadInput', (event) => {
+      received = true
       onGamepadInput(event.payload)
     })
     if (gamepadUnmounted) stop()
-    else unlistenGamepad = stop
+    else {
+      unlistenGamepad = stop
+      const name = await ipc.currentGamepad()
+      if (!gamepadUnmounted && !received) gamepadName.value = name
+    }
   } catch {
     // Keyboard and mouse remain available.
   }
 }
-
-async function loadMedia(): Promise<void> {
-  const wanted = props.games.filter((game) => !mediaMap.value[game.gameId]).slice(0, 12)
-  if (!wanted.length) return
-  const results = await Promise.all(
-    wanted.map(async (game) => {
-      try {
-        let media = await ipc.getGameMedia({ gameId: game.gameId })
-        const empty = !media.backdropUrl && !media.coverUrl && !media.logoUrl && !media.posterUrl
-        if (empty && game.programPath && !mediaLookupAttempted.has(game.gameId)) {
-          mediaLookupAttempted.add(game.gameId)
-          const lookup = await ipc.lookupGameRule({ programPath: game.programPath })
-          if (lookup.selected?.steamId) {
-            media = await ipc.fetchGameMedia({ gameId: game.gameId, steamId: lookup.selected.steamId })
-          }
-        }
-        return [game.gameId, media] as const
-      } catch {
-        return null
-      }
-    }),
-  )
-  const next = { ...mediaMap.value }
-  for (const entry of results) if (entry) next[entry[0]] = entry[1]
-  mediaMap.value = next
-  for (const media of Object.values(next).slice(0, 8)) {
-    for (const url of [media.backdropUrl, media.coverUrl, media.logoUrl, media.posterUrl]) {
-      if (!url) continue
-      const image = new Image()
-      image.src = url
-    }
-  }
-}
-
-watch(
-  () => props.games.map((game) => game.gameId).join('|'),
-  () => {
-    if (!props.games.length) selectedIndex.value = 0
-    else if (selectedIndex.value >= props.games.length) selectedIndex.value = props.games.length - 1
-    void loadMedia()
-  },
-)
 
 watch(
   () => props.localSavesGame,
@@ -415,11 +482,13 @@ watch(
 onMounted(() => {
   unlockAudio()
   void preloadSamples()
-  void loadMedia()
+  home.value?.focus({ preventScroll: true })
   window.addEventListener('pointerdown', unlockAudio, true)
   window.addEventListener('keydown', unlockAudio, true)
   clockTimer = setInterval(() => {
-    now.value = new Date()
+    if (gameRunning.value || document.hidden) return
+    const date = new Date()
+    if (Math.floor(date.getTime() / 60000) !== Math.floor(now.value.getTime() / 60000)) now.value = date
   }, 1000)
   window.addEventListener('keydown', onKeydown, true)
   void startGamepadListener()
@@ -447,18 +516,34 @@ function formatPlaytime(seconds = 0): string {
 }
 
 function lastPlayedText(value?: string | null): string {
-  if (!value) return '尚未开始'
+  if (!value) return '暂无记录'
   const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '尚未开始'
-  return date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  if (Number.isNaN(date.getTime())) return '暂无记录'
+  const today = new Date(now.value).setHours(0, 0, 0, 0)
+  const days = Math.round((today - new Date(date).setHours(0, 0, 0, 0)) / 86400000)
+  const day = days === 0 ? '今天' : days === 1 ? '昨天' : days > 1 && days < 7
+    ? date.toLocaleDateString('zh-CN', { weekday: 'short' })
+    : date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+  return `${day} ${date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
 }
 
-function statusLabel(game: BigPictureGame): string {
-  if (game.processState === 'RUNNING') return '正在游戏'
-  if (game.installState !== 'INSTALLED') return '程序缺失'
-  if (game.cloudState === 'AVAILABLE') return '已云备份'
-  return game.saveState === 'LOCAL' ? '本地进度' : '等待设置'
+function cloudLabel(game: BigPictureGame): string {
+  if (activeTasks.value.some(task => task.gameId === game.gameId && task.action === 'CLOUD_BACKUP')) return '云备份中'
+  if (!props.cloudConnected || game.cloudState === 'DISCONNECTED') return '云盘未连接'
+  if (game.cloudState === 'AVAILABLE') return '有云备份'
+  if (game.cloudState === 'NO_BACKUP') return '暂无云备份'
+  return '云存档待检查'
 }
+
+const noticeText = ref('')
+let noticeTimer: ReturnType<typeof setTimeout> | undefined
+watch(() => props.notice, text => {
+  clearTimeout(noticeTimer)
+  noticeText.value = text ?? ''
+  noticeTimer = setTimeout(() => { noticeText.value = '' }, 7000)
+})
+onBeforeUnmount(() => clearTimeout(noticeTimer))
+const waiting = computed(() => activeTasks.value.find(task => task.state === 'WAITING_USER' && task.gameId === selected.value?.gameId))
 
 function taskTitle(task: TaskView): string {
   if (task.state === 'WAITING_USER') return '需要确认'
@@ -473,13 +558,15 @@ function taskTitle(task: TaskView): string {
 }
 
 function taskStatus(task: TaskView): string {
-  if (task.state === 'WAITING_USER') return '等待确认'
+  if (task.state === 'WAITING_USER') return '更多选项中继续核对'
   const phase = task.progress?.phase
   if (phase === 'UPLOADING') {
     const completed = task.progress?.completedBytes ?? 0
     const total = task.progress?.totalBytes ?? 0
     return completed > 0 && total > 0 ? `上传中 ${Math.min(100, Math.round((completed / total) * 100))}%` : '上传中'
   }
+  if (phase === 'DOWNLOADING') return '下载中'
+  if (phase === 'RESTORING') return '写入存档中'
   if (phase === 'PACKING') return '准备中'
   if (phase === 'VERIFYING') return '校验中'
   return '处理中'
@@ -488,101 +575,147 @@ function taskStatus(task: TaskView): string {
 
 <template>
   <Teleport to="body">
-    <div class="big-picture" :class="{ 'is-saves': page === 'saves' }" role="dialog" aria-modal="true" aria-label="GameHub 大屏模式">
+    <div class="big-picture" :class="{ 'is-saves': page === 'saves', 'is-playing': gameRunning }" role="dialog" aria-modal="true" aria-label="GameHub 大屏模式">
       <Transition name="bp-bg">
-        <div
-          v-if="selected"
-          :key="selected.gameId"
-          class="bp-backdrop"
-          :class="{ 'is-cover': !selectedMedia?.backdropUrl && !selected.posterUrl }"
-          :style="backdropUrl ? { backgroundImage: `url(${backdropUrl})` } : undefined"
-        ></div>
+        <div :key="backdrop.url" class="bp-backdrop" aria-hidden="true">
+          <img v-if="backdrop.url" :src="backdrop.url" :style="{ objectPosition: backdrop.position }" alt="" draggable="false" />
+        </div>
       </Transition>
       <div class="bp-vignette"></div>
 
-      <header class="bp-header">
-        <div class="bp-brand">
-          <span class="bp-brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="19" height="19" fill="none"><path d="M7.5 8.2h9a3.5 3.5 0 0 1 3.4 2.7l1 4.3a2.3 2.3 0 0 1-4 2l-2-1.7h-5.8l-2 1.7a2.3 2.3 0 0 1-4-2l1-4.3a3.5 3.5 0 0 1 3.4-2.7Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" /><path d="M8 11.5v3M6.5 13h3M15.5 12h.01M17.5 14h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
-          </span>
-          <span>Game<b>Hub</b></span>
-        </div>
-        <nav class="bp-nav" aria-label="大屏模式页面">
-          <span class="is-active">游戏</span>
-          <button type="button" @click="openSaves">云存档</button>
-        </nav>
-        <div class="bp-header-right">
-          <span class="bp-clock">{{ now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</span>
-          <span class="bp-gamepad" :class="{ 'is-on': Boolean(gamepadName) }">{{ gamepadName ? `手柄：${gamepadName.split(' (')[0]}` : '手柄未连接' }}</span>
-          <button class="bp-sound" type="button" :aria-pressed="muted" @click="toggleMuted">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true"><path d="M4 9.5v5h3.2l4.3 3.4V6.1L7.2 9.5H4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path v-if="!muted" d="M14.5 9.2a4 4 0 0 1 0 5.6M17 6.7a7.5 7.5 0 0 1 0 10.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /><path v-else d="m15.2 9.5 4.3 5m0-5-4.3 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
-            {{ muted ? '静音' : '音效' }}
-          </button>
-          <button class="bp-exit" type="button" @click="close"><span class="bp-exit-glyph" aria-hidden="true">{{ glyphs.b }}</span> 退出大屏</button>
-        </div>
-      </header>
+      <div v-if="page === 'home'" ref="home" class="bp-home" tabindex="-1" :inert="Boolean(panel || pendingConfirm)">
+        <header class="bp-header">
+          <div class="bp-brand">
+            <svg viewBox="0 0 32 24" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M9 2.5c-3 0-5 2.2-6.1 6.2L.7 17.4c-.9 4.2 3.4 5.9 6.1 3.1l3.7-3.9h11l3.7 3.9c2.7 2.8 7 1.1 6.1-3.1l-2.2-8.7C28 4.7 26 2.5 23 2.5ZM8 6v3H5v2h3v3h2v-3h3V9h-3V6Zm15.7.1a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Zm-3.6 4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Z" />
+            </svg>GameHub
+          </div>
+          <nav v-if="selected" class="bp-nav" aria-label="大屏模式">
+            <span aria-current="page">游戏</span>
+            <button v-if="records.length" type="button" @click="showPanel('游戏记录')">游戏记录</button>
+            <button type="button" @click="openSaves('cloud')">云存档</button>
+          </nav>
+          <div class="bp-tools">
+            <span v-if="gamepadName" class="bp-pad" :title="gamepadName" aria-label="手柄已连接">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h10c2 0 3 2 4 6l1 5c.5 3-2 4-4 2l-3-3H9l-3 3c-2 2-4.5 1-4-2l1-5c1-4 2-6 4-6ZM6 10h4M8 8v4m8-1h.1m1.9-2h.1" /></svg>
+            </span>
+            <button type="button" aria-label="界面音效" :aria-pressed="!muted" :title="muted ? '开启界面音效' : '关闭界面音效'" @click="toggleMuted">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 9v6h4l5 4V5L7 9Z" />
+                <path v-if="muted" d="m16 10 5 5m0-5-5 5" />
+                <path v-else d="M16 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12" />
+              </svg>
+            </button>
+            <time>{{ now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</time>
+            <img v-if="icon && selected" class="bp-icon" :src="icon" :alt="`${selected.name} 图标`" draggable="false" />
+          </div>
+        </header>
 
-      <main v-if="selected" :key="selected.gameId" class="bp-main">
-        <img v-if="selectedMedia?.logoUrl" :src="selectedMedia.logoUrl" class="bp-logo" alt="" draggable="false" />
-        <h1 v-else class="bp-title">{{ selected.name }}</h1>
-        <div v-if="selectedMedia?.logoUrl" class="bp-title-cn"><i></i><span>{{ selected.name }}</span><i></i></div>
-        <p class="bp-subtitle">
-          <span>{{ formatPlaytime(selected.playtimeSeconds) }}</span>
-          <span>上次游玩 {{ lastPlayedText(selected.lastPlayedAt) }}</span>
-          <span>{{ statusLabel(selected) }}</span>
-        </p>
-        <div class="bp-actions">
-          <button class="bp-action bp-action-primary" type="button" @click="launchSelected"><span class="bp-key bp-key-a" aria-hidden="true">{{ glyphs.a }}</span> 开始游戏</button>
-          <button class="bp-more" type="button" aria-label="打开存档管理" title="存档管理" @click="openSaves">•••</button>
-        </div>
-      </main>
-      <main v-else class="bp-main"><h1 class="bp-title">游戏库是空的</h1></main>
+        <main v-if="selected" class="bp-main">
+          <div :key="selected.gameId" class="bp-identity" aria-live="polite">
+            <template v-if="logo">
+              <img class="bp-logo" :src="logo" alt="" draggable="false" />
+              <h1 class="bp-caption"><span>{{ selected.name }}</span></h1>
+            </template>
+            <h1 v-else class="bp-title" :title="selected.name">{{ selected.name }}</h1>
+          </div>
+          <p class="bp-subtitle">
+            <span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></svg>{{ formatPlaytime(selected.playtimeSeconds) }}</span>
+            <span>上次游玩　{{ lastPlayedText(selected.lastPlayedAt) }}</span>
+            <span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18H5a4.5 4.5 0 0 1-.3-9A7.5 7.5 0 0 1 19 8a5.2 5.2 0 0 1 0 10h-1" /><path v-if="cloudConnected && selected.cloudState === 'AVAILABLE'" d="m8 15 3 3 5-6" /><path v-else d="M6 18h12" /></svg>
+              {{ cloudLabel(selected) }}
+            </span>
+          </p>
+          <div class="bp-actions">
+            <button class="bp-action" type="button" :disabled="!primary.enabled" @click="runPrimary">
+              <i v-if="primary.enabled" class="bp-key" aria-hidden="true">{{ glyphs.a }}</i>{{ primary.label }}
+            </button>
+            <button class="bp-more" type="button" aria-label="更多选项" @click="showPanel('更多选项')">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3" /></svg>
+            </button>
+          </div>
+        </main>
+        <main v-else class="bp-main"><h1 class="bp-title">游戏库是空的</h1><button class="bp-action" type="button" @click="close">返回桌面模式</button></main>
 
-      <div v-if="focusedTask && page === 'home'" class="bp-taskbar">
-        <span class="bp-task-dot" aria-hidden="true"></span>
-        <strong>{{ taskTitle(focusedTask) }}</strong>
-        <span>{{ taskStatus(focusedTask) }}</span>
-        <span class="bp-task-game">{{ games.find((game) => game.gameId === focusedTask!.gameId)?.name }}</span>
+        <div v-if="cooldown" class="bp-taskbar" role="status"><strong>网盘限流</strong>等待重试</div>
+        <div v-else-if="focusedTask" class="bp-taskbar" role="status">
+          <strong>{{ taskTitle(focusedTask) }}</strong>{{ taskStatus(focusedTask) }}
+          <span>{{ games.find(game => game.gameId === focusedTask!.gameId)?.name }}</span>
+        </div>
+
+        <div v-else-if="noticeText" class="bp-taskbar" role="status"><span>{{ noticeText }}</span></div>
+        <footer v-if="selected" class="bp-footer">
+          <div class="bp-rail-head">
+            <h2>{{ railTitle }}</h2>
+            <button class="bp-all" type="button" @click="showPanel('全部游戏')">全部游戏<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></button>
+          </div>
+          <div class="bp-games" :aria-label="railTitle" @wheel.prevent="onWheel">
+            <button
+              v-for="(game, slot) in rail" :key="game.gameId" class="bp-game-card" type="button"
+              :class="{ 'is-active': game.gameId === selected.gameId, 'is-after': slot + railStart > selectedIndex }"
+              :style="{ '--slot': slot }" :aria-current="game.gameId === selected.gameId ? 'true' : undefined"
+              :aria-label="`选择 ${game.name}`" :title="game.name" @click="choose(game)" @dblclick="runPrimary"
+            >
+              <img v-if="cover(game)" :src="cover(game)" alt="" draggable="false" />
+              <span v-else class="bp-cover-fallback">{{ game.name }}</span>
+              <span v-if="game.processState === 'RUNNING'" class="bp-live" aria-label="正在游戏"></span>
+            </button>
+          </div>
+          <div class="bp-hints">
+            <button type="button" @click="showPanel('游戏详情')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7" /></svg>游戏详情</button>
+            <button type="button" @click="openSaves()"><i class="bp-key">{{ glyphs.x }}</i>管理存档</button>
+            <button type="button" @click="showPanel('更多选项')"><i class="bp-key">{{ glyphs.y }}</i>更多选项</button>
+            <button type="button" @click="close"><i class="bp-key">{{ glyphs.b }}</i>退出大屏</button>
+          </div>
+        </footer>
       </div>
 
-      <footer v-if="page === 'home'" class="bp-footer">
-        <div class="bp-rail-head"><span>最近游玩</span><button class="bp-all" type="button" @click="openSaves">全部游戏 <i>›</i></button></div>
-        <div v-if="games.length" class="bp-games">
-          <button
-            v-for="(game, index) in games"
-            :key="game.gameId"
-            class="bp-game-card"
-            :class="{ 'is-active': index === selectedIndex }"
-            :aria-current="index === selectedIndex ? 'true' : undefined"
-            :aria-label="`选择 ${game.name}`"
-            type="button"
-            @click="selectedIndex = index; sound('move')"
-            @dblclick="selectedIndex = index; launchSelected()"
-          >
-            <span class="bp-cover">
-              <img v-if="mediaMap[game.gameId]?.coverUrl || mediaMap[game.gameId]?.posterUrl || game.posterUrl || game.iconUrl" :src="mediaMap[game.gameId]?.coverUrl ?? mediaMap[game.gameId]?.posterUrl ?? game.posterUrl ?? game.iconUrl ?? undefined" alt="" draggable="false" />
-              <span v-else class="bp-cover-fallback">{{ game.name }}</span>
-              <span class="bp-cover-shade"></span>
-            </span>
-            <span v-if="game.processState === 'RUNNING'" class="bp-game-live" aria-hidden="true"></span>
-          </button>
-        </div>
-        <div class="bp-hints">
-          <span><i class="bp-dpad">✦</i><b>方向键 / 左摇杆</b> 切换游戏</span>
-          <span><i class="bp-key bp-key-a">{{ glyphs.a }}</i><b>开始游戏</b></span>
-          <span><i class="bp-key bp-key-x">{{ glyphs.x }}</i><b>存档管理</b></span>
-          <span><i class="bp-key bp-key-b">{{ glyphs.b }}</i><b>退出大屏</b></span>
-        </div>
-      </footer>
+      <div v-if="panel" class="bp-overlay" @click.self="showPanel(null)">
+        <section ref="panelBody" class="bp-panel" role="dialog" aria-modal="true" :aria-label="panel">
+          <h2>{{ panel }}</h2>
+          <template v-if="panel === '全部游戏' || panel === '游戏记录'">
+            <p v-if="panel === '游戏记录' && !records.length">尚无游戏记录</p>
+            <button v-for="game in panel === '全部游戏' ? games : records" :key="game.gameId" type="button" @click="choose(game)">
+              <span>{{ game.name }}</span>
+              <small v-if="panel === '游戏记录'">{{ formatPlaytime(game.playtimeSeconds) }} · {{ lastPlayedText(game.lastPlayedAt) }}</small>
+            </button>
+          </template>
+          <template v-else-if="selected">
+            <p>{{ selected.name }}</p>
+            <template v-if="waiting">
+              <p>{{ waiting.error?.message }}</p>
+              <button type="button" @click="emit('resume', waiting.taskId); showPanel(null)">继续核对</button>
+              <button type="button" @click="emit('cancelTask', waiting.taskId); showPanel(null)">取消任务</button>
+            </template>
+            <template v-if="panel === '游戏详情'">
+              <p>累计游玩　{{ formatPlaytime(selected.playtimeSeconds) }}</p>
+              <p>上次游玩　{{ lastPlayedText(selected.lastPlayedAt) }}</p>
+              <p>云存档　{{ cloudLabel(selected) }}</p>
+              <p v-if="selected.cloudLatestBackupAt">最近云备份　{{ formatDateTime(selected.cloudLatestBackupAt) }}</p>
+              <button type="button" :disabled="!primary.enabled" @click="runPrimary">{{ primary.label }}</button>
+            </template>
+            <button v-else type="button" @click="showPanel('游戏详情')">游戏详情</button>
+            <button v-if="panel === '更多选项' && records.length" type="button" @click="showPanel('游戏记录')">游戏记录</button>
+            <button v-if="panel === '更多选项'" type="button" @click="toggleMuted">{{ muted ? '开启界面音效' : '关闭界面音效' }}</button>
+            <button type="button" @click="openSaves('local')">本地存档</button>
+            <button type="button" @click="openSaves('cloud')">云存档</button>
+            <button v-if="panel === '更多选项'" type="button" @click="close">退出大屏</button>
+          </template>
+          <button class="bp-return" type="button" @click="showPanel(null)"><i class="bp-key">{{ glyphs.b }}</i>返回</button>
+        </section>
+      </div>
 
       <BigPictureSaves
-        v-if="page === 'saves' && localSavesView"
+        v-if="page === 'saves' && localSavesView && localSavesGame"
         ref="savesRef"
-        :game-name="localSavesGame?.name ?? selected?.name ?? ''"
+        :game="localSavesGame"
         :view="localSavesView"
+        :initial-tab="initialTab"
         :cloud-connected="Boolean(cloudConnected)"
-        :action-error="deleteError ?? localActionError ?? null"
-        :task="focusedTask"
+        :action-error="localActionError ?? null"
+        :operation="operation"
+        :task="activeTasks.find(task => task.gameId === localSavesGame?.gameId)"
         :glyphs="glyphs"
         @close="closeSaves"
         @feedback="sound"
@@ -593,12 +726,15 @@ function taskStatus(task: TaskView): string {
         @restore-local-launch="(snapshotId) => emit('restoreLocalLaunch', snapshotId)"
         @retry-local="emit('retryLocal')"
         @upload-cloud="emit('uploadCloud')"
+        @load-cloud="emit('loadCloud')"
         @refresh-cloud="emit('refreshCloud')"
         @restore-cloud="(snapshotId) => emit('restoreCloud', snapshotId)"
         @restore-cloud-launch="(snapshotId) => emit('restoreCloudLaunch', snapshotId)"
-        @delete-cloud="deleteCloudSnapshot"
+        @delete-cloud="(id) => emit('deleteCloud', id)"
       />
-      <div v-if="page === 'saves' && !localSavesView" class="bp-saves-loading"><i></i> 正在准备存档列表…</div>
+      <div v-else-if="page === 'saves'" class="bp-saves-loading">
+        正在准备存档列表… <button type="button" @click="closeSaves">返回</button>
+      </div>
 
       <BigPictureConfirm
         v-if="pendingConfirm"
@@ -619,84 +755,151 @@ function taskStatus(task: TaskView): string {
 </template>
 
 <style scoped>
-.big-picture { position: fixed; z-index: 250; inset: 0; display: flex; flex-direction: column; overflow: hidden; color: #f4f8ff; background: #06101c; font-family: inherit; user-select: none; }
-.bp-backdrop { position: absolute; inset: -3%; background-position: center 42%; background-size: cover; filter: blur(3px) saturate(1.04); opacity: 0.78; transform: scale(1.04); }
-.bp-backdrop.is-cover { filter: blur(12px) saturate(0.9); opacity: 0.45; }
-.bp-bg-enter-active, .bp-bg-leave-active { transition: opacity 480ms ease; }
+/* One unit is one design pixel at 1920 × 1080. Vertical anchors follow the screen. */
+.big-picture {
+  --u: min(.052083333vw, .092592593vh);
+  --edge: 5.21vw;
+  --mint: #9bf6dd;
+  --scene: radial-gradient(ellipse at 74% 31%, #427770, transparent 40%), linear-gradient(135deg, #081b1e, #112c32 52%, #070d14);
+  position: fixed;
+  z-index: 250;
+  inset: 0;
+  overflow: hidden;
+  background: var(--scene);
+  color: #f7fafb;
+  user-select: none;
+  isolation: isolate;
+}
+.bp-backdrop, .bp-vignette, .bp-home, .bp-overlay, .bp-saves-loading { position: absolute; inset: 0; }
+.bp-backdrop { background: var(--scene); }
+.bp-backdrop img, .bp-game-card img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* Keep the outgoing layer opaque until its replacement covers it. */
+.bp-bg-enter-active { transition: opacity 380ms ease-in-out; }
+.bp-bg-leave-active { transition: opacity 380ms step-end; }
 .bp-bg-enter-from, .bp-bg-leave-to { opacity: 0; }
-.bp-vignette { position: absolute; inset: 0; background: radial-gradient(ellipse at 28% 45%, rgba(3, 12, 25, 0.03), rgba(3, 12, 25, 0.62) 68%), linear-gradient(90deg, rgba(3, 12, 24, 0.78) 0%, rgba(3, 12, 24, 0.22) 50%, rgba(3, 12, 24, 0.1) 100%), linear-gradient(180deg, rgba(3, 11, 23, 0.62) 0%, transparent 22%, rgba(3, 11, 23, 0.94) 100%); pointer-events: none; }
-.bp-header { position: relative; z-index: 3; display: flex; align-items: center; justify-content: space-between; padding: 24px 48px 12px; }
-.bp-brand { display: flex; align-items: center; gap: 10px; color: #f3f9ff; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
-.bp-brand b { color: #67e6ba; }
-.bp-nav { display: flex; align-items: center; gap: 26px; margin-left: 38px; margin-right: auto; font-size: 12px; }
-.bp-nav span, .bp-nav button { padding: 8px 2px; border: 0; background: transparent; color: #89a2be; font-size: 12px; cursor: pointer; }
-.bp-nav .is-active { color: #f3f9ff; font-weight: 650; box-shadow: inset 0 -2px 0 #6fe9bd; }
-.bp-nav button:hover { color: #e4f5ff; }
-.bp-brand-mark { display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid rgba(121, 231, 193, 0.25); border-radius: 9px; background: rgba(36, 114, 100, 0.16); color: #84f0cc; }
-.bp-header-right { display: flex; align-items: center; gap: 12px; color: #a9bcd8; font-size: 11px; }
-.bp-clock { color: #f1f7ff; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.bp-gamepad { display: inline-flex; align-items: center; }
-.bp-gamepad::before { width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: #637890; content: ''; }
-.bp-gamepad.is-on { color: #8cf0c2; }
-.bp-gamepad.is-on::before { background: #69e6b4; box-shadow: 0 0 10px rgba(105, 230, 180, 0.75); }
-.bp-sound, .bp-exit { display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px; border: 1px solid rgba(229, 243, 255, 0.18); border-radius: 999px; background: rgba(9, 23, 44, 0.48); color: #cfe1fb; font-size: 11px; cursor: pointer; }
-.bp-sound:hover, .bp-exit:hover { border-color: rgba(128, 208, 255, 0.7); background: rgba(23, 59, 95, 0.72); }
-.bp-exit-glyph { display: inline-grid; width: 19px; height: 19px; place-items: center; border: 1px solid rgba(255, 173, 173, 0.4); border-radius: 50%; background: rgba(255, 255, 255, 0.07); color: #ffc7c7; font-size: 9px; font-weight: 700; }
-.bp-main { position: relative; z-index: 2; display: flex; flex: 1; flex-direction: column; justify-content: center; padding: 10px 78px 36px; animation: bp-reveal 360ms cubic-bezier(0.2, 0.75, 0.25, 1) both; }
-@keyframes bp-reveal { from { opacity: 0; transform: translateY(12px); filter: blur(4px); } to { opacity: 1; transform: translateY(0); filter: blur(0); } }
-.bp-kicker { display: flex; align-items: center; gap: 13px; color: #8edfff; font-size: 11px; font-weight: 700; letter-spacing: 0.22em; }
-.bp-index { padding: 3px 9px; border: 1px solid rgba(135, 214, 255, 0.2); border-radius: 999px; color: #d6efff; font-size: 10px; font-weight: 650; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; }
-.bp-index i { color: #7397b8; font-style: normal; }
-.bp-title { max-width: 78%; margin: 12px 0 0; color: #fff; font-size: clamp(46px, 6.3vw, 96px); font-weight: 780; letter-spacing: -0.055em; line-height: 1.04; text-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
-.bp-logo { display: block; width: auto; max-width: min(58%, 760px); height: clamp(72px, 13vh, 154px); margin-top: 10px; object-fit: contain; object-position: left center; filter: drop-shadow(0 11px 26px rgba(0, 0, 0, 0.48)); }
-.bp-title-cn { display: flex; align-items: center; gap: 14px; margin-top: 8px; color: #e9eef4; font-size: 17px; font-weight: 500; letter-spacing: 0.16em; text-shadow: 0 2px 9px rgba(0, 0, 0, 0.45); }
-.bp-title-cn i { display: block; width: 46px; height: 1px; background: rgba(221, 235, 251, 0.45); }
-.bp-subtitle { display: flex; flex-wrap: wrap; gap: 16px; margin: 19px 0 0; color: #c0d3eb; font-size: 13px; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.4); }
-.bp-subtitle span + span { padding-left: 16px; border-left: 1px solid rgba(217, 235, 255, 0.24); }
-.bp-actions { display: flex; align-items: center; gap: 14px; margin-top: 28px; }
-.bp-action { display: inline-flex; align-items: center; gap: 10px; padding: 10px 24px 10px 10px; border: 1px solid rgba(219, 237, 255, 0.18); border-radius: 999px; background: rgba(8, 24, 46, 0.5); color: #e7f1ff; font-size: 15px; font-weight: 650; cursor: pointer; transition: transform 150ms ease, box-shadow 150ms ease; }
-.bp-action-primary { padding: 10px 26px 10px 10px; border-color: rgba(255, 255, 255, 0.92); background: #f5f8fb; color: #0a1623; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25); }
-.bp-action-primary:hover { transform: translateY(-1px); border-color: #fff; background: #fff; }
-.bp-action-primary .bp-key { flex-basis: 32px; width: 32px; height: 32px; border-color: #0e1d2d; background: #0b1927; color: #fff; text-shadow: none; font-size: 12px; }
-.bp-more { display: inline-grid; width: 49px; height: 49px; place-items: center; padding-bottom: 7px; border: 1px solid rgba(214, 234, 255, 0.18); border-radius: 50%; background: rgba(7, 22, 39, 0.58); color: #e8f4ff; font-size: 16px; letter-spacing: 2px; cursor: pointer; transition: border-color 150ms ease, background 150ms ease; }
-.bp-more:hover { border-color: rgba(126, 210, 255, 0.65); background: rgba(22, 58, 86, 0.7); }
-.bp-key { display: inline-grid; flex: 0 0 26px; width: 26px; height: 26px; place-items: center; border: 1px solid rgba(255, 255, 255, 0.32); border-radius: 50%; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; font-size: 11px; font-weight: 700; line-height: 1; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.2); box-shadow: inset 0 2px 2px rgba(255, 255, 255, 0.28), inset 0 -2px 3px rgba(0, 0, 0, 0.22), 0 3px 8px rgba(0, 0, 0, 0.32); position: relative; }
-.bp-key-a { border-color: rgba(164, 255, 197, 0.72); background: radial-gradient(circle at 36% 26%, #8de7aa 0%, #42bf70 48%, #167c43 100%); color: #052815; }
-.bp-key-b { border-color: rgba(255, 180, 180, 0.72); background: radial-gradient(circle at 36% 26%, #ff9b9b 0%, #e45b62 48%, #982d3c 100%); color: #29080d; }
-.bp-key-x { border-color: rgba(169, 213, 255, 0.75); background: radial-gradient(circle at 36% 26%, #9bd0ff 0%, #4a98e8 48%, #1e5ea9 100%); color: #061c38; }
-.bp-key-y { border-color: rgba(255, 226, 150, 0.78); background: radial-gradient(circle at 36% 26%, #ffe99c 0%, #e8ba45 48%, #a37a17 100%); color: #2c1c03; }
-.bp-footer { position: relative; z-index: 2; padding: 0 48px 20px; }
-.bp-rail-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; padding: 0 2px; color: #d6e7fb; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
-.bp-all { border: 0; background: transparent; color: #86a3c2; font-size: 10px; cursor: pointer; }
-.bp-all i { margin-left: 4px; color: #c2d8ee; font-size: 16px; font-style: normal; line-height: 0; vertical-align: -1px; }
-.bp-all:hover { color: #e1f2ff; }
-.bp-games { display: flex; gap: clamp(12px, 1.15vw, 20px); overflow-x: auto; padding: 13px 7px 17px 1px; scrollbar-width: none; }
-.bp-games::-webkit-scrollbar { display: none; }
-.bp-game-card { position: relative; display: flex; flex: 0 0 clamp(220px, 15vw, 292px); flex-direction: column; gap: 8px; padding: 0; border: 0; background: transparent; color: #edf6ff; text-align: left; cursor: pointer; transition: transform 210ms cubic-bezier(0.2, 0.8, 0.2, 1), filter 210ms ease; }
-.bp-game-card:hover { transform: translateY(-2px); }
-.bp-game-card.is-active { transform: translateY(-4px) scale(1.16); z-index: 2; }
-.bp-cover { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid rgba(231, 243, 255, 0.14); border-radius: 11px; background: #12283e; box-shadow: 0 12px 26px rgba(0, 0, 0, 0.24); }
-.bp-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.bp-cover-fallback { position: absolute; inset: 0; display: grid; overflow: hidden; padding: 10px; place-items: center; color: #bfe4fb; background: linear-gradient(145deg, #183b57, #0b1d31); font-size: 17px; font-weight: 650; line-height: 1.25; text-align: center; }
-.bp-cover-shade { position: absolute; inset: 0; background: linear-gradient(180deg, transparent 48%, rgba(2, 10, 20, 0.54)); }
-.bp-game-card.is-active .bp-cover { border-color: rgba(129, 242, 201, 0.95); box-shadow: 0 0 0 2px rgba(103, 234, 184, 0.2), 0 0 22px rgba(88, 229, 181, 0.24), 0 16px 34px rgba(0, 0, 0, 0.38); }
-.bp-card-copy { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 2px; }
-.bp-card-copy strong { overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.bp-card-copy small { flex: 0 0 auto; color: #91aac7; font-size: 9.5px; }
-.bp-card-copy strong { color: #b7c8da; }
-.bp-game-card.is-active .bp-card-copy strong { color: #fff; }
-.bp-game-live { position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; border-radius: 50%; background: #6ee9bd; box-shadow: 0 0 10px #6ee9bd; }
-.bp-hints { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px 22px; padding-top: 12px; border-top: 1px solid rgba(219, 237, 255, 0.11); color: #8fa9ca; font-size: 11px; }
-.bp-hints span { display: inline-flex; align-items: center; gap: 7px; }
-.bp-hints b { color: #dceaff; font-weight: 600; }
-.bp-dpad { display: inline-grid; width: 23px; height: 23px; place-items: center; border: 1px solid rgba(207, 230, 255, 0.3); border-radius: 8px; background: linear-gradient(145deg, #38536f, #13243b); color: #e0f2ff; font-size: 15px; font-style: normal; box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.25), 0 2px 7px rgba(0, 0, 0, 0.3); }
-.bp-taskbar { position: absolute; z-index: 4; top: 82px; right: 48px; display: flex; align-items: center; gap: 9px; padding: 8px 13px; border: 1px solid rgba(124, 225, 191, 0.22); border-radius: 999px; background: rgba(5, 23, 33, 0.62); backdrop-filter: blur(9px); color: #b8d9dc; font-size: 11px; }
-.bp-taskbar strong { color: #dcfbef; font-weight: 600; }
-.bp-taskbar small { margin-left: 4px; color: #d8f3e8; }
-.bp-taskbar .bp-task-game { color: #7f9fbd; }
-.bp-task-dot { width: 6px; height: 6px; border-radius: 50%; background: #6ee9bd; box-shadow: 0 0 9px #6ee9bd; animation: bp-pulse 1s ease infinite alternate; }
-@keyframes bp-pulse { to { opacity: 0.3; } }
-.bp-saves-loading { position: absolute; z-index: 5; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; background: rgba(2, 9, 19, 0.92); color: #99cfc5; font-size: 13px; }
-@media (max-width: 1100px) { .bp-header { padding-left: 28px; padding-right: 28px; } .bp-main { padding-left: 42px; padding-right: 42px; } .bp-footer { padding-left: 28px; padding-right: 28px; } .bp-game-card { flex-basis: 220px; } .bp-taskbar { right: 28px; } }
-@media (max-height: 720px) { .bp-header { padding-top: 16px; } .bp-main { padding-bottom: 10px; } .bp-title { font-size: clamp(38px, 5vw, 62px); } .bp-logo { height: 70px; } .bp-actions { margin-top: 18px; } .bp-footer { padding-bottom: 12px; } .bp-game-card { flex-basis: 215px; } .bp-hints { padding-top: 9px; } }
+.bp-vignette {
+  background:
+    linear-gradient(0deg, #070a10 0%, #060c10fa 10%, #050e12c4 19%, #05111542 35%, transparent 54%),
+    linear-gradient(90deg, #041014ed 0%, #041517c2 23%, #05141668 45%, transparent 68%),
+    linear-gradient(180deg, #030a10b3, #0410141c 20%, transparent 45%);
+  pointer-events: none;
+}
+.bp-home, .bp-overlay { font-size: calc(24 * var(--u)); text-shadow: 0 2px 9px #0009; outline: none; }
+.bp-home button, .bp-panel button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(12 * var(--u));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-shadow: inherit;
+  cursor: pointer;
+  transition: transform 180ms ease, color 150ms ease, background-color 150ms ease;
+}
+.bp-home button:focus-visible, .bp-panel button:focus-visible { outline: max(2px, calc(3 * var(--u))) solid var(--mint); outline-offset: calc(6 * var(--u)); }
+.bp-home button:hover { color: var(--mint); }
+.bp-home button:disabled, .bp-panel button:disabled { opacity: .64; cursor: default; }
+.bp-home svg, .bp-panel svg { width: 1.12em; height: 1.12em; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.bp-header, .bp-brand, .bp-nav, .bp-tools, .bp-pad, .bp-actions, .bp-subtitle, .bp-subtitle span, .bp-rail-head, .bp-hints, .bp-caption, .bp-taskbar { display: flex; align-items: center; }
+.bp-header, .bp-main, .bp-footer { position: absolute; left: var(--edge); right: var(--edge); }
+.bp-header { top: 6.85%; transform: translateY(-50%); font-size: calc(26 * var(--u)); }
+.bp-brand { gap: calc(13 * var(--u)); font-size: calc(33 * var(--u)); font-weight: 750; letter-spacing: -.045em; }
+.bp-brand svg { width: calc(48 * var(--u)); height: calc(36 * var(--u)); color: var(--mint); fill: currentColor; stroke: none; }
+.bp-nav { gap: calc(46 * var(--u)); margin-left: calc(38 * var(--u)); color: #e0e6e7d6; }
+.bp-nav::before { content: ''; height: 1em; width: 1px; background: #ffffff47; }
+.bp-nav span { position: relative; color: white; font-weight: 650; }
+.bp-nav span::after { content: ''; position: absolute; bottom: -.55em; left: 20%; width: 60%; height: max(2px, .14em); border-radius: 1em; background: var(--mint); box-shadow: 0 0 .55em #98ffdd69; }
+.bp-tools { margin-left: auto; gap: calc(32 * var(--u)); font-size: calc(31 * var(--u)); font-variant-numeric: tabular-nums; }
+.bp-tools button { width: 1.5em; height: 1.5em; border-radius: 50%; }
+.bp-tools button:hover { background: #ffffff21; }
+.bp-pad { gap: .35em; }
+.bp-pad::after, .bp-live { content: ''; width: .32em; height: .32em; border-radius: 50%; background: var(--mint); box-shadow: 0 0 .5em #93ffda8c; }
+.bp-icon { width: calc(56 * var(--u)); aspect-ratio: 1; object-fit: cover; border-radius: 50%; background: #ffffff1c; box-shadow: 0 0 0 1px #ffffff42; }
+
+.bp-main { bottom: 41.3%; }
+.bp-identity { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; height: calc(218 * var(--u)); animation: bp-reveal 280ms ease-out both; }
+@keyframes bp-reveal { from { opacity: 0; transform: translateY(calc(10 * var(--u))); } to { opacity: 1; transform: none; } }
+.bp-logo { display: block; width: calc(688 * var(--u)); height: calc(164 * var(--u)); object-fit: contain; object-position: left bottom; filter: drop-shadow(0 5px 12px #0006); animation: bp-reveal 280ms ease-out both; }
+.bp-caption { width: calc(688 * var(--u)); gap: .75em; margin-top: calc(17 * var(--u)); font-family: SimSun, 'Songti SC', serif; font-size: calc(31 * var(--u)); font-weight: 500; line-height: 1.2; letter-spacing: .48em; }
+.bp-caption span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: -.48em; }
+.bp-caption::before, .bp-caption::after { content: ''; flex: 1 0 8%; height: max(1px, calc(1.4 * var(--u))); background: linear-gradient(90deg, transparent, #f1fffcc7); }
+.bp-caption::after { transform: rotate(180deg); }
+.bp-title { display: -webkit-box; max-width: 64%; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: calc(92 * var(--u)); line-height: 1.18; letter-spacing: -.025em; font-weight: 750; text-wrap: balance; }
+.bp-subtitle { gap: calc(51 * var(--u)); margin-top: calc(46 * var(--u)); color: #edf4f5; line-height: calc(36 * var(--u)); font-variant-numeric: tabular-nums; }
+.bp-subtitle span { gap: .48em; }
+.bp-subtitle svg { width: 1em; height: 1em; }
+.bp-subtitle span:last-child svg { color: #bceede; width: 1.23em; height: 1.23em; }
+.bp-actions { gap: calc(21 * var(--u)); margin-top: calc(38 * var(--u)); }
+.bp-home .bp-action, .bp-home .bp-more { height: calc(82 * var(--u)); border-radius: calc(42 * var(--u)); box-shadow: 0 6px 24px #0003; text-shadow: none; }
+.bp-home .bp-action { min-width: calc(279 * var(--u)); gap: calc(17 * var(--u)); color: #101319; background: #f8fafc; font-size: calc(29 * var(--u)); font-weight: 650; }
+.bp-home .bp-more { width: calc(82 * var(--u)); font-size: calc(31 * var(--u)); background: #ffffff1c; border: 1px solid #ffffff26; backdrop-filter: blur(14px); }
+.bp-home .bp-action:enabled:hover { background: var(--mint); color: #081512; transform: scale(1.04); }
+.bp-home .bp-more:hover { background: #ffffff30; transform: scale(1.06); }
+.bp-key { display: inline-grid; width: calc(33 * var(--u)); height: calc(33 * var(--u)); place-items: center; border-radius: 50%; color: #11151a; background: #f2f6fa; font-size: calc(18 * var(--u)); line-height: 1; font-weight: 700; font-style: normal; text-shadow: none; }
+.bp-action .bp-key { background: #101216; color: white; }
+
+.bp-footer { bottom: 4.9%; }
+.bp-rail-head { justify-content: space-between; margin-bottom: calc(37 * var(--u)); }
+.bp-rail-head h2 { font-size: calc(27 * var(--u)); line-height: 1.4; font-weight: 650; }
+.bp-rail-head .bp-all { font-size: calc(22 * var(--u)); color: #e0ebe9d9; }
+.bp-games { position: relative; height: min(15.1vh, 7.8vw); }
+/* Five slots: four regular cards, one 1.21x card and four gaps of 1/14 card. */
+.bp-games .bp-game-card {
+  --shift: 0%;
+  --scale: 1;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 18.196%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: calc(15 * var(--u));
+  background: linear-gradient(135deg, #244345, #101c25);
+  box-shadow: 0 6px 20px #0005;
+  transform-origin: left center;
+  transform: translateX(calc(var(--slot) * 107.143% + var(--shift))) scale(var(--scale));
+  transition: transform 260ms cubic-bezier(.2,.75,.2,1), box-shadow 230ms ease;
+}
+.bp-game-card.is-after { --shift: 21%; }
+.bp-game-card::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px #ffffff1f; background: #050a101a; transition: opacity 200ms ease; }
+.bp-game-card:hover::after, .bp-game-card.is-active::after { opacity: 0; }
+.bp-games .bp-game-card.is-active {
+  --scale: 1.21;
+  z-index: 1;
+  box-shadow: 0 0 0 max(1px, calc(2 * var(--u))) var(--mint), 0 0 calc(22 * var(--u)) #82ffd94d, 0 8px 20px #0005;
+}
+.bp-games .bp-game-card:not(.is-active):hover { box-shadow: 0 0 0 max(1px, calc(2 * var(--u))) #ffffffbd; }
+.bp-cover-fallback { display: -webkit-box; padding: 0 .6em; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: calc(27 * var(--u)); font-weight: 650; }
+.bp-live { position: absolute; top: 9%; right: 5%; width: .6em; height: .6em; }
+.bp-hints { margin-top: calc(77 * var(--u)); gap: calc(37 * var(--u)); font-size: calc(22 * var(--u)); }
+.bp-hints button:first-child { margin-right: auto; }
+.bp-taskbar { position: absolute; top: 13%; right: var(--edge); gap: .8em; padding: .6em 1em; max-width: 52%; background: #071316ab; backdrop-filter: blur(12px); border-radius: 2em; font-size: .9em; white-space: nowrap; }
+.bp-taskbar strong { color: var(--mint); }
+.bp-taskbar span { overflow: hidden; text-overflow: ellipsis; }
+
+.bp-overlay, .bp-saves-loading { display: flex; align-items: center; justify-content: flex-end; padding-right: 3vw; background: #03070c73; }
+.bp-saves-loading { justify-content: center; gap: 1em; background: #071017df; font-size: calc(24 * var(--u)); }
+.bp-saves-loading button { border: 0; background: transparent; color: var(--mint); cursor: pointer; }
+.bp-panel { width: min(84vw, calc(640 * var(--u))); max-height: 90vh; overflow: auto; scrollbar-width: thin; scrollbar-color: #ffffff42 transparent; padding: 1.6em; background: #0e181ff0; border: 1px solid #ffffff21; border-radius: 1em; backdrop-filter: blur(24px); box-shadow: 0 16px 64px #0007; animation: bp-reveal 190ms ease-out; }
+.bp-panel h2 { margin-bottom: 1em; font-size: 1.4em; }
+.bp-panel p { margin: .8em 0; color: #d3dfe1; overflow-wrap: anywhere; }
+.bp-panel button { width: 100%; padding: .95em .8em; justify-content: space-between; border-radius: .55em; text-align: left; overflow-wrap: anywhere; }
+.bp-panel button:hover, .bp-panel button:focus { color: #081418; background: #f1faf9; text-shadow: none; outline: none; }
+.bp-panel small { flex-shrink: 0; opacity: .78; }
+.bp-panel .bp-return { justify-content: center; margin-top: 1em; }
+@media (max-aspect-ratio: 3/2) {
+  .big-picture { --u: min(.06vw, .092592593vh); }
+  .bp-footer { bottom: 6%; }
+  .bp-title { max-width: 84%; }
+  .bp-games { height: 9vw; }
+}
+@media (min-aspect-ratio: 2/1) {
+  .big-picture { --edge: max(5.21vw, (100vw - 184vh) / 2); }
+}
+.big-picture.is-playing * { animation-play-state: paused !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .big-picture *, .big-picture *::after { transition: none !important; animation: none !important; }
+}
 </style>

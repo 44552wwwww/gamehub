@@ -56,6 +56,10 @@ pub fn run() {
             if !data_dir.as_os_str().is_empty() {
                 std::thread::spawn(move || crate::external_openlist::ensure_started(&data_dir));
             }
+            let handle = app.handle().clone();
+            storage::on_cooldown(move |millis| {
+                let _ = handle.emit("cloudCooldown", millis);
+            });
             gamepad::spawn(app.handle().clone());
             let recovered_events = {
                 let state = app.state::<AppState>();
@@ -68,6 +72,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            gamepad::current_gamepad,
             commands::get_bootstrap,
             commands::list_games,
             commands::get_game,
@@ -103,10 +108,8 @@ pub fn run() {
             commands::get_process_statuses,
             commands::get_auto_backup,
             commands::set_auto_backup,
-            commands::mark_auto_backup_success,
             commands::prepare_auto_backup,
             commands::delete_cloud_snapshot,
-            commands::cleanup_auto_cloud_backups,
             commands::adopt_cloud_game,
             commands::start_embedded_openlist,
             commands::finish_embedded_openlist,

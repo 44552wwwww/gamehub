@@ -1685,7 +1685,7 @@ fn error_for_status(status: u16, retry_after: Option<Duration>) -> StorageError 
     error
 }
 
-fn parse_retry_after(value: Option<&str>, now: SystemTime) -> Option<Duration> {
+pub(super) fn parse_retry_after(value: Option<&str>, now: SystemTime) -> Option<Duration> {
     let value = value?.trim();
     if value.is_empty() {
         return None;

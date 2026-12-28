@@ -10,8 +10,8 @@ use std::path::Path;
 
 use super::bindings::{
     cloud_cache_root, credential_path, credentials_dir, load_bindings, now_rfc3339,
-    record_cloud_snapshots, record_verified_cloud_snapshot, remove_binding_index, resolve_binding,
-    save_bindings, validate_binding_record, StorageBindingRecord, StorageBindingsFile,
+    record_verified_cloud_snapshot, remove_binding_index, resolve_binding, save_bindings,
+    validate_binding_record, DiscoveryBaseline, StorageBindingRecord, StorageBindingsFile,
 };
 use super::types::{
     CheckStorageInput, CloudGameCandidate, CloudGameInfo, CloudPublishedSnapshot, CloudRootInfo,
@@ -603,9 +603,10 @@ fn snapshot_directory_paths(
         ));
     }
     let base = format!("{CLOUD_GAMES_ROOT}/{game_directory}/snapshots/{snapshot_directory}");
+    let archive = crate::storage::cloud_archive_file(game_directory, snapshot_directory);
     let archive_path = config
         .scope()
-        .resolve_readable(&format!("{base}/{SNAPSHOT_ARCHIVE_FILE}"))
+        .resolve_readable(&format!("{base}/{archive}"))
         .map_err(cloud_storage_error)?;
     let manifest_path = config
         .scope()
@@ -736,14 +737,14 @@ fn inspect_cloud_snapshot(
         .ok_or_else(|| {
             api_error(
                 "CLOUD_SNAPSHOT_INCOMPLETE",
-                "云端快照缺少 save.zip，未列为可用版本",
+                "云端快照缺少归档文件，未列为可用版本",
                 "REFRESH",
             )
         })?;
     if archive_meta.kind != RemoteKind::File || archive_meta.size != Some(manifest.archive.size) {
         return Err(api_error(
             "CLOUD_SNAPSHOT_INCOMPLETE",
-            "云端 save.zip 不是普通文件或其大小与 manifest.json 不一致，未列为可用版本",
+            "云端归档不是普通文件或其大小与 manifest.json 不一致，未列为可用版本",
             "REFRESH",
         ));
     }
@@ -977,6 +978,29 @@ pub fn delete_cloud_snapshot(
     data_dir: &Path,
     input: DeleteCloudSnapshotInput,
 ) -> AppResult<DeleteCloudSnapshotResult> {
+    delete_snapshot(data_dir, input, None)
+}
+
+pub(crate) fn delete_verified_automatic(
+    data_dir: &Path,
+    expected: &CloudSnapshotInfo,
+) -> AppResult<DeleteCloudSnapshotResult> {
+    delete_snapshot(
+        data_dir,
+        DeleteCloudSnapshotInput {
+            binding_id: Some(expected.binding_id.clone()),
+            game_id: expected.game_id.clone(),
+            snapshot_id: expected.snapshot_id.clone(),
+        },
+        Some(expected),
+    )
+}
+
+fn delete_snapshot(
+    data_dir: &Path,
+    input: DeleteCloudSnapshotInput,
+    expected: Option<&CloudSnapshotInfo>,
+) -> AppResult<DeleteCloudSnapshotResult> {
     let game_id = input.game_id.trim();
     let snapshot_id = input.snapshot_id.trim();
     safe_id(game_id, "gameId")?;
@@ -991,6 +1015,13 @@ pub fn delete_cloud_snapshot(
         game_id,
         snapshot_id,
     )?;
+    if expected.is_some_and(|snapshot| snapshot != &located.info) {
+        return Err(api_error(
+            "CLOUD_SNAPSHOT_CHANGED",
+            "云端版本与已验证记录不一致，已停止清理",
+            "REFRESH",
+        ));
+    }
     let path = config
         .scope()
         .resolve_readable(&format!(
@@ -999,20 +1030,7 @@ pub fn delete_cloud_snapshot(
         ))
         .map_err(cloud_storage_error)?;
     provider.delete_scoped(&path).map_err(cloud_storage_error)?;
-    let game_name = located.info.game_name.clone();
-    let current = crate::cloud::cached_cloud_snapshots(data_dir, game_id, Some(&record.binding_id));
-    let remaining: Vec<CloudSnapshotInfo> = current
-        .into_iter()
-        .filter(|snapshot| snapshot.snapshot_id != snapshot_id)
-        .collect();
-    let remaining_count = remaining.len();
-    record_cloud_snapshots(
-        data_dir,
-        &record.binding_id,
-        game_id,
-        Some(&game_name),
-        remaining,
-    )?;
+    let remaining_count = super::bindings::forget_snapshot(data_dir, &located.info)?;
     Ok(DeleteCloudSnapshotResult {
         game_id: game_id.to_owned(),
         snapshot_id: snapshot_id.to_owned(),
@@ -1033,11 +1051,12 @@ pub fn list_cloud_snapshots(
 ) -> AppResult<ListCloudSnapshotsResult> {
     let game_id = input.game_id.trim();
     safe_id(game_id, "gameId")?;
+    let baseline = DiscoveryBaseline::capture(data_dir);
     let record = require_operational_binding(data_dir, input.binding_id.as_deref())?;
     let config = config_for_record(&record)?;
     let mut provider = provider_for_record(data_dir, &record)?;
     let discovery = discover_cloud_game(&mut provider, &config, &record.binding_id, game_id)?;
-    record_cloud_snapshots(
+    baseline.publish(
         data_dir,
         &record.binding_id,
         game_id,
@@ -1257,6 +1276,7 @@ pub fn inspect_cloud_game(
 ) -> AppResult<CloudGameInfo> {
     let game_id = input.game_id.trim();
     safe_id(game_id, "gameId")?;
+    let baseline = DiscoveryBaseline::capture(data_dir);
     let record = require_operational_binding(data_dir, input.binding_id.as_deref())?;
     let config = config_for_record(&record)?;
     let mut provider = provider_for_record(data_dir, &record)?;
@@ -1322,7 +1342,7 @@ pub fn inspect_cloud_game(
             kind: root.kind,
         })
         .collect();
-    record_cloud_snapshots(
+    baseline.publish(
         data_dir,
         &record.binding_id,
         game_id,
@@ -1352,6 +1372,7 @@ pub fn list_cloud_games(
     data_dir: &Path,
     input: ListCloudGamesInput,
 ) -> AppResult<ListCloudGamesResult> {
+    let baseline = DiscoveryBaseline::capture(data_dir);
     let record = require_operational_binding(data_dir, input.binding_id.as_deref())?;
     let config = config_for_record(&record)?;
     let mut provider = provider_for_record(data_dir, &record)?;
@@ -1433,7 +1454,7 @@ pub fn list_cloud_games(
                 kind: root.kind,
             })
             .collect();
-        record_cloud_snapshots(
+        baseline.publish(
             data_dir,
             &record.binding_id,
             &game_id,

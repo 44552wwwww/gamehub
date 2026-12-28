@@ -521,9 +521,77 @@ fn sort_newest_first(snapshots: &mut [CloudSnapshotInfo]) {
     });
 }
 
+// Protect read-modify-write transactions only. Discovery and transfers run outside this lock.
+static INDEX_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn index_guard() -> std::sync::MutexGuard<'static, ()> {
+    INDEX_WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) struct DiscoveryBaseline(CloudIndexFile);
+impl DiscoveryBaseline {
+    pub(super) fn capture(data_dir: &Path) -> Self {
+        Self(read_cloud_index(data_dir).unwrap_or_else(empty_index))
+    }
+    pub(super) fn publish(
+        &self,
+        data_dir: &Path,
+        binding_id: &str,
+        game_id: &str,
+        name: Option<&str>,
+        snapshots: Vec<CloudSnapshotInfo>,
+    ) -> AppResult<()> {
+        let _guard = index_guard();
+        let previous = self
+            .0
+            .bindings
+            .get(binding_id)
+            .and_then(|b| b.games.get(game_id));
+        let index = read_cloud_index(data_dir).unwrap_or_else(empty_index);
+        let current = index
+            .bindings
+            .get(binding_id)
+            .and_then(|b| b.games.get(game_id));
+        if previous != current || load_bindings(data_dir)?.find(binding_id).is_none() {
+            return Err(ApiError::new(
+                "CLOUD_INDEX_CHANGED",
+                "查询期间云存档或账号发生变化，请刷新列表",
+                "REFRESH",
+            ));
+        }
+        replace_snapshots(data_dir, binding_id, game_id, name, snapshots)
+    }
+}
+
+pub(super) fn forget_snapshot(data_dir: &Path, snapshot: &CloudSnapshotInfo) -> AppResult<usize> {
+    let _guard = index_guard();
+    let mut remaining =
+        cached_cloud_snapshots(data_dir, &snapshot.game_id, Some(&snapshot.binding_id));
+    remaining.retain(|item| item.snapshot_id != snapshot.snapshot_id);
+    let count = remaining.len();
+    replace_snapshots(
+        data_dir,
+        &snapshot.binding_id,
+        &snapshot.game_id,
+        Some(&snapshot.game_name),
+        remaining,
+    )?;
+    Ok(count)
+}
+
 /// 记录一次成功的 `list_cloud_snapshots` 结果。空列表也会记录为“已列出但没有
 /// 可用快照”（NoBackup）；不会因为连接正常就把游戏标成 Available。
 pub fn record_cloud_snapshots(
+    data_dir: &Path,
+    binding_id: &str,
+    game_id: &str,
+    game_name: Option<&str>,
+    snapshots: Vec<CloudSnapshotInfo>,
+) -> AppResult<()> {
+    let _guard = index_guard();
+    replace_snapshots(data_dir, binding_id, game_id, game_name, snapshots)
+}
+
+fn replace_snapshots(
     data_dir: &Path,
     binding_id: &str,
     game_id: &str,
@@ -563,6 +631,7 @@ pub fn record_verified_cloud_snapshot(
     data_dir: &Path,
     snapshot: &CloudSnapshotInfo,
 ) -> AppResult<()> {
+    let _guard = index_guard();
     if SafeSegment::parse(&snapshot.binding_id).is_err()
         || SafeSegment::parse(&snapshot.game_id).is_err()
     {
@@ -594,6 +663,7 @@ pub fn record_verified_cloud_snapshot(
 
 /// 删除某个绑定的全部云快照索引（断开绑定/凭据失效时使用；不触碰存档）。
 pub fn remove_binding_index(data_dir: &Path, binding_id: &str) -> AppResult<()> {
+    let _guard = index_guard();
     let mut index = match read_cloud_index(data_dir) {
         Some(index) => index,
         None => return Ok(()),

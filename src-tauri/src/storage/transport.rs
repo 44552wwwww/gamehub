@@ -19,6 +19,11 @@ const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 /// Suggested initial request spacing. Not a documented Quark limit — tune with tests.
 const REQUEST_SPACING: Duration = Duration::from_millis(500);
 
+static COOLDOWN_LISTENER: OnceLock<Box<dyn Fn(u64) + Send + Sync>> = OnceLock::new();
+pub(crate) fn on_cooldown(listener: impl Fn(u64) + Send + Sync + 'static) {
+    let _ = COOLDOWN_LISTENER.set(Box::new(listener));
+}
+
 struct RequestSchedule {
     next_allowed: Option<Instant>,
     cooldown_until: Option<Instant>,
@@ -72,11 +77,14 @@ impl RequestSchedule {
         let retry_after = headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case("retry-after"))
-            .and_then(|(_, value)| value.trim().parse::<u64>().ok())
-            .map(Duration::from_secs);
-        let text = String::from_utf8_lossy(body).to_lowercase();
+            .and_then(|(_, value)| {
+                super::webdav::parse_retry_after(Some(value), SystemTime::now())
+            });
         let limited = status == 429
-            || (status >= 500 && (text.contains("限流") || text.contains("rate limit")));
+            || (status >= 500 && {
+                let text = String::from_utf8_lossy(&body[..body.len().min(8192)]).to_lowercase();
+                text.contains("限流") || text.contains("rate limit")
+            });
         if limited {
             self.consecutive_limits = self.consecutive_limits.saturating_add(1).min(4);
             let backoff = Duration::from_secs(60 * self.consecutive_limits as u64)
@@ -89,7 +97,11 @@ impl RequestSchedule {
                 })
                 .unwrap_or(backoff);
             let until = Instant::now() + wait;
-            self.cooldown_until = Some(self.cooldown_until.map_or(until, |old| old.max(until)));
+            let end = self.cooldown_until.map_or(until, |old| old.max(until));
+            self.cooldown_until = Some(end);
+            if let Some(notify) = COOLDOWN_LISTENER.get() {
+                notify(end.saturating_duration_since(Instant::now()).as_millis() as u64);
+            }
         } else if status < 500 && status != 429 {
             // A real response means the account is not currently in a limit window.
             self.consecutive_limits = 0;
@@ -831,6 +843,24 @@ impl Transport for LoopbackHttpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_schedule_respects_dates_seconds_and_progressive_backoff() {
+        let mut schedule = RequestSchedule::new();
+        for header in [
+            "95".to_string(),
+            (chrono::Utc::now() + chrono::Duration::seconds(95)).to_rfc2822(),
+        ] {
+            schedule.observe(429, &[("Retry-After".into(), header)], b"");
+            let wait = schedule
+                .cooldown_until
+                .unwrap()
+                .saturating_duration_since(Instant::now());
+            assert!((92..=95).contains(&wait.as_secs()), "{wait:?}");
+        }
+        schedule.observe(500, &[], "限流".as_bytes());
+        assert!(schedule.cooldown_until.unwrap() > Instant::now() + Duration::from_secs(175));
+    }
 
     #[test]
     fn secret_header_debug_never_contains_the_secret() {

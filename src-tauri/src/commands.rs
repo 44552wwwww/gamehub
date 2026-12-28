@@ -170,11 +170,20 @@ pub fn get_request(
 }
 
 #[tauri::command]
-pub fn plan_action(
+pub async fn plan_action(
     state: State<'_, AppState>,
     input: PlanActionInput,
-) -> ApiResponse<PlanActionView> {
-    with_service(state, |service| service.plan_action(input))
+) -> Result<ApiResponse<PlanActionView>, String> {
+    let service = state.service.clone();
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        let work = service
+            .lock()
+            .map_err(|_| backend_unavailable())
+            .and_then(|mut service| service.prepare_plan(input));
+        ApiResponse::from_result(work.and_then(|work| work.run()))
+    })
+    .await
+    .unwrap_or_else(|_| ApiResponse::failure(backend_unavailable())))
 }
 
 #[tauri::command]
@@ -325,17 +334,13 @@ pub async fn list_cloud_snapshots(
     let service = state.service.clone();
     Ok(
         match tauri::async_runtime::spawn_blocking(move || {
-            let mut service = match service.lock() {
-                Ok(guard) => guard,
-                Err(_) => {
-                    return ApiResponse::failure(ApiError::new(
-                        "BACKEND_UNAVAILABLE",
-                        "GameHub 本地后端状态异常，请重新启动应用",
-                        "RESTART_APP",
-                    ))
-                }
-            };
-            ApiResponse::from_result(service.list_cloud_snapshots(input))
+            ApiResponse::from_result((|| {
+                let service = service.lock().map_err(|_| backend_unavailable())?;
+                service.check_ready()?;
+                let dir = service.data_dir.clone();
+                drop(service);
+                crate::cloud::list_cloud_snapshots(&dir, input)
+            })())
         })
         .await
         {
@@ -414,8 +419,13 @@ pub struct LookupGameRuleInput {
 }
 
 #[tauri::command]
-pub fn lookup_game_rule(input: LookupGameRuleInput) -> ApiResponse<GameRuleLookup> {
-    ApiResponse::success(lookup_local_game_rule(&input.program_path))
+pub async fn lookup_game_rule(input: LookupGameRuleInput) -> ApiResponse<GameRuleLookup> {
+    match tauri::async_runtime::spawn_blocking(move || lookup_local_game_rule(&input.program_path))
+        .await
+    {
+        Ok(result) => ApiResponse::success(result),
+        Err(_) => ApiResponse::failure(backend_unavailable()),
+    }
 }
 
 #[tauri::command]
@@ -434,15 +444,6 @@ pub struct GameIdSettingInput {
 pub struct SetAutoBackupInput {
     pub game_id: String,
     pub enabled: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MarkAutoBackupInput {
-    pub game_id: String,
-    pub fingerprint: String,
-    #[serde(default)]
-    pub snapshot_id: Option<String>,
 }
 
 #[tauri::command]
@@ -464,37 +465,20 @@ pub fn set_auto_backup(
 }
 
 #[tauri::command]
-pub fn mark_auto_backup_success(
-    state: State<'_, AppState>,
-    input: MarkAutoBackupInput,
-) -> ApiResponse<crate::auto_backup::AutoBackupSettingView> {
-    with_service(state, |service| {
-        service.mark_auto_backup_success(
-            &input.game_id,
-            &input.fingerprint,
-            input.snapshot_id.as_deref(),
-        )
-    })
-}
-
-#[tauri::command]
 pub async fn prepare_auto_backup(
     state: State<'_, AppState>,
     input: GameIdSettingInput,
 ) -> Result<ApiResponse<crate::auto_backup::AutoBackupState>, String> {
     let service = state.service.clone();
     let response = match tauri::async_runtime::spawn_blocking(move || {
-        let mut service = match service.lock() {
-            Ok(guard) => guard,
-            Err(_) => {
-                return ApiResponse::failure(ApiError::new(
-                    "BACKEND_UNAVAILABLE",
-                    "GameHub 本地后端状态异常，请重新启动应用",
-                    "RESTART_APP",
-                ))
-            }
-        };
-        ApiResponse::from_result(service.prepare_auto_backup(&input.game_id))
+        ApiResponse::from_result((|| {
+            let service = service.lock().map_err(|_| backend_unavailable())?;
+            service.check_ready()?;
+            let stored = service.stored_game(&input.game_id)?;
+            let dir = service.data_dir.clone();
+            drop(service);
+            crate::auto_backup::evaluate(&dir, &stored)
+        })())
     })
     .await
     {
@@ -508,14 +492,6 @@ pub async fn prepare_auto_backup(
     Ok(response)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CleanupAutoBackupsInput {
-    pub game_id: String,
-    #[serde(default)]
-    pub keep: usize,
-}
-
 #[tauri::command]
 pub async fn delete_cloud_snapshot(
     state: State<'_, AppState>,
@@ -523,17 +499,13 @@ pub async fn delete_cloud_snapshot(
 ) -> Result<ApiResponse<crate::cloud::DeleteCloudSnapshotResult>, String> {
     let service = state.service.clone();
     let response = match tauri::async_runtime::spawn_blocking(move || {
-        let mut service = match service.lock() {
-            Ok(guard) => guard,
-            Err(_) => {
-                return ApiResponse::failure(ApiError::new(
-                    "BACKEND_UNAVAILABLE",
-                    "GameHub 本地后端状态异常，请重新启动应用",
-                    "RESTART_APP",
-                ))
-            }
-        };
-        ApiResponse::from_result(service.delete_cloud_snapshot(input))
+        ApiResponse::from_result((|| {
+            let service = service.lock().map_err(|_| backend_unavailable())?;
+            service.check_ready()?;
+            let dir = service.data_dir.clone();
+            drop(service);
+            crate::cloud::delete_cloud_snapshot(&dir, input)
+        })())
     })
     .await
     {
@@ -542,42 +514,6 @@ pub async fn delete_cloud_snapshot(
             "CLOUD_DELETE_FAILED",
             "删除云端快照的后台任务异常，请刷新列表确认结果",
             "REFRESH",
-        )),
-    };
-    Ok(response)
-}
-
-#[tauri::command]
-pub async fn cleanup_auto_cloud_backups(
-    state: State<'_, AppState>,
-    input: CleanupAutoBackupsInput,
-) -> Result<ApiResponse<Vec<String>>, String> {
-    let service = state.service.clone();
-    let keep = if input.keep == 0 {
-        10
-    } else {
-        input.keep.min(100)
-    };
-    let response = match tauri::async_runtime::spawn_blocking(move || {
-        let mut service = match service.lock() {
-            Ok(guard) => guard,
-            Err(_) => {
-                return ApiResponse::failure(ApiError::new(
-                    "BACKEND_UNAVAILABLE",
-                    "GameHub 本地后端状态异常，请重新启动应用",
-                    "RESTART_APP",
-                ))
-            }
-        };
-        ApiResponse::from_result(service.cleanup_auto_cloud_backups(&input.game_id, keep))
-    })
-    .await
-    {
-        Ok(response) => response,
-        Err(_) => ApiResponse::failure(ApiError::new(
-            "CLOUD_CLEANUP_FAILED",
-            "清理过期自动备份的后台任务异常",
-            "RETRY",
         )),
     };
     Ok(response)
@@ -613,11 +549,23 @@ pub struct FetchGameMediaInput {
 }
 
 #[tauri::command]
-pub fn get_game_media(
+pub async fn get_game_media(
     state: State<'_, AppState>,
     input: GetGameMediaInput,
-) -> ApiResponse<GameMediaView> {
-    with_service(state, |service| service.get_game_media(&input.game_id))
+) -> Result<ApiResponse<GameMediaView>, String> {
+    let shared = state.service.clone();
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        ApiResponse::from_result((|| {
+            let service = shared.lock().map_err(|_| backend_unavailable())?;
+            service.check_ready()?;
+            let dir = service.data_dir.clone();
+            let appearance = service.stored_game(&input.game_id)?.appearance;
+            drop(service);
+            crate::game_media::read_game_media(&dir, &input.game_id, &appearance)
+        })())
+    })
+    .await
+    .unwrap_or_else(|_| ApiResponse::failure(backend_unavailable())))
 }
 
 #[tauri::command]
@@ -626,18 +574,20 @@ pub async fn fetch_game_media(
     input: FetchGameMediaInput,
 ) -> Result<ApiResponse<GameMediaView>, String> {
     let service = state.service.clone();
+    let shared = service.clone();
     let response = match tauri::async_runtime::spawn_blocking(move || {
-        let mut service = match service.lock() {
-            Ok(guard) => guard,
-            Err(_) => {
-                return ApiResponse::failure(ApiError::new(
-                    "BACKEND_UNAVAILABLE",
-                    "GameHub 本地后端状态异常，请重新启动应用",
-                    "RESTART_APP",
-                ))
-            }
-        };
-        ApiResponse::from_result(service.fetch_game_media(&input.game_id, input.steam_id))
+        ApiResponse::from_result((|| {
+            let service = service.lock().map_err(|_| backend_unavailable())?;
+            service.check_ready()?;
+            service.stored_game(&input.game_id)?;
+            let dir = service.data_dir.clone();
+            drop(service);
+            crate::game_media::fetch_game_media(&dir, &input.game_id, input.steam_id)?;
+            let state = shared.lock().map_err(|_| backend_unavailable())?;
+            let appearance = state.stored_game(&input.game_id)?.appearance;
+            drop(state);
+            crate::game_media::read_game_media(&dir, &input.game_id, &appearance)
+        })())
     })
     .await
     {

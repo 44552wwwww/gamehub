@@ -1,9 +1,11 @@
 //! Optional public Steam CDN artwork for the big-picture cinema scene. Assets are
 //! cached forever per game (or per SteamID result) and never overwrite user artwork.
 use crate::error::{ApiError, AppResult};
+use crate::models::StoredAppearance;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -64,6 +66,9 @@ fn read_meta(dir: &Path) -> MediaMeta {
 }
 
 fn data_url(path: &Path) -> Option<String> {
+    if fs::metadata(path).ok()?.len() > MAX_ASSET_BYTES {
+        return None;
+    }
     let bytes = fs::read(path).ok()?;
     let mime = match path
         .extension()?
@@ -84,7 +89,15 @@ fn data_url(path: &Path) -> Option<String> {
 
 fn to_view(dir: &Path) -> GameMediaView {
     let meta = read_meta(dir);
-    let url = |value: Option<String>| value.and_then(|name| data_url(&dir.join(name)));
+    let url = |value: Option<String>| {
+        value
+            .filter(|name| {
+                Path::new(name)
+                    .file_name()
+                    .is_some_and(|part| part == name.as_str())
+            })
+            .and_then(|name| data_url(&dir.join(name)))
+    };
     GameMediaView {
         steam_id: meta.steam_id,
         fetched_at: meta.fetched_at,
@@ -95,18 +108,54 @@ fn to_view(dir: &Path) -> GameMediaView {
     }
 }
 
-pub fn read_game_media(data_dir: &Path, game_id: &str) -> AppResult<GameMediaView> {
+pub fn read_game_media(
+    data_dir: &Path,
+    game_id: &str,
+    appearance: &StoredAppearance,
+) -> AppResult<GameMediaView> {
     let dir = media_dir(data_dir, game_id)?;
-    Ok(to_view(&dir))
+    let mut view = to_view(&dir);
+    for (id, url) in [
+        (&appearance.backdrop_id, &mut view.backdrop_url),
+        (&appearance.cover_id, &mut view.cover_url),
+        (&appearance.logo_id, &mut view.logo_url),
+    ] {
+        if let Some(custom) = id
+            .as_deref()
+            .and_then(|id| crate::artwork::read_asset_data_url(data_dir, game_id, id))
+        {
+            *url = Some(custom);
+        }
+    }
+    Ok(view)
+}
+
+fn valid_download(bytes: &[u8], slot: &str, extension: &str) -> bool {
+    let format = match (slot, extension) {
+        ("logo", "png") => image::ImageFormat::Png,
+        ("logo", _) => return false,
+        (_, "jpg") => image::ImageFormat::Jpeg,
+        (_, "png") => image::ImageFormat::Png,
+        _ => return false,
+    };
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    reader
+        .decode()
+        .is_ok_and(|image| slot != "logo" || crate::artwork::transparent_logo(&image))
 }
 
 /// Download/cache public Steam artwork. Cached results for the same SteamID are reused
 /// forever. Missing assets are tolerated individually.
-pub fn fetch_game_media(data_dir: &Path, game_id: &str, steam_id: u32) -> AppResult<GameMediaView> {
+pub fn fetch_game_media(data_dir: &Path, game_id: &str, steam_id: u32) -> AppResult<()> {
     let dir = media_dir(data_dir, game_id)?;
     let meta = read_meta(&dir);
     if meta.steam_id == Some(steam_id) && meta.fetched_at.is_some() {
-        return Ok(to_view(&dir));
+        return Ok(());
     }
     fs::create_dir_all(&dir).map_err(|_| media_error())?;
     let client = reqwest::blocking::Client::builder()
@@ -157,13 +206,17 @@ pub fn fetch_game_media(data_dir: &Path, game_id: &str, steam_id: u32) -> AppRes
         } else {
             continue;
         };
-        let Ok(bytes) = response.bytes() else {
-            continue;
-        };
-        if bytes.is_empty() || bytes.len() as u64 > MAX_ASSET_BYTES {
+        let mut bytes = Vec::new();
+        if response
+            .take(MAX_ASSET_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() as u64 > MAX_ASSET_BYTES
+            || !valid_download(&bytes, slot, extension)
+        {
             continue;
         }
-        let file = format!("{slot}.{extension}");
+        let file = format!("{steam_id}-{slot}.{extension}");
         if fs::write(dir.join(&file), bytes).is_err() {
             continue;
         }
@@ -182,7 +235,7 @@ pub fn fetch_game_media(data_dir: &Path, game_id: &str, steam_id: u32) -> AppRes
             serde_json::to_vec_pretty(&next).unwrap_or_default(),
         );
     }
-    Ok(to_view(&dir))
+    Ok(())
 }
 
 fn media_error() -> ApiError {

@@ -59,4 +59,32 @@ describe('cloud snapshot UI state', () => {
     expect(listCloudSnapshots).not.toHaveBeenCalled()
     expect(store.state.cloudSnapshotsByGame.g1).toBeUndefined()
   })
+  it('expires at five minutes and merges simultaneous manual and automatic refreshes', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      const listCloudSnapshots = vi.fn(async () => response('s'))
+      const store = createLibraryStore({ getBootstrap: async () => bootstrap(CONNECTED), getGame: async () => ({game: DETAIL}), listCloudSnapshots })
+      await store.load()
+      await store.loadCloudSnapshots('g1')
+      now.mockReturnValue(300999)
+      await store.loadCloudSnapshots('g1')
+      expect(listCloudSnapshots).toHaveBeenCalledTimes(1)
+      now.mockReturnValue(301000)
+      await Promise.all([store.loadCloudSnapshots('g1'),store.loadCloudSnapshots('g1', true),store.loadCloudSnapshots('g1', true)])
+      expect(listCloudSnapshots).toHaveBeenCalledTimes(2)
+    } finally { now.mockRestore() }
+  })
+
+  it('drops the first in-flight response after changing accounts', async () => {
+    let resolve!: (r:ListCloudSnapshotsResult) => void
+    const store = createLibraryStore({ getBootstrap: async () => bootstrap(CONNECTED), getGame: async () => ({game: DETAIL}), listCloudSnapshots: () => new Promise(r => { resolve = r }) })
+    await store.load()
+    const pending = store.loadCloudSnapshots('g1')
+    store.clearCloudSnapshots()
+    resolve(response('previous-account'))
+    await pending
+    expect(store.state.cloudSnapshotsByGame).toEqual({})
+    expect(store.state.snapshotsByScope).toEqual({})
+    expect(store.state.cloudSnapshotsLoadingByGame).toEqual({})
+  })
 })
