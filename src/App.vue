@@ -161,6 +161,7 @@ const bigPictureGames = computed(() =>
         name: summary.name,
         iconUrl: summary.iconUrl,
         posterUrl: detail?.posterUrl ?? null,
+        programPath: detail?.programPath ?? '',
         installState: summary.installState,
         processState: summary.processState,
         saveState: summary.saveState,

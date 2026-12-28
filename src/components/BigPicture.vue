@@ -22,6 +22,7 @@ interface BigPictureGame {
   name: string
   iconUrl: string | null
   posterUrl?: string | null
+  programPath?: string
   installState: string
   processState: string
   saveState: string
@@ -116,6 +117,7 @@ const sampleUrls: Record<SoundKind, string> = {
 }
 const sampleBuffers: Partial<Record<SoundKind, AudioBuffer>> = {}
 let samplesRequested = false
+const mediaLookupAttempted = new Set<string>()
 
 function ensureAudio(): AudioContext | null {
   try {
@@ -360,7 +362,16 @@ async function loadMedia(): Promise<void> {
   const results = await Promise.all(
     wanted.map(async (game) => {
       try {
-        return [game.gameId, await ipc.getGameMedia({ gameId: game.gameId })] as const
+        let media = await ipc.getGameMedia({ gameId: game.gameId })
+        const empty = !media.backdropUrl && !media.coverUrl && !media.logoUrl && !media.posterUrl
+        if (empty && game.programPath && !mediaLookupAttempted.has(game.gameId)) {
+          mediaLookupAttempted.add(game.gameId)
+          const lookup = await ipc.lookupGameRule({ programPath: game.programPath })
+          if (lookup.selected?.steamId) {
+            media = await ipc.fetchGameMedia({ gameId: game.gameId, steamId: lookup.selected.steamId })
+          }
+        }
+        return [game.gameId, media] as const
       } catch {
         return null
       }
@@ -496,6 +507,10 @@ function taskStatus(task: TaskView): string {
           </span>
           <span>Game<b>Hub</b></span>
         </div>
+        <nav class="bp-nav" aria-label="大屏模式页面">
+          <span class="is-active">游戏</span>
+          <button type="button" @click="openSaves">云存档</button>
+        </nav>
         <div class="bp-header-right">
           <span class="bp-clock">{{ now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</span>
           <span class="bp-gamepad" :class="{ 'is-on': Boolean(gamepadName) }">{{ gamepadName ? `手柄：${gamepadName.split(' (')[0]}` : '手柄未连接' }}</span>
@@ -508,9 +523,9 @@ function taskStatus(task: TaskView): string {
       </header>
 
       <main v-if="selected" :key="selected.gameId" class="bp-main">
-        <div class="bp-kicker"><span>YOUR LIBRARY</span><span class="bp-index">{{ String(selectedIndex + 1).padStart(2, '0') }} <i>/ {{ String(games.length).padStart(2, '0') }}</i></span></div>
         <img v-if="selectedMedia?.logoUrl" :src="selectedMedia.logoUrl" class="bp-logo" alt="" draggable="false" />
         <h1 v-else class="bp-title">{{ selected.name }}</h1>
+        <div v-if="selectedMedia?.logoUrl" class="bp-title-cn"><i></i><span>{{ selected.name }}</span><i></i></div>
         <p class="bp-subtitle">
           <span>{{ formatPlaytime(selected.playtimeSeconds) }}</span>
           <span>上次游玩 {{ lastPlayedText(selected.lastPlayedAt) }}</span>
@@ -518,7 +533,7 @@ function taskStatus(task: TaskView): string {
         </p>
         <div class="bp-actions">
           <button class="bp-action bp-action-primary" type="button" @click="launchSelected"><span class="bp-key bp-key-a" aria-hidden="true">{{ glyphs.a }}</span> 开始游戏</button>
-          <button class="bp-action" type="button" @click="openSaves"><span class="bp-key bp-key-x" aria-hidden="true">{{ glyphs.x }}</span> 存档管理</button>
+          <button class="bp-more" type="button" aria-label="打开存档管理" title="存档管理" @click="openSaves">•••</button>
         </div>
       </main>
       <main v-else class="bp-main"><h1 class="bp-title">游戏库是空的</h1></main>
@@ -531,7 +546,7 @@ function taskStatus(task: TaskView): string {
       </div>
 
       <footer v-if="page === 'home'" class="bp-footer">
-        <div class="bp-rail-head"><span>最近游玩</span><span>{{ games.length }} 款游戏</span></div>
+        <div class="bp-rail-head"><span>最近游玩</span><button class="bp-all" type="button" @click="openSaves">全部游戏 <i>›</i></button></div>
         <div v-if="games.length" class="bp-games">
           <button
             v-for="(game, index) in games"
@@ -546,10 +561,9 @@ function taskStatus(task: TaskView): string {
           >
             <span class="bp-cover">
               <img v-if="mediaMap[game.gameId]?.coverUrl || mediaMap[game.gameId]?.posterUrl || game.posterUrl || game.iconUrl" :src="mediaMap[game.gameId]?.coverUrl ?? mediaMap[game.gameId]?.posterUrl ?? game.posterUrl ?? game.iconUrl ?? undefined" alt="" draggable="false" />
-              <span v-else class="bp-cover-fallback">{{ game.name.slice(0, 1) }}</span>
+              <span v-else class="bp-cover-fallback">{{ game.name }}</span>
               <span class="bp-cover-shade"></span>
             </span>
-            <span class="bp-card-copy"><strong>{{ game.name }}</strong><small>{{ statusLabel(game) }}</small></span>
             <span v-if="game.processState === 'RUNNING'" class="bp-game-live" aria-hidden="true"></span>
           </button>
         </div>
@@ -614,6 +628,10 @@ function taskStatus(task: TaskView): string {
 .bp-header { position: relative; z-index: 3; display: flex; align-items: center; justify-content: space-between; padding: 24px 48px 12px; }
 .bp-brand { display: flex; align-items: center; gap: 10px; color: #f3f9ff; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
 .bp-brand b { color: #67e6ba; }
+.bp-nav { display: flex; align-items: center; gap: 26px; margin-left: 38px; margin-right: auto; font-size: 12px; }
+.bp-nav span, .bp-nav button { padding: 8px 2px; border: 0; background: transparent; color: #89a2be; font-size: 12px; cursor: pointer; }
+.bp-nav .is-active { color: #f3f9ff; font-weight: 650; box-shadow: inset 0 -2px 0 #6fe9bd; }
+.bp-nav button:hover { color: #e4f5ff; }
 .bp-brand-mark { display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid rgba(121, 231, 193, 0.25); border-radius: 9px; background: rgba(36, 114, 100, 0.16); color: #84f0cc; }
 .bp-header-right { display: flex; align-items: center; gap: 12px; color: #a9bcd8; font-size: 11px; }
 .bp-clock { color: #f1f7ff; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -631,38 +649,44 @@ function taskStatus(task: TaskView): string {
 .bp-index i { color: #7397b8; font-style: normal; }
 .bp-title { max-width: 78%; margin: 12px 0 0; color: #fff; font-size: clamp(46px, 6.3vw, 96px); font-weight: 780; letter-spacing: -0.055em; line-height: 1.04; text-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
 .bp-logo { display: block; width: auto; max-width: min(58%, 760px); height: clamp(72px, 13vh, 154px); margin-top: 10px; object-fit: contain; object-position: left center; filter: drop-shadow(0 11px 26px rgba(0, 0, 0, 0.48)); }
+.bp-title-cn { display: flex; align-items: center; gap: 14px; margin-top: 8px; color: #e9eef4; font-size: 17px; font-weight: 500; letter-spacing: 0.16em; text-shadow: 0 2px 9px rgba(0, 0, 0, 0.45); }
+.bp-title-cn i { display: block; width: 46px; height: 1px; background: rgba(221, 235, 251, 0.45); }
 .bp-subtitle { display: flex; flex-wrap: wrap; gap: 16px; margin: 19px 0 0; color: #c0d3eb; font-size: 13px; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.4); }
 .bp-subtitle span + span { padding-left: 16px; border-left: 1px solid rgba(217, 235, 255, 0.24); }
-.bp-actions { display: flex; gap: 11px; margin-top: 28px; }
-.bp-action { display: inline-flex; align-items: center; gap: 9px; padding: 11px 22px 11px 14px; border: 1px solid rgba(219, 237, 255, 0.24); border-radius: 15px; background: rgba(8, 24, 46, 0.55); color: #e7f1ff; font-size: 15px; font-weight: 650; cursor: pointer; transition: transform 150ms ease, border-color 150ms ease, background 150ms ease; }
-.bp-action:hover { transform: translateY(-1px); border-color: rgba(143, 210, 255, 0.72); background: rgba(21, 49, 83, 0.72); }
-.bp-action-primary { border-color: #60e2ad; background: linear-gradient(135deg, #3cda9b, #27bc90); color: #04281e; box-shadow: 0 12px 28px rgba(22, 210, 154, 0.2); }
-.bp-action-primary:hover { border-color: #9bf6d2; background: linear-gradient(135deg, #5ee7b4, #38c7a0); }
+.bp-actions { display: flex; align-items: center; gap: 14px; margin-top: 28px; }
+.bp-action { display: inline-flex; align-items: center; gap: 10px; padding: 10px 24px 10px 10px; border: 1px solid rgba(219, 237, 255, 0.18); border-radius: 999px; background: rgba(8, 24, 46, 0.5); color: #e7f1ff; font-size: 15px; font-weight: 650; cursor: pointer; transition: transform 150ms ease, box-shadow 150ms ease; }
+.bp-action-primary { padding: 10px 26px 10px 10px; border-color: rgba(255, 255, 255, 0.92); background: #f5f8fb; color: #0a1623; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25); }
+.bp-action-primary:hover { transform: translateY(-1px); border-color: #fff; background: #fff; }
+.bp-action-primary .bp-key { flex-basis: 32px; width: 32px; height: 32px; border-color: #0e1d2d; background: #0b1927; color: #fff; text-shadow: none; font-size: 12px; }
+.bp-more { display: inline-grid; width: 49px; height: 49px; place-items: center; padding-bottom: 7px; border: 1px solid rgba(214, 234, 255, 0.18); border-radius: 50%; background: rgba(7, 22, 39, 0.58); color: #e8f4ff; font-size: 16px; letter-spacing: 2px; cursor: pointer; transition: border-color 150ms ease, background 150ms ease; }
+.bp-more:hover { border-color: rgba(126, 210, 255, 0.65); background: rgba(22, 58, 86, 0.7); }
 .bp-key { display: inline-grid; flex: 0 0 26px; width: 26px; height: 26px; place-items: center; border: 1px solid rgba(255, 255, 255, 0.32); border-radius: 50%; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; font-size: 11px; font-weight: 700; line-height: 1; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.2); box-shadow: inset 0 2px 2px rgba(255, 255, 255, 0.28), inset 0 -2px 3px rgba(0, 0, 0, 0.22), 0 3px 8px rgba(0, 0, 0, 0.32); position: relative; }
 .bp-key-a { border-color: rgba(164, 255, 197, 0.72); background: radial-gradient(circle at 36% 26%, #8de7aa 0%, #42bf70 48%, #167c43 100%); color: #052815; }
 .bp-key-b { border-color: rgba(255, 180, 180, 0.72); background: radial-gradient(circle at 36% 26%, #ff9b9b 0%, #e45b62 48%, #982d3c 100%); color: #29080d; }
 .bp-key-x { border-color: rgba(169, 213, 255, 0.75); background: radial-gradient(circle at 36% 26%, #9bd0ff 0%, #4a98e8 48%, #1e5ea9 100%); color: #061c38; }
 .bp-key-y { border-color: rgba(255, 226, 150, 0.78); background: radial-gradient(circle at 36% 26%, #ffe99c 0%, #e8ba45 48%, #a37a17 100%); color: #2c1c03; }
 .bp-footer { position: relative; z-index: 2; padding: 0 48px 20px; }
-.bp-rail-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; padding: 0 2px; color: #d6e7fb; font-size: 11px; font-weight: 650; letter-spacing: 0.08em; }
-.bp-rail-head span:last-child { color: #7f9fc1; font-size: 10px; font-weight: 500; }
-.bp-games { display: flex; gap: 13px; overflow-x: auto; padding: 6px 7px 14px 1px; scrollbar-width: none; }
+.bp-rail-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; padding: 0 2px; color: #d6e7fb; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
+.bp-all { border: 0; background: transparent; color: #86a3c2; font-size: 10px; cursor: pointer; }
+.bp-all i { margin-left: 4px; color: #c2d8ee; font-size: 16px; font-style: normal; line-height: 0; vertical-align: -1px; }
+.bp-all:hover { color: #e1f2ff; }
+.bp-games { display: flex; gap: clamp(12px, 1.15vw, 20px); overflow-x: auto; padding: 13px 7px 17px 1px; scrollbar-width: none; }
 .bp-games::-webkit-scrollbar { display: none; }
-.bp-game-card { position: relative; display: flex; flex: 0 0 252px; flex-direction: column; gap: 8px; padding: 0; border: 0; background: transparent; color: #edf6ff; text-align: left; cursor: pointer; transition: transform 210ms cubic-bezier(0.2, 0.8, 0.2, 1), filter 210ms ease; }
+.bp-game-card { position: relative; display: flex; flex: 0 0 clamp(220px, 15vw, 292px); flex-direction: column; gap: 8px; padding: 0; border: 0; background: transparent; color: #edf6ff; text-align: left; cursor: pointer; transition: transform 210ms cubic-bezier(0.2, 0.8, 0.2, 1), filter 210ms ease; }
 .bp-game-card:hover { transform: translateY(-2px); }
-.bp-game-card.is-active { transform: translateY(-4px) scale(1.045); z-index: 1; }
-.bp-cover { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid rgba(231, 243, 255, 0.18); border-radius: 12px; background: #12283e; box-shadow: 0 12px 26px rgba(0, 0, 0, 0.24); }
+.bp-game-card.is-active { transform: translateY(-4px) scale(1.16); z-index: 2; }
+.bp-cover { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid rgba(231, 243, 255, 0.14); border-radius: 11px; background: #12283e; box-shadow: 0 12px 26px rgba(0, 0, 0, 0.24); }
 .bp-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.bp-cover-fallback { position: absolute; inset: 0; display: grid; place-items: center; color: #8edfff; font-size: 38px; font-weight: 700; }
+.bp-cover-fallback { position: absolute; inset: 0; display: grid; overflow: hidden; padding: 10px; place-items: center; color: #bfe4fb; background: linear-gradient(145deg, #183b57, #0b1d31); font-size: 17px; font-weight: 650; line-height: 1.25; text-align: center; }
 .bp-cover-shade { position: absolute; inset: 0; background: linear-gradient(180deg, transparent 48%, rgba(2, 10, 20, 0.54)); }
-.bp-game-card.is-active .bp-cover { border-color: rgba(125, 244, 198, 0.86); box-shadow: 0 0 0 2px rgba(103, 234, 184, 0.24), 0 14px 35px rgba(0, 0, 0, 0.35); }
+.bp-game-card.is-active .bp-cover { border-color: rgba(129, 242, 201, 0.95); box-shadow: 0 0 0 2px rgba(103, 234, 184, 0.2), 0 0 22px rgba(88, 229, 181, 0.24), 0 16px 34px rgba(0, 0, 0, 0.38); }
 .bp-card-copy { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 2px; }
 .bp-card-copy strong { overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .bp-card-copy small { flex: 0 0 auto; color: #91aac7; font-size: 9.5px; }
 .bp-card-copy strong { color: #b7c8da; }
 .bp-game-card.is-active .bp-card-copy strong { color: #fff; }
 .bp-game-live { position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; border-radius: 50%; background: #6ee9bd; box-shadow: 0 0 10px #6ee9bd; }
-.bp-hints { display: flex; flex-wrap: wrap; gap: 7px 22px; padding-top: 12px; border-top: 1px solid rgba(219, 237, 255, 0.11); color: #8fa9ca; font-size: 11px; }
+.bp-hints { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px 22px; padding-top: 12px; border-top: 1px solid rgba(219, 237, 255, 0.11); color: #8fa9ca; font-size: 11px; }
 .bp-hints span { display: inline-flex; align-items: center; gap: 7px; }
 .bp-hints b { color: #dceaff; font-weight: 600; }
 .bp-dpad { display: inline-grid; width: 23px; height: 23px; place-items: center; border: 1px solid rgba(207, 230, 255, 0.3); border-radius: 8px; background: linear-gradient(145deg, #38536f, #13243b); color: #e0f2ff; font-size: 15px; font-style: normal; box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.25), 0 2px 7px rgba(0, 0, 0, 0.3); }
