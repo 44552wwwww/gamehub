@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount, onMounted } from 'vue'
 import type { CloudSnapshotInfo, GameAction, GameDetail, RecoveryItem, SnapshotInfo, StorageStatus } from '../ipc/contracts'
-import { formatBytes, formatDateTime } from '../utils/format'
+import UiIcon from './UiIcon.vue'
+import { cloudSource, formatBytes, formatDateTime } from '../utils/format'
 
 const props = withDefaults(
   defineProps<{
     game: GameDetail
+    startLocal?: boolean
+    initialSnapshotId?: string
     snapshots: SnapshotInfo[]
     recoveryItems: RecoveryItem[]
     loading: boolean
@@ -39,6 +42,7 @@ const emit = defineEmits<{
   restoreLaunch: [snapshotId: string]
   clearLocal: []
   undoClear: [recoveryId: string]
+  loadCloud: []
   retryCloud: []
   deleteCloud: [snapshotId: string]
   cloudBackup: []
@@ -62,6 +66,16 @@ const canBackup = computed(() => allows('BACKUP'))
 const canClear = computed(() => allows('CLEAR_LOCAL'))
 const canUndo = computed(() => allows('UNDO_CLEAR'))
 const cloudConnected = computed(() => props.storage.state === 'CONNECTED')
+const tab = ref<'local' | 'cloud' | 'undo'>(props.startLocal || !cloudConnected.value ? 'local' : 'cloud')
+const selectedId = ref(props.initialSnapshotId ?? '')
+const versions = computed(() => tab.value === 'cloud' ? props.cloudSnapshots : props.snapshots)
+const current = computed(() => versions.value.find(item => item.snapshotId === selectedId.value) ?? versions.value[0])
+watch(tab, next => {
+  selectedId.value = ''
+  deleting.value = null
+  if (next === 'cloud') emit('loadCloud')
+})
+watch(current, () => { deleting.value = null })
 const canCloudBackup = computed(
   () =>
     cloudConnected.value &&
@@ -117,10 +131,6 @@ function onBackdrop(): void {
   if (!props.blocked) emit('close')
 }
 
-function retry(): void {
-  emit('retry')
-}
-
 onMounted(() => window.addEventListener('keydown', onKeydown))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
@@ -137,208 +147,120 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       >
         <header class="editor-head">
           <div>
-            <p class="eyebrow">备份与恢复</p>
-            <h2 id="local-saves-title">备份与恢复 · {{ game.name }}</h2>
+            <p class="eyebrow">{{ game.name }}</p>
+            <h2 id="local-saves-title">备份与恢复</h2>
           </div>
           <button class="icon-button" type="button" aria-label="关闭备份与恢复" @click="emit('close')">×</button>
         </header>
-
+        <nav class="desktop-tabs" aria-label="存档类型">
+          <button v-if="cloudConnected" type="button" :aria-pressed="tab === 'cloud'" @click="tab = 'cloud'">云端备份 {{ cloudLoaded ? cloudSnapshots.length : '' }}</button>
+          <button type="button" :aria-pressed="tab === 'local'" @click="tab = 'local'">本地快照 {{ loaded ? snapshots.length : '' }}</button>
+          <button type="button" :aria-pressed="tab === 'undo'" @click="tab = 'undo'">清空记录 {{ loaded ? recoveryItems.length : '' }}</button>
+        </nav>
         <div class="local-saves-scroll">
-          <p class="local-saves-scope">本地快照与云端备份分开列出</p>
-          <p class="local-saves-copy">
-            本地快照保存在本机应用数据目录；云端快照来自已连接网盘并经完整校验。两类备份互不混用。
-          </p>
-
-          <div v-if="actionError" class="form-error local-saves-action-error" role="alert">
-            <span aria-hidden="true">!</span>
-            <p>{{ actionError }}</p>
+          <div v-if="actionError" class="form-error local-saves-action-error" role="alert">{{ actionError }}</div>
+          <div v-if="tab === 'local' && game.roots.length" class="version-paths">
+            <span>本机存档位置</span>
+            <p v-for="root in game.roots" :key="root.rootId"><UiIcon name="folder" /> {{ root.path }}</p>
           </div>
-
-          <div v-if="loading && !loaded" class="local-saves-loading" role="status">正在读取本地快照与恢复项…</div>
-
-          <div v-if="error" class="form-error local-saves-error" role="alert" data-testid="local-saves-error">
-            <span aria-hidden="true">!</span>
-            <p>{{ error }}</p>
-            <button class="btn btn-quiet-bordered btn-small" type="button" @click="retry">重试</button>
+          <p v-if="operation" class="local-saves-loading" role="status">{{ operation }}</p>
+          <div v-if="tab !== 'cloud' && error" class="form-error local-saves-error" role="alert" data-testid="local-saves-error">
+            <p>{{ error }}</p><button class="btn btn-secondary btn-small" type="button" @click="emit('retry')">重试</button>
           </div>
-
-          <template v-if="loaded">
-            <section class="local-saves-section" aria-labelledby="local-snapshots-title">
-              <div class="local-saves-section-head">
-                <h3 id="local-snapshots-title">本地快照</h3>
-                <span class="local-saves-count">{{ snapshots.length }} 个</span>
-                <button
-                  class="btn btn-secondary btn-small"
-                  type="button"
-                  :disabled="!canBackup"
-                  :title="backupTitle"
-                  data-testid="local-backup"
-                  @click="emit('backup')"
-                >
-                  备份当前进度…
-                </button>
-              </div>
-              <ul v-if="snapshots.length" class="snapshot-list">
-                <li v-for="snapshot in snapshots" :key="snapshot.snapshotId" class="snapshot-item" data-testid="snapshot-item">
-                  <div class="snapshot-main">
-                    <div class="snapshot-line">
-                      <strong>{{ formatDateTime(snapshot.createdAt) }}</strong>
-                      <span class="snapshot-badge">仅本机</span>
-                    </div>
-                    <p class="snapshot-meta">{{ formatBytes(snapshot.totalBytes) }} · {{ snapshot.fileCount }} 个文件</p>
-                    <p class="snapshot-id" :title="snapshot.snapshotId">{{ snapshot.snapshotId }}</p>
-                  </div>
-                  <div class="snapshot-actions">
-                    <button
-                      class="btn btn-secondary btn-small"
-                      type="button"
-                      :disabled="!canRestore"
-                      :title="restoreTitle"
-                      @click="emit('restore', snapshot.snapshotId)"
-                    >
-                      恢复
-                    </button>
-                    <button
-                      class="btn btn-quiet-bordered btn-small"
-                      type="button"
-                      :disabled="!canRestoreAndLaunch"
-                      :title="restoreLaunchTitle"
-                      @click="emit('restoreLaunch', snapshot.snapshotId)"
-                    >
-                      恢复并启动
-                    </button>
-                  </div>
-                </li>
-              </ul>
-              <p v-else class="local-saves-empty" data-testid="snapshots-empty">
-                还没有本地快照。备份当前进度后会出现在这里；它们只保存在本机。
-              </p>
-            </section>
-
-            <section class="local-saves-section cloud-snapshots-section" aria-labelledby="cloud-snapshots-title" data-testid="cloud-snapshots-section">
-              <div class="local-saves-section-head">
-                <h3 id="cloud-snapshots-title">云端快照</h3>
-                <span class="local-saves-count">{{ cloudLoaded ? `${cloudSnapshots.length} 个` : '未加载' }}</span>
-                <button
-                  class="btn btn-quiet-bordered btn-small"
-                  type="button"
-                  :disabled="!cloudConnected || cloudLoading"
-                  data-testid="cloud-refresh"
-                  @click="emit('retryCloud')"
-                >
-                  {{ cloudLoading ? '正在读取云端列表…' : '刷新云端列表' }}
-                </button>
-              </div>
-              <p class="local-saves-copy">
-                {{ cloudConnected ? `已连接 ${storage.provider ?? '本机 OpenList / WebDAV'}（启动时状态来自上次验证）。这里只显示清单合法且归档大小匹配的云端快照；恢复前会重新独立完整回读并逐文件解包校验。` : '网盘未连接：不会列出或下载任何云端快照，也不会把本机快照伪装成云端备份。' }}
-              </p>
-              <div class="cloud-backup-row">
-                <button
-                  class="btn btn-primary btn-small"
-                  type="button"
-                  :disabled="!canCloudBackup"
-                  :title="cloudBackupTitle"
-                  data-testid="cloud-backup"
-                  @click="emit('cloudBackup')"
-                >
-                  上传云备份（保留本地）…
-                </button>
-                <span class="rule-note">先上传再独立完整回读校验；成功后云端新增可恢复快照，本地存档不删除。</span>
-              </div>
-              <div v-if="cloudError" class="form-error local-saves-error" role="alert">
-                <span aria-hidden="true">!</span>
-                <p>{{ cloudError }}</p>
-                <button class="btn btn-quiet-bordered btn-small" type="button" :disabled="cloudLoading" @click="emit('retryCloud')">重试</button>
-              </div>
-              <p v-if="operation" class="local-saves-loading" role="status">{{ operation }}</p>
-              <p v-if="cloudConnected && cloudLoading && !cloudLoaded" class="local-saves-loading" role="status">正在读取云端完整快照列表…</p>
-              <ul v-if="cloudConnected && cloudSnapshots.length" class="snapshot-list">
-                <li v-for="(snapshot, snapshotIndex) in cloudSnapshots" :key="snapshot.snapshotId" class="snapshot-item" data-testid="cloud-snapshot-item">
-                  <div class="snapshot-main">
-                    <div class="snapshot-line">
-                      <strong>{{ formatDateTime(snapshot.createdAt) }}</strong>
-                      <span v-if="snapshotIndex === 0" class="snapshot-badge is-latest">最新</span>
-                      <span class="snapshot-badge is-cloud">{{ snapshot.snapshotId.startsWith('snap-auto-') ? '自动备份' : snapshot.snapshotId.startsWith('snap-manual-') ? '手动备份' : '云端' }}</span>
-                    </div>
-                    <p class="snapshot-meta">{{ formatBytes(snapshot.totalBytes) }} · {{ snapshot.fileCount }} 个文件 · 归档 {{ formatBytes(snapshot.archiveSize) }}</p>
-                    <p class="snapshot-id" :title="snapshot.snapshotId">{{ snapshot.snapshotId }}</p>
-                  </div>
-                  <div v-if="deleting?.snapshotId === snapshot.snapshotId" class="snapshot-actions" role="alert">
-                    <span>永久删除此云端版本？</span>
-                    <button type="button" class="btn btn-secondary btn-small" @click="deleting = null">取消</button>
-                    <button type="button" class="text-button danger-text" :disabled="Boolean(operation) || cloudLoading" @click="confirmDelete(snapshot)">确认删除</button>
-                  </div>
-                  <div v-else class="snapshot-actions">
-                    <button type="button" class="text-button danger-text" :disabled="Boolean(operation) || cloudLoading || game.processState !== 'STOPPED'" @click="deleting = snapshot">删除</button>
-                    <button class="btn btn-secondary btn-small" type="button" :disabled="!canCloudRestore || Boolean(operation)" :title="cloudRestoreTitle" data-testid="cloud-restore" @click="emit('restoreCloud', snapshot.snapshotId)">从云端恢复</button>
-                    <button class="btn btn-quiet-bordered btn-small" type="button" :disabled="!canCloudRestoreAndLaunch" :title="cloudRestoreTitle" data-testid="cloud-restore-launch" @click="emit('restoreCloudLaunch', snapshot.snapshotId)">从云端恢复并启动</button>
-                  </div>
-                </li>
-              </ul>
-              <p v-else-if="cloudConnected && cloudLoaded && !cloudError" class="local-saves-empty" data-testid="cloud-snapshots-empty">
-                网盘里还没有这款游戏的完整快照。连接成功不等于已有云端备份；请先使用“上传云备份（保留本地）”。
-              </p>
-            </section>
-
-            <section class="local-saves-section" aria-labelledby="local-recovery-title">
-              <div class="local-saves-section-head">
-                <h3 id="local-recovery-title">可撤销的清空</h3>
-                <span class="local-saves-count">{{ recoveryItems.length }} 项</span>
-              </div>
-              <ul v-if="recoveryItems.length" class="recovery-list">
-                <li
-                  v-for="item in recoveryItems"
-                  :key="item.recoveryId"
-                  class="recovery-item"
-                  data-testid="recovery-item"
-                >
-                  <div class="snapshot-main">
-                    <div class="snapshot-line">
-                      <strong>{{ formatDateTime(item.createdAt) }}</strong>
-                      <span class="snapshot-badge">{{ item.status === 'AVAILABLE' ? '可撤销' : '已撤销' }}</span>
-                    </div>
-                    <p class="snapshot-meta">{{ formatBytes(item.totalBytes) }} · {{ item.fileCount }} 个文件</p>
-                    <p class="snapshot-id" :title="item.recoveryId">{{ item.recoveryId }}</p>
-                  </div>
-                  <button
-                    class="btn btn-quiet-bordered btn-small"
-                    type="button"
-                    :disabled="!canUndo || item.status !== 'AVAILABLE'"
-                    :title="undoTitle"
-                    @click="emit('undoClear', item.recoveryId)"
-                  >
-                    撤销清空
-                  </button>
-                </li>
-              </ul>
-              <p v-else class="local-saves-empty" data-testid="recovery-empty">
-                没有可撤销的清空恢复项。清空本地进度后，恢复副本会出现在这里。
-              </p>
-            </section>
+          <div v-if="tab === 'cloud' && cloudError" class="form-error" role="alert">{{ cloudError }}</div>
+          <div v-if="tab === 'cloud'" class="version-tools" data-testid="cloud-snapshots-section">
+            <span><UiIcon name="cloud" /> {{ storage.provider || '已连接网盘' }}</span>
+            <button type="button" class="btn btn-quiet btn-small" :disabled="cloudLoading || Boolean(operation)" data-testid="cloud-refresh" @click="emit('retryCloud')"><UiIcon name="refresh" />{{ cloudLoading ? '正在刷新…' : '刷新' }}</button>
+            <button type="button" class="btn btn-primary btn-small" :disabled="!canCloudBackup || Boolean(operation)" :title="cloudBackupTitle" data-testid="cloud-backup" @click="emit('cloudBackup')">上传云备份（保留本地）</button>
+          </div>
+          <div v-if="tab === 'local'" class="version-tools">
+            <span><UiIcon name="drive" /> 仅保存在本机</span>
+            <button v-if="canClear" type="button" class="text-button danger-text" :title="clearTitle" data-testid="local-clear" :disabled="Boolean(operation)" @click="emit('clearLocal')">清空本地进度…</button>
+            <button class="btn btn-primary btn-small" type="button" :disabled="!canBackup || Boolean(operation)" :title="backupTitle" data-testid="local-backup" @click="emit('backup')">备份当前进度</button>
+          </div>
+          <p v-if="tab === 'cloud' ? cloudLoading && !cloudLoaded : loading && !loaded" class="local-saves-loading" role="status">正在读取存档…</p>
+          <template v-else-if="tab === 'undo'">
+            <ul v-if="recoveryItems.length" class="recovery-list">
+              <li v-for="item in recoveryItems" :key="item.recoveryId" class="recovery-item" data-testid="recovery-item">
+                <div class="snapshot-main">
+                  <strong>{{ formatDateTime(item.createdAt) }}</strong>
+                  <p class="snapshot-meta">{{ formatBytes(item.totalBytes) }} · {{ item.fileCount }} 个文件</p>
+                </div>
+                <button class="btn btn-secondary btn-small" type="button" :disabled="!canUndo || item.status !== 'AVAILABLE' || Boolean(operation)" :title="undoTitle" @click="emit('undoClear', item.recoveryId)">{{ item.status === 'AVAILABLE' ? '撤销清空' : '已撤销' }}</button>
+              </li>
+            </ul>
+            <p v-else-if="!error" class="recent-placeholder" data-testid="recovery-empty">暂无清空记录</p>
           </template>
-
-          <section class="local-saves-section local-clear-section" aria-labelledby="local-clear-title">
-            <div class="local-saves-section-head">
-              <h3 id="local-clear-title">清空本地进度</h3>
+          <div v-else-if="current" class="version-layout">
+            <div class="version-list">
+              <button v-for="snapshot in versions" :key="snapshot.snapshotId" type="button" class="version-option" :aria-pressed="current.snapshotId === snapshot.snapshotId" :title="snapshot.snapshotId" @click="selectedId = snapshot.snapshotId">
+                <UiIcon :name="tab === 'cloud' ? 'cloud' : 'drive'" />
+                <span><strong>{{ formatDateTime(snapshot.createdAt) }}</strong><small>{{ tab === 'cloud' ? cloudSource(snapshot.snapshotId) : '本地快照' }}</small></span>
+                <UiIcon name="chevron" />
+              </button>
             </div>
-            <p class="local-saves-copy">
-              会清空已登记的本地存档文件；清空前先生成并校验可撤销恢复副本，之后可通过“撤销清空”恢复。不会删除游戏程序或配图。
-            </p>
-            <button
-              class="btn btn-danger btn-small"
-              type="button"
-              :disabled="!canClear"
-              :title="clearTitle"
-              data-testid="local-clear"
-              @click="emit('clearLocal')"
-            >
-              清空本地进度…
-            </button>
-          </section>
-
-          <p class="local-saves-note">上传云备份只新增云端快照，不会删除本地存档；云端历史不会自动清空。</p>
+            <section class="version-details" :data-testid="tab === 'cloud' ? 'cloud-snapshot-item' : 'snapshot-item'">
+              <h3><UiIcon name="history" /> {{ formatDateTime(current.createdAt) }}</h3>
+              <dl>
+                <dt>备份来源</dt><dd>{{ tab === 'cloud' ? cloudSource(current.snapshotId) : '本地快照' }}</dd>
+                <dt>存档大小</dt><dd>{{ formatBytes(current.totalBytes) }}</dd>
+                <dt>文件数量</dt><dd>{{ current.fileCount }} 个</dd>
+                <template v-if="'bindingId' in current"><dt>归档大小</dt><dd>{{ formatBytes(current.archiveSize) }}</dd></template>
+              </dl>
+              <div class="version-paths" v-if="tab === 'cloud' && game.roots.length">
+                <span>本机存档位置</span>
+                <p v-for="root in game.roots" :key="root.rootId" :title="root.path"><UiIcon name="folder" /> {{ root.path }}</p>
+              </div>
+              <p class="local-saves-copy">恢复前可预览文件变化，确认后才会写入。</p>
+              <template v-if="'bindingId' in current">
+                <div v-if="deleting" class="version-buttons" role="alert">
+                  <span>永久删除此云端版本？</span>
+                  <button type="button" class="btn btn-secondary btn-small" @click="deleting = null">取消</button>
+                  <button type="button" class="text-button danger-text" :disabled="Boolean(operation) || cloudLoading" @click="confirmDelete(current)">确认删除</button>
+                </div>
+                <div v-else class="version-buttons">
+                  <button class="btn btn-primary btn-small" type="button" :disabled="!canCloudRestoreAndLaunch || Boolean(operation) || cloudLoading" :title="cloudRestoreTitle" data-testid="cloud-restore-launch" @click="emit('restoreCloudLaunch', current.snapshotId)">恢复并启动</button>
+                  <button class="btn btn-secondary btn-small" type="button" :disabled="!canCloudRestore || Boolean(operation) || cloudLoading" :title="cloudRestoreTitle" data-testid="cloud-restore" @click="emit('restoreCloud', current.snapshotId)">仅恢复</button>
+                  <button type="button" class="text-button danger-text" :disabled="Boolean(operation) || cloudLoading || game.processState !== 'STOPPED'" @click="deleting = current">删除</button>
+                </div>
+              </template>
+              <div v-else class="version-buttons">
+                <button class="btn btn-primary btn-small" type="button" :disabled="!canRestoreAndLaunch || Boolean(operation)" :title="restoreLaunchTitle" @click="emit('restoreLaunch', current.snapshotId)">恢复并启动</button>
+                <button class="btn btn-secondary btn-small" type="button" :disabled="!canRestore || Boolean(operation)" :title="restoreTitle" @click="emit('restore', current.snapshotId)">仅恢复</button>
+              </div>
+            </section>
+          </div>
+          <p v-else-if="tab === 'cloud' && !cloudError" class="recent-placeholder" data-testid="cloud-snapshots-empty">还没有云端备份</p>
+          <p v-else-if="tab === 'local' && !error" class="recent-placeholder" data-testid="snapshots-empty">还没有本地快照</p>
         </div>
       </section>
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.local-saves-backdrop .local-saves-dialog { width: min(900px, 94vw); max-height: calc(100vh - 48px); overflow: hidden; }
+.local-saves-backdrop .local-saves-scroll { overflow: auto; flex: 1 1 auto; min-height: 0; padding: 18px 24px 26px; font-size: var(--copy); }
+.editor-head { border-bottom: 0; padding-bottom: 10px; }
+.eyebrow { color: var(--green); overflow-wrap: anywhere; }
+.local-saves-scroll > .version-paths { border: 0; padding: 0; margin: 0; }
+.version-tools, .version-buttons, .version-option { display: flex; align-items: center; gap: .8em; }
+.version-tools { margin-bottom: .5em; color: var(--muted); }
+.version-tools > span { margin-right: auto; }
+.version-layout { display: grid; grid-template-columns: minmax(235px,.83fr) minmax(0,1.4fr); gap: 1.2em; }
+.version-list { display: flex; flex-direction: column; gap: .5em; max-height: 45vh; overflow: auto; scrollbar-width: thin; padding: 3px; }
+.version-option, .version-details { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); padding: 1em; }
+.version-option { text-align: left; cursor: pointer; }
+.version-option span { flex: 1; }
+.version-option small { display: block; margin-top: .4em; color: var(--muted); }
+.version-option:hover { border-color: var(--line-strong); }
+.version-option[aria-pressed=true] { background: var(--mint-soft); color: var(--green); border-color: currentColor; }
+.version-details { padding: 1.4em; align-self: start; }
+dl { display: grid; grid-template-columns: 1fr auto; font-size: .94em; gap: .65em; }
+dt, .version-paths { color: var(--muted); }
+dd { text-align: right; margin: 0; }
+.version-paths { font-size: .9em; margin-bottom: 1em; border-top: 1px solid var(--line); padding-top: 1em; }
+.version-paths p { margin-top: .5em; color: var(--text); overflow-wrap: anywhere; }
+.version-buttons { flex-wrap: wrap; margin-top: 1.2em; }
+.version-buttons .danger-text { margin-left: auto; }
+</style>

@@ -16,10 +16,12 @@ import type {
 
 const props = defineProps<{
   game: GameDetail | null
+  startArtwork?: boolean
 }>()
 
 const emit = defineEmits<{
   saved: [gameId: string]
+  mediaPending: [gameId: string, downloaded: Promise<unknown>]
   cancel: []
 }>()
 
@@ -64,7 +66,7 @@ const icon = reactive<{ mode: ArtworkMode; preview: ArtworkPreview | null }>({
   preview: null,
 })
 const cinemaSlots = [
-  { key: 'BACKDROP', title: '大屏背景', url: 'backdropUrl' },
+  { key: 'BACKDROP', title: '游戏背景', url: 'backdropUrl' },
   { key: 'COVER', title: '横版封面', url: 'coverUrl' },
   { key: 'LOGO', title: '透明标题 Logo · PNG', url: 'logoUrl' },
 ] as const
@@ -319,10 +321,12 @@ async function save(): Promise<void> {
   const trimmedName = name.value.trim()
   const nameLength = Array.from(trimmedName).length
   if (nameLength < 1 || nameLength > 80) {
+    showArtwork.value = false
     error.value = '游戏名称去掉首尾空白后需要 1～80 个字符'
     return
   }
   if (!program.value) {
+    showArtwork.value = false
     error.value = '请先选择本机的游戏程序（.exe）'
     return
   }
@@ -352,10 +356,11 @@ async function save(): Promise<void> {
   busy.value = 'save'
   try {
     const result = await ipc.saveGame(input)
-    if (matchedSteamId.value) {
-      void ipc.fetchGameMedia({ gameId: result.game.gameId, steamId: matchedSteamId.value }).catch(() => {})
-    }
+    const download = matchedSteamId.value
+      ? ipc.fetchGameMedia({ gameId: result.game.gameId, steamId: matchedSteamId.value }).catch(() => {})
+      : undefined
     finished.value = true
+    if (download) emit('mediaPending', result.game.gameId, download)
     emit('saved', result.game.gameId)
   } catch (cause) {
     error.value = messageOf(cause)
@@ -384,6 +389,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 onMounted(async () => {
+  if (props.startArtwork) toggleArtwork()
   window.addEventListener('keydown', onKeydown)
   try {
     const draft = await ipc.beginEdit({ gameId: props.game?.gameId ?? null })
@@ -408,44 +414,25 @@ onBeforeUnmount(() => {
       <section class="editor-modal" role="dialog" aria-modal="true" aria-labelledby="editor-title">
         <header class="editor-head">
           <div>
-            <p class="eyebrow">{{ game ? '更新本机登记' : 'STEP BY STEP · 约 30 秒' }}</p>
             <h2 id="editor-title">{{ title }}</h2>
           </div>
           <button class="icon-button" type="button" aria-label="取消并关闭" :disabled="submitting" @click="cancel">×</button>
         </header>
 
+        <nav class="desktop-tabs" aria-label="游戏信息">
+          <button type="button" :aria-pressed="!showArtwork" @click="showArtwork = false">基本信息</button>
+          <button type="button" class="artwork-toggle" :aria-pressed="showArtwork" @click="!showArtwork && toggleArtwork()">海报与图标</button>
+        </nav>
         <form class="editor-form" novalidate @submit.prevent="save">
-          <div class="editor-scroll">
+          <div :key="String(showArtwork)" class="editor-scroll">
             <div v-if="error" class="form-error" role="alert">
               <span aria-hidden="true">!</span>
               <p>{{ error }}</p>
             </div>
             <div v-if="!editId && !error" class="form-note" role="status">正在准备编辑草稿…</div>
 
-            <section class="editor-section">
-              <div class="section-title">
-                <span class="step-number">01</span>
-                <div>
-                  <h3>游戏名称与程序</h3>
-                  <p>选一个你认识的游戏程序（.exe）。</p>
-                </div>
-              </div>
-              <label class="field-label" for="game-name">显示名称</label>
-              <input
-                id="game-name"
-                v-model="name"
-                class="text-input"
-                type="text"
-                autocomplete="off"
-                placeholder="例如：雾谷纪行"
-                :aria-invalid="name.trim().length > 80 ? 'true' : undefined"
-                @input="nameTouched = true"
-              />
-              <div class="field-hint">
-                <span>最多 80 个字</span>
-                <span :class="{ 'over-limit': Array.from(name.trim()).length > 80 }">{{ Array.from(name.trim()).length }} / 80</span>
-              </div>
-
+            <section v-show="!showArtwork" class="editor-section">
+              <div class="field-label">游戏程序</div>
               <div class="path-picker">
                 <div class="picked-value" :class="{ empty: !program }">
                   <span class="picked-icon" aria-hidden="true">EXE</span>
@@ -468,14 +455,28 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
               </div>
+              <label class="field-label" for="game-name">显示名称</label>
+              <input
+                id="game-name"
+                v-model="name"
+                class="text-input"
+                type="text"
+                autocomplete="off"
+                placeholder="例如：雾谷纪行"
+                :aria-invalid="name.trim().length > 80 ? 'true' : undefined"
+                @input="nameTouched = true"
+              />
+              <div class="field-hint">
+                <span>最多 80 个字</span>
+                <span :class="{ 'over-limit': Array.from(name.trim()).length > 80 }">{{ Array.from(name.trim()).length }} / 80</span>
+              </div>
+
             </section>
 
-            <section class="editor-section">
+            <section v-show="!showArtwork" class="editor-section">
               <div class="section-title">
-                <span class="step-number">02</span>
                 <div>
                   <h3>存档位置</h3>
-                  <p>告诉 GameHub 存档在哪里；不确定可以先跳过。</p>
                 </div>
               </div>
               <div v-if="roots.length" class="root-draft-list">
@@ -514,17 +515,7 @@ onBeforeUnmount(() => {
               </p>
             </section>
 
-            <section class="editor-section">
-              <div class="section-title">
-                <span class="step-number">03</span>
-                <div>
-                  <h3>海报、图标与大屏素材 <span class="optional-tag">可选</span></h3>
-                  <p>让它更好看一点；可以稍后再设置。</p>
-                </div>
-                <button class="artwork-toggle" type="button" :aria-expanded="showArtwork" @click="toggleArtwork">
-                  {{ showArtwork ? '收起' : '展开' }}
-                </button>
-              </div>
+            <section v-if="showArtwork" class="editor-section">
               <div v-show="showArtwork" class="artwork-grid">
                 <div class="artwork-card">
                   <div class="artwork-card-head">
@@ -592,8 +583,8 @@ onBeforeUnmount(() => {
                       <span v-else>{{ iconLetter }}</span>
                     </div>
                     <div class="icon-stage-copy">
-                      <strong>透明画布，居中保留主体</strong>
-                      <p>普通图片会缩放为最长边 50% 的透明方形图标；多尺寸 ICO 保留原始透明背景。</p>
+                      <strong>游戏列表预览</strong>
+                      <p>建议使用方形图片，支持透明背景。</p>
                     </div>
                   </div>
                   <div class="artwork-actions">
@@ -612,7 +603,7 @@ onBeforeUnmount(() => {
                   <small v-else>使用默认素材</small>
                   <div class="artwork-actions">
                     <button type="button" class="btn btn-secondary btn-small" :disabled="!ready" @click="chooseArtwork(slot.key)">选择图片</button>
-                    <button type="button" class="text-button" :disabled="!ready" @click="resetArtwork(slot.key)">恢复默认</button>
+                    <button type="button" class="text-button" :disabled="!ready || artwork[slot.key].mode === 'RESET' || !(artwork[slot.key].preview || media?.[slot.url])" @click="resetArtwork(slot.key)">恢复默认</button>
                   </div>
                 </div>
               </div>
@@ -621,7 +612,6 @@ onBeforeUnmount(() => {
           </div>
 
           <footer class="editor-footer">
-            <span class="footer-hint">保存后仍可随时编辑。</span>
             <div class="editor-footer-actions">
               <button class="btn btn-quiet-bordered" type="button" :disabled="submitting" @click="cancel">取消</button>
               <button class="btn btn-primary" type="submit" :disabled="!ready">

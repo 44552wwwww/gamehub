@@ -98,14 +98,15 @@ describe('大屏影院主页', () => {
     expect(view.text()).toContain('游戏库是空的')
     await key('Enter')
     expect(view.emitted('launch')).toBeUndefined()
-    await key('Escape')
     expect(view.emitted('close')).toHaveLength(1)
+    await key('Escape')
+    expect(view.emitted('close')).toHaveLength(2)
   })
 
   it('uses backend action policy and does not imply sync or invent a play record', async () => {
     const base = { ...game(1), playtimeSeconds: 0, lastPlayedAt: null }
     const view = scene([{ ...base, primaryAction: 'CHECK_PATH', allowedActions: ['CHECK_PATH'] }])
-    expect(view.find('.bp-nav').text()).not.toContain('游戏记录')
+    expect(view.find('.bp-nav').text()).toContain('游戏记录')
     expect(view.get('.bp-rail-head h2').text()).toBe('游戏库')
     expect(view.text()).not.toContain('已同步')
     expect(view.get('.bp-action').attributes('disabled')).toBeDefined()
@@ -129,7 +130,7 @@ describe('大屏影院主页', () => {
         cloudSnapshots: [], cloudLoading: false, cloudLoaded: true, cloudError: null,
       },
     })
-    await view.findAll('.bp-nav button').find(button => button.text() === '云存档')!.trigger('click')
+    await key('x')
     expect(view.get('.bp-save-row').text()).toContain('上传云备份')
     await key('Enter')
     expect(view.emitted('uploadCloud')).toBeUndefined()
@@ -147,7 +148,10 @@ describe('大屏影院主页', () => {
     await view.get('.bp-all').trigger('click')
     expect(view.emitted('openLocalSaves')).toBeUndefined()
     await flushPromises()
-    expect(view.get('.bp-panel button').text()).toBe('游戏 1')
+    expect(view.get('.bp-panel button').text()).toContain('游戏 1')
+    expect(document.activeElement).toBe(view.get('.bp-panel [aria-current=true]').element)
+    expect(document.activeElement?.textContent).toContain('游戏 0')
+    controller.send('up')
     expect(document.activeElement).toBe(view.get('.bp-panel button').element)
     controller.send('activate')
     await nextTick()
@@ -159,6 +163,15 @@ describe('大屏影院主页', () => {
     await view.setProps({ games: [game(1)] })
     controller.send('backup')
     expect(view.emitted('openLocalSaves')).toEqual([['1']])
+  })
+  it('compares actual playtime and returns to the selected game without launching it', async () => {
+    const view = scene([{ ...game(1), playtimeSeconds: 900 }, { ...game(2), playtimeSeconds: 3600 }, { ...game(3), playtimeSeconds: 0 }])
+    await view.get('.bp-nav button').trigger('click')
+    expect(view.get('.bp-panel-head').text()).toContain('1 小时 15 分钟')
+    expect(view.findAll('.bp-bar i').map(bar => bar.attributes('style'))).toEqual(['transform: scaleX(1);', 'transform: scaleX(0.25);'])
+    await key('Escape')
+    expect(view.get('.is-active').attributes('aria-label')).toBe('选择 游戏 1')
+    expect(view.emitted('launch')).toBeUndefined()
   })
   it('uses connected PlayStation glyphs before input and exposes verification recovery', async () => {
     vi.mocked(ipc.currentGamepad).mockResolvedValueOnce('PlayStation · DualSense')

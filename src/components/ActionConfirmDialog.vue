@@ -35,7 +35,7 @@ watch(
   },
 )
 
-const label = computed(() => actionLabel(props.plan.action))
+const label = computed(() => actionLabel(props.plan.action, props.plan.bindingId))
 const danger = computed(() => isDangerAction(props.plan.action))
 const entries = computed(() => confirmationEntries(props.plan.requiredConfirmations))
 const satisfied = computed(() => confirmationsMatch(props.plan.requiredConfirmations, checked.value))
@@ -69,8 +69,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <header class="action-confirm-head">
           <div class="action-icon" :class="{ danger }" aria-hidden="true">{{ danger ? '!' : '?' }}</div>
           <div class="action-confirm-copy">
-            <p class="eyebrow">{{ label }}</p>
-            <h2 id="plan-confirm-title">{{ label }} · {{ gameName }}</h2>
+            <p class="eyebrow">{{ gameName }}</p>
+            <h2 id="plan-confirm-title">{{ label }}</h2>
           </div>
         </header>
 
@@ -81,17 +81,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <strong>会清空本地存档</strong>：清空的是已登记的本地存档文件。清空前会先生成并校验恢复副本，之后可用“撤销清空”找回；不会删除游戏程序或配图。
           </p>
           <p v-if="plan.action === 'UNDO_CLEAR'" class="plan-note">
-            将用清空前的恢复副本恢复本地进度，并把状态写回 LOCAL；不会再次执行清空或恢复之外的步骤。
+            将本机进度还原至清空前的状态。
           </p>
           <p v-if="plan.action === 'BACKUP'" class="plan-note">
-            这是本机受管快照，保存在本机应用数据目录，不是网盘备份，也不会自动上传。
+            本地快照仅保存在这台电脑上。
           </p>
           <p v-if="plan.action === 'CLOUD_BACKUP'" class="plan-note">
-            先冻结打包当前本地存档并上传，再用新连接完整回读、核对摘要并逐文件解包校验。成功后云端新增可恢复快照，<strong>本地存档保持不动</strong>；失败、校验不一致或结果未知也不会删除本地文件。
+            上传完成后会重新下载并验证备份。<strong>本地存档将保留。</strong>
           </p>
 
           <div v-if="preview" class="restore-preview" data-testid="restore-preview">
-            <h3>恢复差异与影响（后端预检）</h3>
+            <h3>本地文件变化</h3>
             <div class="restore-stats">
               <span class="restore-stat is-create">新建 <strong>{{ preview.createFiles }}</strong></span>
               <span class="restore-stat is-replace">替换 <strong>{{ preview.replaceFiles }}</strong></span>
@@ -139,7 +139,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               </span>
             </label>
           </fieldset>
-          <p v-else class="confirm-free">此计划没有额外的强制确认项，可以直接确认。确认后由后端再次校验计划与目标。</p>
 
           <div v-if="error" class="form-error action-confirm-error" role="alert">
             <span aria-hidden="true">!</span>

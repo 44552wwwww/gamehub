@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import UiIcon from './UiIcon.vue'
 import * as ipc from '../ipc/client'
 
-const props = defineProps<{ gameId: string }>()
+const props = defineProps<{ gameId: string; connected?: boolean }>()
 const enabled = ref(false)
 const busy = ref(false)
 const loaded = ref(false)
@@ -48,12 +49,13 @@ watch(() => props.gameId, load, { immediate: true })
 
 <template>
   <label v-if="loaded" class="auto-backup-toggle" :class="{ 'is-on': enabled, 'is-busy': busy }">
-    <input type="checkbox" :checked="enabled" :disabled="busy" @click.prevent="toggle" />
+    <UiIcon name="saved" />
+    <input type="checkbox" role="switch" :aria-checked="enabled" :checked="enabled" :disabled="busy" @click.prevent="toggle" />
     <span class="auto-backup-copy">
-      <strong>退出后自动云备份</strong>
+      <strong>退出自动备份</strong>
       <small v-if="error">{{ error }}</small>
-      <small v-else-if="enabled">游戏退出后检查存档变化，有新进度才上传云端</small>
-      <small v-else>开启后，游戏退出时将自动备份变更的存档</small>
+      <small v-else-if="!connected">需连接网盘后才能上传</small>
+      <small v-else>仅在存档变化时上传</small>
     </span>
     <i class="auto-backup-switch" aria-hidden="true"><b></b></i>
   </label>

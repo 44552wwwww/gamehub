@@ -5,6 +5,7 @@ import ActionConfirmDialog from './components/ActionConfirmDialog.vue'
 import ActionDialog from './components/ActionDialog.vue'
 import GameDetail from './components/GameDetail.vue'
 import GameEditor from './components/GameEditor.vue'
+import UiIcon from './components/UiIcon.vue'
 import GameList from './components/GameList.vue'
 import LocalSaveDialog from './components/LocalSaveDialog.vue'
 import DeleteGameDialog from './components/DeleteGameDialog.vue'
@@ -36,6 +37,8 @@ const theme = ref<AppTheme>(readTheme())
 applyTheme(theme.value)
 const dismissedTaskIds = ref<Set<string>>(readDismissedTaskIds())
 const bigPictureOpen = ref(false)
+const settings = ref<HTMLDialogElement | null>(null)
+const version = __APP_VERSION__
 const updateOpen = ref(false)
 const updateStatus = ref<'checking' | 'ready' | 'error'>('checking')
 const updateInfo = ref<UpdateInfo | null>(null)
@@ -97,7 +100,8 @@ async function openUpdateUrl(url: string): Promise<void> {
 }
 const taskStore = createTaskStore({ getTask: (taskId) => ipc.getTask({ taskId }) })
 
-const editor = ref<{ key: number; gameId: string | null; game: GameDetailModel | null } | null>(null)
+const artRevision = ref<Record<string, number>>({})
+const editor = ref<{ key: number; gameId: string | null; game: GameDetailModel | null; artwork?: boolean } | null>(null)
 const unlinkTarget = ref<{ gameId: string; name: string } | null>(null)
 const storageOpen = ref(false)
 const deleteGameId = ref<string | null>(null)
@@ -117,6 +121,8 @@ interface PendingConfirmation {
   plan: PlanActionResult
 }
 
+const initialSnapshotId = ref('')
+const startLocal = ref(false)
 const localSavesGameId = ref<string | null>(null)
 const localActionError = ref<string | null>(null)
 const pendingConfirm = ref<PendingConfirmation | null>(null)
@@ -131,11 +137,12 @@ const retryLaunchDoneIds = ref<string[]>([])
 let planRequestSeq = 0
 const planBusy = ref(false)
 const deletingCloud = ref(false)
-const cooldown = ref(false)
+const cooldownSeconds = ref(0)
+const cooldown = computed(() => cooldownSeconds.value > 0)
 let cooldownTimer: ReturnType<typeof setTimeout> | undefined
 let unlistenCooldown: UnlistenFn | undefined
 const saveOperation = computed(() => {
-  if (cooldown.value) return '网盘限流，等待重试'
+  if (cooldown.value) return `网盘限流，${cooldownSeconds.value} 秒后重试`
   if (deletingCloud.value) return '正在删除云端版本…'
   if (planBusy.value) return planningCloud.value ? '正在下载并校验云存档…' : '正在检查存档…'
   return ''
@@ -338,8 +345,12 @@ onMounted(async () => {
   if (import.meta.env.MODE !== 'test') {
     void listen<number>('cloudCooldown', ({payload}) => {
       clearTimeout(cooldownTimer)
-      cooldown.value = true
-      cooldownTimer = setTimeout(() => { cooldown.value = false },payload)
+      const deadline = Date.now() + payload
+      function tick() {
+        cooldownSeconds.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+        if (cooldownSeconds.value) cooldownTimer = setTimeout(tick, 1000)
+      }
+      tick()
     }).then(stop => { unlistenCooldown = stop }).catch(() => {})
   }
   await reloadLibrary()
@@ -469,13 +480,17 @@ async function openAdd(): Promise<void> {
   editor.value = { key: Date.now(), gameId: null, game: null }
 }
 
-async function openEdit(gameId: string): Promise<void> {
+async function openEdit(gameId: string, artwork = false): Promise<void> {
   store.setNotice(null)
   let game = state.detailsById[gameId]
   if (!game) {
     game = (await store.refreshGame(gameId)) ?? undefined
   }
-  if (game) editor.value = { key: Date.now(), gameId, game }
+  if (game) editor.value = { key: Date.now(), gameId, game, artwork }
+}
+
+async function refreshArtwork(gameId: string, downloaded: Promise<unknown>): Promise<void> {
+  if (await downloaded) artRevision.value[gameId] = (artRevision.value[gameId] ?? 0) + 1
 }
 
 async function onSaved(gameId: string): Promise<void> {
@@ -521,14 +536,6 @@ async function closeBigPicture(): Promise<void> {
   }
 }
 
-function backupFromBigPicture(gameId: string): void {
-  openLocalSaves(gameId)
-}
-
-function editFromBigPicture(gameId: string): void {
-  void openEdit(gameId)
-}
-
 async function onOpenLocation(gameId: string): Promise<void> {
   try {
     await ipc.openLocation({ gameId })
@@ -564,7 +571,15 @@ async function confirmUnlink(): Promise<void> {
 // 本地存档：列表、预检与确认
 // ---------------------------------------------------------------------------
 
-function openLocalSaves(gameId: string): void {
+function previewCloud(gameId: string, snapshotId: string): void {
+  openLocalSaves(gameId)
+  initialSnapshotId.value = snapshotId
+  beginCloudSnapshotAction('RESTORE', snapshotId)
+}
+
+function openLocalSaves(gameId: string, local = false): void {
+  initialSnapshotId.value = ''
+  startLocal.value = local
   localActionError.value = null
   localSavesGameId.value = gameId
   void store.ensureDetail(gameId)
@@ -572,7 +587,7 @@ function openLocalSaves(gameId: string): void {
   // GameHub and are refreshed on task completion; remote cloud discovery can take
   // seconds on Quark/OpenList and must never hold up opening the dialog.
   void store.loadLocalSaves(gameId)
-  if (!bigPictureOpen.value) void store.loadCloudSnapshots(gameId)
+  if (!bigPictureOpen.value && !local) void store.loadCloudSnapshots(gameId)
 }
 
 async function openDeleteGame(gameId: string): Promise<void> {
@@ -883,12 +898,9 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       </button>
 
       <div class="top-actions" data-tauri-drag-region>
-        <button class="btn btn-quiet" type="button" data-testid="add-game" @click="openAdd">
-          <span aria-hidden="true">＋</span> 添加游戏
-        </button>
-        <button class="btn btn-quiet" type="button" @click="storageOpen = true">
-          <span aria-hidden="true">☁</span> 从网盘找回
-        </button>
+        <template v-if="!state.gameOrder.length">
+          <button class="btn btn-quiet" type="button" @click="storageOpen = true"><UiIcon name="cloud" />从网盘找回</button>
+        </template>
         <button
           class="storage-chip"
           :class="`is-${state.storage.state.toLowerCase()}`"
@@ -896,7 +908,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           :title="state.storage.message"
           @click="storageOpen = true"
         >
-          <span class="status-dot" aria-hidden="true"></span>{{ storageLabel }}
+          <UiIcon :name="state.storage.state === 'CONNECTED' ? 'saved' : 'cloud'" />{{ storageLabel }}
         </button>
         <button
           class="btn btn-quiet"
@@ -905,31 +917,9 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           title="全屏手柄/大屏模式"
           @click="openBigPicture"
         >
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
-            <path d="M7.2 8h9.6a3.4 3.4 0 0 1 3.2 2.4l1 4.2a2.2 2.2 0 0 1-3.8 2l-2-1.6H9.2l-2 1.6a2.2 2.2 0 0 1-3.8-2l1-4.2A3.4 3.4 0 0 1 7.2 8Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-            <path d="M8 11.3v2.8M6.6 12.7h2.8M15 12h.01M17.3 13.7h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-          </svg> 大屏模式
+          <UiIcon name="screen" />大屏模式
         </button>
-        <button
-          class="btn btn-quiet theme-toggle"
-          type="button"
-          :aria-label="theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'"
-          :title="theme === 'dark' ? '切换为浅色主题' : '切换为深色主题'"
-          data-testid="theme-toggle"
-          @click="toggleTheme"
-        >
-          <span aria-hidden="true">{{ theme === 'dark' ? '☀' : '☾' }}</span>
-          {{ theme === 'dark' ? '浅色' : '深色' }}
-        </button>
-        <button
-          class="btn btn-quiet update-trigger"
-          type="button"
-          data-testid="check-updates"
-          title="检查 GitHub 最新版本"
-          @click="runUpdateCheck(true)"
-        >
-          <span aria-hidden="true">↻</span> 检查更新
-        </button>
+        <button type="button" class="btn btn-quiet settings-button" title="设置" aria-label="设置" @click="settings?.showModal()"><UiIcon name="settings" /></button>
       </div>
       <div class="window-controls" role="group" aria-label="窗口控制">
         <button class="window-control" type="button" aria-label="最小化窗口" title="最小化" @click="minimizeWindow">
@@ -975,15 +965,9 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
             </defs>
           </svg>
         </div>
-        <p class="eyebrow">WELCOME TO GAMEHUB</p>
-        <h1>把游戏和存档，都留在这里。</h1>
-        <p class="empty-copy">三步开始，之后每次都能安心备份和恢复。</p>
-        <ol class="onboarding-steps">
-          <li><span>01</span><strong>选择游戏</strong><small>找到游戏的 .exe</small></li>
-          <li><span>02</span><strong>选择存档</strong><small>告诉 GameHub 存在哪里</small></li>
-          <li><span>03</span><strong>完成</strong><small>随时备份到云端</small></li>
-        </ol>
-        <button class="btn btn-primary btn-large" type="button" @click="openAdd">
+        <h1>添加第一款游戏</h1>
+        <p class="empty-copy">选择本机游戏程序，GameHub 会尝试识别游戏和存档目录。</p>
+        <button class="btn btn-primary btn-large" data-testid="add-game" type="button" @click="openAdd">
           <span aria-hidden="true">＋</span> 添加游戏
         </button>
       </div>
@@ -994,23 +978,13 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
         :games="state.gameOrder.map((id) => state.gamesById[id]).filter((game): game is GameSummary => Boolean(game))"
         :selected-id="state.selectedGameId"
         :tasks="activeTasks"
+        @add="openAdd"
+        @recover="storageOpen = true"
         @select="store.selectGame"
         @edit="openEdit"
-        @change-icon="openEdit"
+        @change-icon="(id) => openEdit(id, true)"
       />
-      <section class="detail-pane" aria-live="polite">
-        <TaskStrip
-          v-if="selectedGameTasks.length"
-          :tasks="selectedGameTasks"
-          :action-busy-task-id="taskActionBusyId"
-          :action-errors="taskActionErrors"
-          :retry-launch-busy-id="retryLaunchBusyId"
-          :launch-retried-ids="retryLaunchDoneIds"
-          @resume="onResumeTask"
-          @cancel="onCancelTask"
-          @retry-launch="onRetryLaunch"
-          @dismiss="dismissTask"
-        />
+      <section :key="state.selectedGameId ?? undefined" class="detail-pane" aria-live="polite">
         <div v-if="state.detailLoadingId === state.selectedGameId && !selectedDetail" class="detail-loading">
           <div class="skeleton skeleton-hero"></div>
           <div class="skeleton skeleton-line wide"></div>
@@ -1018,21 +992,36 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
         </div>
         <GameDetail
           v-else-if="selectedDetail"
-          :key="selectedDetail.gameId"
+          :key="`${selectedDetail.gameId}:${selectedDetail.revision}:${artRevision[selectedDetail.gameId] ?? 0}`"
           :game="selectedDetail"
           :storage="state.storage"
           v-bind="selectedLocalSaves"
           :active-task="selectedActiveTask"
           @launch="onLaunch"
           @edit="openEdit"
-          @change-poster="openEdit"
+          :operation="saveOperation"
+          @refresh-cloud="(id) => store.loadCloudSnapshots(id, true)"
+          @preview-cloud="previewCloud"
           @open-location="onOpenLocation"
           @unlink="askUnlink"
           @open-local-saves="openLocalSaves"
           @open-storage="storageOpen = true"
           @delete-game="openDeleteGame"
           @cloud-backup="beginCloudBackup"
-        />
+        >
+          <TaskStrip
+            v-if="selectedGameTasks.length"
+            :tasks="selectedGameTasks"
+            :action-busy-task-id="taskActionBusyId"
+            :action-errors="taskActionErrors"
+            :retry-launch-busy-id="retryLaunchBusyId"
+            :launch-retried-ids="retryLaunchDoneIds"
+            @resume="onResumeTask"
+            @cancel="onCancelTask"
+            @retry-launch="onRetryLaunch"
+            @dismiss="dismissTask"
+          />
+        </GameDetail>
         <div v-else-if="selectedGame" class="detail-loading" role="status">
           <p class="muted">正在读取“{{ selectedGame.name }}”的详情…</p>
         </div>
@@ -1046,10 +1035,26 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       </div>
     </Transition>
 
+    <dialog ref="settings" class="desktop-settings" aria-labelledby="settings-title" @click.self="settings?.close()">
+      <div>
+        <header class="editor-head"><h2 id="settings-title">设置</h2><button type="button" class="icon-button" aria-label="关闭设置" @click="settings?.close()">×</button></header>
+        <div class="settings-row"><UiIcon name="moon" />外观主题
+          <button type="button" class="btn btn-secondary" data-testid="theme-toggle" @click="toggleTheme">切换为{{ theme === 'dark' ? '浅色' : '深色' }}</button>
+        </div>
+        <div class="settings-row"><UiIcon name="cloud" />{{ storageLabel }}
+          <button type="button" class="btn btn-secondary" @click="settings?.close(); storageOpen = true">管理连接</button>
+        </div>
+        <div class="settings-row"><UiIcon name="screen" />GameHub v{{ version }}
+          <button type="button" class="btn btn-secondary" data-testid="check-updates" @click="settings?.close(); runUpdateCheck(true)">检查更新</button>
+        </div>
+      </div>
+    </dialog>
     <GameEditor
       v-if="editor"
       :key="editor.key"
       :game="editor.game"
+      :start-artwork="editor.artwork"
+      @media-pending="refreshArtwork"
       @saved="onSaved"
       @cancel="editor = null"
     />
@@ -1076,6 +1081,9 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
     <LocalSaveDialog
       v-if="localSavesGame && !bigPictureOpen"
       v-bind="localSavesView"
+      :start-local="startLocal"
+      :initial-snapshot-id="initialSnapshotId"
+      @load-cloud="localSavesGameId && store.loadCloudSnapshots(localSavesGameId)"
       :game="localSavesGame"
       :storage="state.storage"
       :action-error="localActionError"
@@ -1112,7 +1120,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @close="closeBigPicture"
       @launch="onLaunch"
       @request-detail="store.ensureDetail"
-      @open-local-saves="backupFromBigPicture"
+      @open-local-saves="openLocalSaves"
       @close-saves="closeLocalSaves"
       @backup-local="beginLocalAction('BACKUP')"
       @clear-local="beginLocalAction('CLEAR_LOCAL')"
@@ -1138,7 +1146,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
     />
 
     <UpdateDialog
-      :open="updateOpen"
+      :open="updateOpen && !bigPictureOpen"
       :status="updateStatus"
       :info="updateInfo"
       :error="updateError"

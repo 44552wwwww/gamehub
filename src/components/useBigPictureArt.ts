@@ -8,7 +8,7 @@ export type BigPictureGame = Pick<GameSummary,
 > & Partial<Pick<GameDetail, 'programPath' | 'posterUrl' | 'posterFocus'>>
 
 // The IPC returns full data URLs. Keep only the rail and adjacent games in memory.
-export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<BigPictureGame | null>) {
+export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<BigPictureGame | null>, discover = true) {
   const media = shallowReactive(new Map<string, GameMediaView | null>())
   const loading = new Set<string>()
   const attempted = new Set<string>()
@@ -33,7 +33,7 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
   // Give local reads priority. Remote discovery runs only after the user settles on a game.
   watchEffect((onCleanup) => {
     const { gameId, programPath } = selected.value ?? {}
-    if (!gameId || !programPath || attempted.has(gameId)) return
+    if (!discover || !gameId || !programPath || attempted.has(gameId)) return
     const art = media.get(gameId)
     if (!art || art.backdropUrl || art.coverUrl || art.posterUrl || art.logoUrl) return
     const timer = setTimeout(async () => {
@@ -91,7 +91,8 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
   watchEffect(() => {
     const game = selected.value
     const art = game && media.get(game.gameId)
-    const url = [art?.backdropUrl, game?.posterUrl, art?.posterUrl, art?.coverUrl]
+    const backgrounds = discover ? [art?.backdropUrl, game?.posterUrl] : [game?.posterUrl, art?.backdropUrl]
+    const url = [...backgrounds, art?.posterUrl, art?.coverUrl]
       .find(src => src && decoded.get(src) !== null)
     if (url && !ready(url)) return
     if (game && !url && !media.has(game.gameId)) return

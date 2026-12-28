@@ -10,7 +10,9 @@ import type {
   StorageStatus,
   TaskView,
 } from '../ipc/contracts'
-import { formatBytes, formatDateTime } from '../utils/format'
+import UiIcon from './UiIcon.vue'
+import { useBigPictureArt } from './useBigPictureArt'
+import { formatBytes, formatDateTime, formatPlaytime, cloudSource } from '../utils/format'
 import AutoBackupToggle from './AutoBackupToggle.vue'
 
 const props = defineProps<{
@@ -22,16 +24,21 @@ const props = defineProps<{
   localSavesLoaded?: boolean
   localSavesError?: string | null
   cloudSnapshots?: CloudSnapshotInfo[]
+  cloudLoaded?: boolean
+  cloudLoading?: boolean
+  cloudError?: string | null
+  operation?: string
   activeTask?: TaskView | null
 }>()
 
 const emit = defineEmits<{
   launch: [gameId: string]
   edit: [gameId: string]
-  changePoster: [gameId: string]
+  refreshCloud: [gameId: string]
+  previewCloud: [gameId: string, snapshotId: string]
   openLocation: [gameId: string]
   unlink: [gameId: string]
-  openLocalSaves: [gameId: string]
+  openLocalSaves: [gameId: string, local?: boolean]
   openStorage: []
   deleteGame: [gameId: string]
   cloudBackup: [gameId: string]
@@ -42,15 +49,12 @@ const moreMenuStyle = ref<Record<string, string>>({})
 const moreWrap = ref<HTMLElement | null>(null)
 const moreButton = ref<HTMLButtonElement | null>(null)
 const moreMenu = ref<HTMLElement | null>(null)
-const expandedPaths = ref(new Set<string>())
+const connected = computed(() => props.storage.state === 'CONNECTED')
+const recent = computed(() => [...(props.cloudSnapshots ?? [])]
+  .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 3))
+const { backdrop, logo } = useBigPictureArt(computed(() => [props.game]), computed(() => props.game), false)
 
-watch(
-  () => props.game.gameId,
-  () => {
-    closeMenu()
-    expandedPaths.value = new Set()
-  },
-)
+watch(() => props.game.gameId, closeMenu)
 
 const labels: Record<PrimaryAction, string> = {
   LAUNCH: '开始游戏',
@@ -72,8 +76,8 @@ const primaryLabel = computed(() =>
 const primaryDisabled = computed(
   () =>
     props.game.primaryAction === 'RUNNING' ||
-    props.game.primaryAction === 'CHOOSE_PROGRESS' ||
-    props.game.primaryAction === 'CHECK_PATH',
+    Boolean(props.activeTask) ||
+    !allows(props.game.primaryAction),
 )
 
 const primaryNote = computed(() => {
@@ -104,7 +108,7 @@ const localProgressText = computed(() => {
     case 'NOT_CONFIGURED':
       return '仅启动，未管理存档'
     case 'LOCAL':
-      return `${props.game.roots.length} 个存档位置已登记`
+      return `已登记 ${props.game.roots.length} 个位置`
     case 'NEW_GAME':
       return '已主动清空，等待开始新游戏'
     case 'OFFLOADED':
@@ -133,6 +137,7 @@ const cloudText = computed(() => {
 })
 
 const latestCloudBackupAt = computed(() => {
+  if (props.cloudLoaded) return recent.value[0]?.createdAt ?? ''
   const fromSummary = props.game.cloudLatestBackupAt?.trim()
   if (fromSummary) return fromSummary
   const snapshots = props.cloudSnapshots ?? []
@@ -149,14 +154,6 @@ const backupTimeText = computed(() =>
 const backupTimeHint = computed(() =>
   latestCloudBackupAt.value ? '最近一次成功校验的云端备份' : '首次云端备份后显示',
 )
-function formatPlaytime(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds))
-  if (safe < 60) return safe > 0 ? `${safe} 秒` : '尚无记录'
-  const hours = Math.floor(safe / 3600)
-  const minutes = Math.floor((safe % 3600) / 60)
-  if (hours > 0) return minutes > 0 ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`
-  return `${minutes} 分钟`
-}
 const playtimeText = computed(() => formatPlaytime(props.game.playtimeSeconds ?? 0))
 const playtimeHint = computed(() =>
   props.game.lastPlayedAt
@@ -187,38 +184,14 @@ const transferHint = computed(() => {
   return '正在执行，请稍候…'
 })
 
-const latestSnapshot = computed(() => {
-  const snapshots = props.snapshots ?? []
-  if (!snapshots.length) return null
-  return snapshots.reduce((latest, snapshot) =>
-    new Date(snapshot.createdAt).getTime() > new Date(latest.createdAt).getTime() ? snapshot : latest,
-  )
-})
-
-const localSnapshotCount = computed(() => props.snapshots?.length ?? 0)
-const recoveryCount = computed(() => props.recoveryItems?.filter((item) => item.status === 'AVAILABLE').length ?? 0)
-
-/** 详情中的本地存档摘要：只呈现本机快照与恢复项，绝不借用/伪造云端状态。 */
 const localSavesSummary = computed(() => {
-  if (props.localSavesError) return '本地存档列表读取失败，可打开后重试'
-  if (props.localSavesLoading && !props.localSavesLoaded) return '正在读取本地存档…'
-  if (!props.localSavesLoaded) return '打开后读取本机快照与可撤销恢复项'
-  const parts: string[] = []
-  parts.push(localSnapshotCount.value ? `${localSnapshotCount.value} 个本地快照` : '尚无本地快照')
-  if (latestSnapshot.value) {
-    parts.push(
-      `最近 ${formatDateTime(latestSnapshot.value.createdAt)} · ${formatBytes(latestSnapshot.value.totalBytes)} · ${latestSnapshot.value.fileCount} 个文件`,
-    )
-  }
-  if (recoveryCount.value) parts.push(`${recoveryCount.value} 个可撤销清空`)
-  return parts.join(' · ')
+  if (props.localSavesError) return '快照读取失败'
+  if (props.localSavesLoading && !props.localSavesLoaded) return '正在读取…'
+  if (!props.localSavesLoaded || !props.game.roots.length) return ''
+  return props.snapshots?.length ? `${props.snapshots.length} 个本地快照` : ''
 })
 
 const glyph = computed(() => Array.from(props.game.name.trim())[0] ?? 'G')
-const posterPosition = computed(
-  () => `${Math.round(props.game.posterFocus.x * 100)}% ${Math.round(props.game.posterFocus.y * 100)}%`,
-)
-
 function allows(action: GameAction): boolean {
   return props.game.allowedActions.includes(action)
 }
@@ -226,7 +199,7 @@ function allows(action: GameAction): boolean {
 function onPrimary(): void {
   if (primaryDisabled.value) return
   const action = props.game.primaryAction
-  if (action === 'RELINK') {
+  if (action === 'RELINK' || action === 'CHECK_PATH') {
     emit('edit', props.game.gameId)
     return
   }
@@ -234,7 +207,7 @@ function onPrimary(): void {
     emit('openStorage')
     return
   }
-  if (action === 'RESTORE_AND_LAUNCH' || action === 'CHOOSE_PROGRESS' || action === 'CHECK_PATH') {
+  if (action === 'RESTORE_AND_LAUNCH' || action === 'CHOOSE_PROGRESS') {
     emit('openLocalSaves', props.game.gameId)
     return
   }
@@ -243,14 +216,7 @@ function onPrimary(): void {
   }
 }
 
-function togglePath(key: string): void {
-  const next = new Set(expandedPaths.value)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  expandedPaths.value = next
-}
-
-const hasMoreActions = computed(() => allows('EDIT') || allows('OPEN_LOCATION') || allows('UNLINK'))
+const hasMoreActions = computed(() => allows('EDIT') || allows('OPEN_LOCATION') || allows('UNLINK') || allows('DELETE_GAME'))
 
 watch(hasMoreActions, (has) => {
   if (!has) closeMenu()
@@ -280,7 +246,9 @@ async function placeMoreMenu(): Promise<void> {
 
 function toggleMore(): void {
   moreOpen.value = !moreOpen.value
-  if (moreOpen.value) void placeMoreMenu()
+  if (moreOpen.value) {
+    void placeMoreMenu().then(() => moreMenu.value?.querySelector('button')?.focus({ preventScroll: true }))
+  }
 }
 
 function onWindowClick(event: MouseEvent): void {
@@ -291,7 +259,15 @@ function onWindowClick(event: MouseEvent): void {
 }
 
 function onWindowKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape' || !moreOpen.value) return
+  if (!moreOpen.value) return
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    const buttons = Array.from(moreMenu.value?.querySelectorAll('button') ?? [])
+    const index = buttons.findIndex(item => item === document.activeElement)
+    event.preventDefault()
+    buttons[(index + buttons.length + (event.key === 'ArrowDown' ? 1 : -1)) % buttons.length]?.focus()
+    return
+  }
+  if (event.key !== 'Escape' && event.key !== 'Tab') return
   closeMenu()
   moreButton.value?.focus()
 }
@@ -316,10 +292,11 @@ onBeforeUnmount(() => {
   window.removeEventListener('scroll', onViewportChange, true)
 })
 
-function pick(action: 'edit' | 'location' | 'unlink'): void {
+function pick(action: 'edit' | 'location' | 'unlink' | 'delete'): void {
   closeMenu()
   if (action === 'edit') emit('edit', props.game.gameId)
   else if (action === 'location') emit('openLocation', props.game.gameId)
+  else if (action === 'delete') emit('deleteGame', props.game.gameId)
   else emit('unlink', props.game.gameId)
 }
 </script>
@@ -328,10 +305,10 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
   <article class="game-detail">
     <div class="hero">
       <img
-        v-if="game.posterUrl"
+        v-if="backdrop.url"
         class="hero-poster"
-        :src="game.posterUrl"
-        :style="{ objectPosition: posterPosition }"
+        :src="backdrop.url"
+        :style="{ objectPosition: backdrop.position }"
         alt=""
         draggable="false"
       />
@@ -341,14 +318,12 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
       </div>
       <div class="hero-shade"></div>
       <div class="hero-content">
-        <div class="hero-tags">
-          <span class="tag" :class="game.installState === 'INSTALLED' ? 'tag-ready' : 'tag-warn'">
-            {{ game.installState === 'INSTALLED' ? '本机可启动' : '程序缺失' }}
-          </span>
-          <span v-if="game.processState === 'RUNNING'" class="tag tag-live"><i></i>运行中</span>
-          <span v-else-if="game.processState === 'UNKNOWN'" class="tag tag-warn">运行状态待确认</span>
+        <img v-if="logo" :src="logo" class="desktop-logo" alt="" />
+        <h1 :class="{ 'has-logo': logo }" :title="game.name">{{ game.name }}</h1>
+        <div class="desktop-meta">
+          <span :title="playtimeHint"><UiIcon name="clock" /><b data-testid="playtime-total">{{ playtimeText }}</b></span>
+          <span v-if="game.lastPlayedAt"><UiIcon name="history" />上次游玩 {{ formatDateTime(game.lastPlayedAt) }}</span>
         </div>
-        <h1>{{ game.name }}</h1>
         <div class="hero-actions">
           <button
             class="btn btn-primary btn-launch"
@@ -368,171 +343,60 @@ function pick(action: 'edit' | 'location' | 'unlink'): void {
             </svg>
             {{ primaryLabel }}
           </button>
-          <span v-if="primaryNote" class="primary-note">{{ primaryNote }}</span>
+          <button v-if="!['RESTORE_AND_LAUNCH','CHOOSE_PROGRESS'].includes(game.primaryAction)" class="btn desktop-saves" type="button" @click="emit('openLocalSaves', game.gameId)"><UiIcon name="history" />备份与恢复</button>
+          <div v-if="hasMoreActions" ref="moreWrap" class="more-wrap">
+            <button ref="moreButton" class="btn desktop-more" type="button" aria-label="更多操作" :aria-expanded="moreOpen" aria-haspopup="menu" @click="toggleMore"><UiIcon name="more" /></button>
+          </div>
         </div>
+        <p v-if="primaryNote" class="desktop-warning">{{ primaryNote }}</p>
       </div>
     </div>
-
-    <div v-if="game.installState === 'MISSING'" class="relink-banner">
-      <span class="banner-icon" aria-hidden="true">!</span>
-      <div>
-        <strong>找不到已登记的游戏程序</strong>
-        <p>游戏文件可能已移动或卸载。重新选择本机程序后，存档规则和配图会保留。</p>
+    <section class="desktop-content">
+      <div class="save-overview">
+        <button class="save-tile" type="button" :title="game.roots.map(root => root.path).join('\n')" @click="emit('openLocalSaves', game.gameId, true)">
+          <UiIcon name="drive" />
+          <span><strong>本地存档</strong><small>{{ localProgressText }}<template v-if="localSavesSummary"> · {{ localSavesSummary }}</template></small></span>
+          <UiIcon name="chevron" />
+        </button>
+        <AutoBackupToggle v-if="game.roots.length" :game-id="game.gameId" :connected="connected" />
+        <button v-else class="save-tile" type="button" :disabled="!allows('EDIT')" @click="emit('edit', game.gameId)"><UiIcon name="folder" /><span><strong>配置存档位置</strong><small>登记目录后可备份游戏进度</small></span><UiIcon name="plus" /></button>
       </div>
-      <button v-if="allows('EDIT')" class="btn btn-secondary btn-small" type="button" @click="emit('edit', game.gameId)">重新关联</button>
-    </div>
-
-    <section class="detail-body">
-      <div class="status-grid">
-        <div class="status-card">
-          <div class="status-label">
-            <span class="status-icon status-icon-green" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M4 8.5c0-1 .7-1.8 1.7-1.9l2.8-.3c.7-.1 1.3.2 1.8.7l1 1.1h6.9A1.8 1.8 0 0 1 20 9.9v7.3a1.8 1.8 0 0 1-1.8 1.8H5.8A1.8 1.8 0 0 1 4 17.2V8.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path d="M4.3 10h15.4" stroke="currentColor" stroke-width="1.6" /></svg>
-            </span>
-            本地进度
+      <slot />
+      <section class="recent-backups" aria-label="最近云备份">
+        <div class="recent-heading">
+          <h2>最近云备份</h2>
+          <span v-if="operation">{{ operation }}</span>
+          <span v-else-if="activeTask" data-testid="transfer-status" :title="transferHint">{{ transferText }}</span>
+          <div v-if="connected" class="recent-actions">
+            <button type="button" class="btn btn-quiet" :disabled="cloudLoading || Boolean(operation)" title="刷新云端列表" aria-label="刷新云端列表" @click="emit('refreshCloud', game.gameId)"><UiIcon name="refresh" :class="{ rotating: cloudLoading }" /></button>
+            <button v-if="allows('CLOUD_BACKUP')" class="btn btn-secondary" type="button" :disabled="Boolean(operation || activeTask)" data-testid="quick-cloud-backup" @click="emit('cloudBackup', game.gameId)"><UiIcon name="upload" />立即备份</button>
           </div>
-          <strong>{{ localProgressText }}</strong>
-          <span v-if="game.roots.length" class="muted">{{ game.roots.length }} 个已登记位置</span>
-          <span v-else class="muted">没有配置存档规则</span>
+          <button v-else-if="game.primaryAction !== 'CONNECT_STORAGE'" type="button" class="btn btn-secondary" @click="emit('openStorage')">连接网盘</button>
         </div>
-        <div
-          class="status-card status-card-clickable"
-          role="button"
-          tabindex="0"
-          :aria-label="`打开 ${game.name} 的备份与恢复`"
-          @click="emit('openLocalSaves', game.gameId)"
-          @keydown.enter.prevent="emit('openLocalSaves', game.gameId)"
-          @keydown.space.prevent="emit('openLocalSaves', game.gameId)"
-        >
-          <div class="status-label">
-            <span class="status-icon status-icon-blue" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M7.4 18.2a4.2 4.2 0 0 1-.5-8.4A5.6 5.6 0 0 1 17.6 10a4.1 4.1 0 1 1-.3 8.2H7.4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /></svg>
-            </span>
-            云端备份
+        <p v-if="cloudError" class="form-error" role="alert">{{ cloudError }}</p>
+        <template v-if="connected && recent.length">
+          <div v-for="(snapshot,index) in recent" :key="snapshot.snapshotId" class="recent-line">
+            <span><UiIcon name="cloud" />{{ formatDateTime(snapshot.createdAt) }}<em v-if="index === 0">最新</em></span>
+            <span>{{ cloudSource(snapshot.snapshotId) }}</span><span>{{ formatBytes(snapshot.totalBytes) }}</span>
+            <button class="btn btn-quiet" type="button" :disabled="Boolean(operation || activeTask || cloudLoading) || game.processState !== 'STOPPED' || game.installState !== 'INSTALLED'" @click="emit('previewCloud', game.gameId, snapshot.snapshotId)"><UiIcon name="history" />恢复</button>
           </div>
-          <strong>{{ cloudText }}</strong>
-          <span class="muted">{{ storage.state === 'CONNECTED' ? (storage.provider ?? '') : '尚未连接真实网盘' }}</span>
-          <button
-            v-if="allows('CLOUD_BACKUP') && storage.state === 'CONNECTED'"
-            class="btn btn-primary btn-small status-card-action"
-            type="button"
-            data-testid="quick-cloud-backup"
-            @click.stop="emit('cloudBackup', game.gameId)"
-          >
-            备份到云端
-          </button>
+        </template>
+        <div v-else-if="latestCloudBackupAt" class="recent-line summary-line">
+          <span><UiIcon name="saved" /><time data-testid="backup-time">{{ backupTimeText }}</time><span class="summary-caption">{{ backupTimeHint }}</span></span>
+          <button v-if="connected" class="btn btn-quiet" type="button" @click="emit('openLocalSaves', game.gameId)">查看历史<UiIcon name="chevron" /></button>
         </div>
-        <div class="status-card">
-          <div class="status-label">
-            <span class="status-icon status-icon-violet" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M12 7v5l3 2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.6" /></svg>
-            </span>
-            备份时间
-          </div>
-          <strong data-testid="backup-time">{{ backupTimeText }}</strong>
-          <span class="muted">{{ backupTimeHint }}</span>
+        <div v-else class="recent-placeholder"><UiIcon name="cloud" />{{ cloudLoading ? '正在读取云端列表…' : !connected ? '连接网盘后可在这里查看云端备份' : cloudLoaded || game.cloudState === 'NO_BACKUP' ? '还没有云备份' : cloudText }}
+          <button v-if="connected && !cloudLoaded && !cloudLoading && game.cloudState === 'UNKNOWN'" type="button" class="text-button" @click="emit('refreshCloud', game.gameId)">读取云端记录</button>
         </div>
-        <div class="status-card">
-          <div class="status-label">
-            <span class="status-icon status-icon-green" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.6" /><path d="M12 7.5V12l3 1.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
-            </span>
-            游戏时长
-          </div>
-          <strong data-testid="playtime-total">{{ playtimeText }}</strong>
-          <span class="muted">{{ playtimeHint }}</span>
-        </div>
-        <div class="status-card">
-          <div class="status-label">
-            <span class="status-icon status-icon-amber" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
-            </span>
-            传输状态
-          </div>
-          <strong data-testid="transfer-status">{{ transferText }}</strong>
-          <span class="muted">{{ transferHint }}</span>
-        </div>
-      </div>
-
-      <div class="info-panel">
-        <div class="info-row">
-          <span class="info-key">游戏程序</span>
-          <button
-            class="path-button"
-            :class="{ expanded: expandedPaths.has('program') }"
-            type="button"
-            :title="game.programPath"
-            @click="togglePath('program')"
-          >
-            <span>{{ game.programPath }}</span>
-            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true"><path d="m6 8 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
-          </button>
-        </div>
-        <div v-for="root in game.roots" :key="root.rootId" class="info-row">
-          <span class="info-key">{{ root.kind === 'DIRECTORY' ? '存档目录' : '存档文件' }}</span>
-          <button
-            class="path-button"
-            :class="{ expanded: expandedPaths.has(root.rootId) }"
-            type="button"
-            :title="root.path"
-            @click="togglePath(root.rootId)"
-          >
-            <span>{{ root.path }}</span>
-            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true"><path d="m6 8 4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
-          </button>
-        </div>
-        <div v-if="!game.roots.length" class="info-row info-row-muted">
-          <span class="info-key">存档规则</span>
-          <span>未登记存档位置，GameHub 只负责启动游戏，不读取或改动存档。</span>
-        </div>
-      </div>
-
-      <AutoBackupToggle :game-id="game.gameId" />
-
-      <section class="local-saves-entry" aria-labelledby="local-saves-entry-title">
-        <div class="local-saves-entry-copy">
-          <div class="local-saves-entry-head">
-            <span class="status-icon status-icon-green" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none"><path d="M5 7.2A2.2 2.2 0 0 1 7.2 5h7.9L19 8.9v7.9a2.2 2.2 0 0 1-2.2 2.2H7.2A2.2 2.2 0 0 1 5 16.8V7.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /><path d="M8.5 5v4.2h6V5M8.5 19v-5.6h7V19" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /></svg>
-            </span>
-            <div>
-              <h2 id="local-saves-entry-title">备份与恢复</h2>
-              <p class="local-saves-entry-scope">本地快照与云端备份</p>
-            </div>
-          </div>
-          <p class="local-saves-entry-summary" data-testid="local-saves-summary">{{ localSavesSummary }}</p>
-          <p class="local-saves-entry-note">上传云备份只新增云端快照，不会删除本地存档</p>
-        </div>
-        <button class="btn btn-quiet-bordered btn-small" type="button" @click="emit('openLocalSaves', game.gameId)">打开备份与恢复</button>
       </section>
-
-      <div class="detail-footer">
-        <div class="detail-footer-left">
-          <button v-if="allows('CHANGE_POSTER')" class="btn btn-secondary" type="button" @click="emit('changePoster', game.gameId)">更换海报</button>
-          <button v-if="allows('EDIT')" class="btn btn-quiet-bordered" type="button" @click="emit('edit', game.gameId)">编辑游戏</button>
-          <button
-            v-if="allows('DELETE_GAME')"
-            class="btn btn-danger btn-small delete-game-trigger"
-            type="button"
-            title="删除游戏本体、本地登记存档与卡片；云端/本地备份保留"
-            @click="emit('deleteGame', game.gameId)"
-          >
-            删除游戏…
-          </button>
-        </div>
-        <div v-if="hasMoreActions" ref="moreWrap" class="more-wrap">
-          <button ref="moreButton" class="btn btn-quiet-bordered" type="button" :aria-expanded="moreOpen" aria-haspopup="menu" @click="toggleMore">
-            更多 <span aria-hidden="true">⌄</span>
-          </button>
-        </div>
-      </div>
     </section>
 
     <Teleport to="body">
       <div v-if="moreOpen && hasMoreActions" ref="moreMenu" class="more-menu more-menu-floating" role="menu" :style="moreMenuStyle">
-        <button v-if="allows('EDIT')" type="button" role="menuitem" @click="pick('edit')">编辑游戏与外观</button>
+        <button v-if="allows('EDIT')" type="button" role="menuitem" @click="pick('edit')">编辑游戏</button>
         <button v-if="allows('OPEN_LOCATION')" type="button" role="menuitem" @click="pick('location')">{{ game.installState === 'INSTALLED' ? '打开程序位置' : '打开登记位置' }}</button>
-        <button v-if="allows('UNLINK')" class="danger-item" type="button" role="menuitem" @click="pick('unlink')">移出列表</button>
+        <button v-if="allows('UNLINK')" type="button" role="menuitem" @click="pick('unlink')">移出列表</button>
+        <button v-if="allows('DELETE_GAME')" class="danger-item" type="button" role="menuitem" @click="pick('delete')">删除游戏…</button>
       </div>
     </Teleport>
   </article>

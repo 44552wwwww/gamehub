@@ -102,7 +102,7 @@ afterEach(() => {
 })
 
 describe('App 空库与纯文本渲染', () => {
-  it('空库只显示添加入口：主区域只有“添加游戏”，顶栏显示添加 / 找回 / 网盘未连接', async () => {
+  it('空库只显示添加入口：主区域只有“添加游戏”，顶栏显示找回 / 网盘未连接', async () => {
     vi.mocked(ipc.getBootstrap).mockResolvedValue(bootstrap([]))
     const wrapper = mount(App, { attachTo: document.body })
     await settle()
@@ -117,7 +117,7 @@ describe('App 空库与纯文本渲染', () => {
     expect(wrapper.find('.game-detail').exists()).toBe(false)
 
     const topbar = wrapper.find('.topbar').text()
-    expect(topbar).toContain('添加游戏')
+    expect(topbar).not.toContain('添加游戏')
     expect(topbar).toContain('从网盘找回')
     expect(wrapper.find('.storage-chip').text()).toContain('网盘：未连接')
     expect(wrapper.find('.storage-chip').classes()).toContain('is-disconnected')
@@ -202,9 +202,10 @@ describe('App 空库与纯文本渲染', () => {
     await settle()
     expect(wrapper.find('.game-detail h1').text()).toBe('雾谷纪行')
 
-    const editButton = wrapper.findAll('.detail-footer-left button').find((button) => button.text().includes('编辑游戏'))
+    await wrapper.get('.desktop-more').trigger('click')
+    const editButton = document.querySelector<HTMLButtonElement>('.more-menu button')
     expect(editButton).toBeDefined()
-    await editButton!.trigger('click')
+    editButton!.click()
     await settle()
     expect(document.querySelector('.editor-modal')).not.toBeNull()
 

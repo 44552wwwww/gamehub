@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import UiIcon from './UiIcon.vue'
+import { formatPlaytime } from '../utils/format'
 import type { GameSummary, TaskView } from '../ipc/contracts'
 
 const props = defineProps<{
@@ -9,6 +11,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  add: []
+  recover: []
   select: [gameId: string]
   edit: [gameId: string]
   changeIcon: [gameId: string]
@@ -77,7 +81,8 @@ function hasTask(gameId: string): boolean {
 
 function openMenu(event: MouseEvent, gameId: string): void {
   event.preventDefault()
-  const width = 158
+  if (!props.games.find(game => game.gameId === gameId)?.allowedActions.includes('EDIT')) return
+  const width = 190
   const height = 128
   menu.value = {
     gameId,
@@ -127,6 +132,7 @@ onBeforeUnmount(() => {
         type="button"
         :aria-current="game.gameId === selectedId ? 'true' : undefined"
         @click="emit('select', game.gameId)"
+        :title="game.name"
         @contextmenu="openMenu($event, game.gameId)"
       >
         <span class="game-icon">
@@ -145,11 +151,16 @@ onBeforeUnmount(() => {
           <span v-if="game.processState === 'RUNNING'" class="run-note"><i></i>运行中</span>
           <span v-else-if="game.processState === 'UNKNOWN'" class="run-note warn">运行状态待确认</span>
           <span v-else-if="game.installState === 'MISSING'" class="run-note warn">程序缺失</span>
+          <small v-else>{{ formatPlaytime(game.playtimeSeconds ?? 0) }}</small>
         </span>
         <span v-if="hasTask(game.gameId)" class="task-pulse" title="该游戏有进行中的任务" aria-label="有进行中的任务"></span>
+        <UiIcon v-else-if="game.cloudState === 'AVAILABLE'" name="saved" class="library-cloud" />
       </button>
     </div>
-    <p class="list-hint">右键游戏可更换图标</p>
+    <div class="library-actions">
+      <button class="btn" type="button" data-testid="add-game" @click="emit('add')"><UiIcon name="plus" />添加游戏</button>
+      <button class="btn btn-quiet" type="button" @click="emit('recover')"><UiIcon name="cloud" />从网盘找回</button>
+    </div>
 
     <Teleport to="body">
       <div
@@ -159,7 +170,7 @@ onBeforeUnmount(() => {
         :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
         @click.stop
       >
-        <button type="button" role="menuitem" @click="choose('icon')">更换图标</button>
+        <button v-if="menuGame.allowedActions.includes('CHANGE_ICON')" type="button" role="menuitem" @click="choose('icon')">更换图标</button>
         <button type="button" role="menuitem" @click="choose('edit')">编辑游戏</button>
       </div>
     </Teleport>

@@ -4128,7 +4128,7 @@ html[data-theme="light"] .snapshot-badge.is-latest {
 
 /* Big Picture: keep the fullscreen scene alive underneath every modal/dialog. */
 .app-shell.is-big-picture .modal-backdrop { z-index: 3000; }
-.app-shell.is-big-picture .toast { z-index: 3200; bottom: 30px; right: 30px; }
+.app-shell.is-big-picture .toast { display: none; }
 
 /* Big Picture-adapted dialogs: roomy panels over the still-fullscreen scene. */
 .app-shell.is-big-picture .modal-backdrop { padding: 26px; }

@@ -19,7 +19,9 @@ export const ACTION_LABELS: Record<JobAction, string> = {
   DELETE_GAME: '删除游戏',
 }
 
-export function actionLabel(action: string): string {
+export function actionLabel(action: string, bindingId?: string | null): string {
+  if (bindingId && action === 'RESTORE') return '恢复云端备份'
+  if (bindingId && action === 'RESTORE_AND_LAUNCH') return '恢复云端备份并启动'
   return (ACTION_LABELS as Record<string, string>)[action] ?? action
 }
 

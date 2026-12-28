@@ -182,7 +182,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       <section class="storage-dialog" role="dialog" aria-modal="true" aria-labelledby="storage-title">
         <header class="editor-head">
           <div>
-            <p class="eyebrow">云端存档</p>
             <h2 id="storage-title">{{ connected ? '云备份与找回' : '连接网盘' }}</h2>
           </div>
           <button class="icon-button" type="button" aria-label="关闭" :disabled="busy" @click="emit('close')">×</button>
@@ -208,14 +207,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
           <template v-if="!connected">
             <section class="embedded-connect" data-testid="embedded-connect" aria-labelledby="embedded-connect-title">
-              <h3 id="embedded-connect-title">一键连接夸克（推荐）</h3>
+              <h3 id="embedded-connect-title">夸克网盘</h3>
               <p class="storage-copy">
-                GameHub 已内置 OpenList，不用另外安装，也不用填写地址、前缀或 WebDAV 用户名密码。点击后自动启动本机回环服务并打开配置页；你只需在 OpenList 页面里按提示完成你本人的夸克授权并添加一个正常存储，再回来点自动连接。
+                在内置 OpenList 中授权并添加夸克网盘，完成后回到这里连接。
               </p>
-              <button class="btn btn-primary" type="button" :disabled="embeddedBusy" data-testid="embedded-start" @click="startEmbedded">
-                {{ embeddedBusy ? '正在启动本机内置 OpenList…' : embedded ? '重新打开内置 OpenList 配置页' : '一键启动内置 OpenList 并打开授权页' }}
+              <button v-if="!embedded" class="btn btn-primary" type="button" :disabled="embeddedBusy" data-testid="embedded-start" @click="startEmbedded">
+                {{ embeddedBusy ? '正在启动本机内置 OpenList…' : embedded ? '重新打开内置 OpenList 配置页' : '打开授权页' }}
               </button>
-              <p class="rule-note">内置 OpenList v4.2.10（未经修改，AGPL-3.0）；许可与对应源码获取方式见安装包内 openlist/LICENSE、THIRD_PARTY_NOTICES.md 和 https://github.com/OpenListTeam/OpenList 。</p>
+              <details class="rule-note"><summary>开源组件与许可</summary>内置 OpenList v4.2.10（未经修改，AGPL-3.0）；许可与对应源码获取方式见安装包内 openlist/LICENSE、THIRD_PARTY_NOTICES.md 和 https://github.com/OpenListTeam/OpenList 。</details>
               <p v-if="embeddedError" class="form-error embedded-error" role="alert">{{ embeddedError }}</p>
               <div v-if="embedded" class="embedded-info" data-testid="embedded-info">
                 <p><strong>内置 OpenList 已在本机回环运行</strong>：<code>{{ embedded.uiUrl }}</code>（仅 127.0.0.1，不对外网开放）</p>
@@ -267,7 +266,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <button v-if="!connected" class="btn btn-quiet-bordered" type="button" :disabled="busy" @click="emit('close')">关闭</button>
             <button v-if="canRecheck" class="btn btn-quiet-bordered" type="button" :disabled="busy" data-testid="storage-recheck" @click="recheck">重新检查连接</button>
             <button v-if="connected" class="btn btn-quiet-bordered" type="button" :disabled="busy" data-testid="storage-disconnect" @click="disconnect">断开网盘绑定</button>
-            <button class="btn btn-primary" type="button" :disabled="busy" @click="emit('close')">知道了</button>
           </div>
         </div>
       </section>

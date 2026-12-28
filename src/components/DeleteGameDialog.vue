@@ -129,30 +129,30 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       >
         <header class="editor-head">
           <div>
-            <p class="eyebrow">危险操作 · 删除游戏</p>
+            <p class="eyebrow">永久删除</p>
             <h2 id="delete-game-title">删除游戏 · {{ game.name }}</h2>
           </div>
           <button class="icon-button" type="button" aria-label="关闭删除游戏" :disabled="busy" @click="emit('close')">×</button>
         </header>
 
         <div class="delete-game-scroll">
-          <p class="delete-game-lead">将删除：<strong>游戏本体文件、本地登记的存档文件，以及 GameHub 中的游戏卡片与本机登记记录。</strong></p>
-          <p class="delete-game-keep">保留：云端快照与云端历史、本地快照、清空恢复包（作为最后保护）。不会删除其他游戏、上级共享目录、云端内容或 GameHub 应用数据里的备份。海报、图标会随卡片清理。</p>
+          <p class="delete-game-lead">将删除<strong>游戏本体、本地登记的存档文件、游戏卡片及其配图。</strong></p>
+          <p class="delete-game-keep">云端备份、本地快照和清空恢复包将保留。若只想隐藏这款游戏，请使用“移出列表”。</p>
 
           <fieldset class="delete-mode-picker" :disabled="busy">
             <legend>选择删除方式</legend>
             <label class="delete-mode-option" :class="{ selected: mode === 'PORTABLE' }">
               <input type="radio" name="delete-game-mode" value="PORTABLE" :checked="mode === 'PORTABLE'" data-testid="delete-mode-portable" @change="setMode('PORTABLE')" />
               <span>
-                <strong>免安装 / 绿色版：指定游戏专属安装目录</strong>
-                <small>先展示只读候选清单（哪些文件、多少字节），执行前再核对；不跟随符号链接、不删共享上级。</small>
+                <strong>免安装游戏</strong>
+                <small>仅选择这款游戏的专属目录，预览清单后再确认删除。</small>
               </span>
             </label>
             <label class="delete-mode-option" :class="{ selected: mode === 'OFFICIAL' }">
               <input type="radio" name="delete-game-mode" value="OFFICIAL" :checked="mode === 'OFFICIAL'" data-testid="delete-mode-official" @change="setMode('OFFICIAL')" />
               <span>
-                <strong>有官方卸载器：调用游戏自带的卸载程序</strong>
-                <small>卸载窗口会显示、不隐藏；结果未知时不会自动再调用一次。GameHub 随后清理登记存档并核对结果。</small>
+                <strong>使用官方卸载程序</strong>
+                <small>按游戏卸载程序的提示操作。完成后，GameHub 会清理已登记的存档。</small>
               </span>
             </label>
           </fieldset>
@@ -177,8 +177,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           </div>
 
           <div class="delete-plan-action">
-            <button class="btn btn-danger" type="button" :disabled="!canGenerate" data-testid="delete-generate-preview" @click="generatePreview">
-              {{ planning ? '正在只读扫描候选文件…' : plan ? '重新生成只读候选清单' : '生成只读候选清单' }}
+            <button class="btn btn-secondary" type="button" :disabled="!canGenerate" data-testid="delete-generate-preview" @click="generatePreview">
+              {{ planning ? '正在只读扫描候选文件…' : plan ? '刷新删除清单' : '预览删除清单' }}
             </button>
             <span class="rule-note">生成清单不会删除或改动任何文件。</span>
           </div>
@@ -221,7 +221,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 </li>
               </ul>
             </div>
-            <p class="rule-note">计划生成后如果文件或路径发生变化，执行会拒绝并保留卡片；卸载/删除结果不明确时也不会重复执行。实际执行结果由任务条显示，失败时卡片保留。</p>
+            <p class="rule-note">文件或路径变动后需要重新预览。删除失败时将保留游戏卡片。</p>
 
             <fieldset class="confirm-checks">
               <legend>需要你逐项确认</legend>
@@ -235,7 +235,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
         <div class="action-dialog-actions">
           <button class="btn btn-quiet-bordered" type="button" :disabled="busy" @click="emit('close')">取消</button>
-          <button class="btn btn-quiet-bordered" type="button" :disabled="busy" @click="clearPlan">返回修改</button>
+          <button v-if="plan" class="btn btn-quiet-bordered" type="button" :disabled="busy" @click="clearPlan">返回修改</button>
           <button
             v-if="plan"
             class="btn btn-danger"
