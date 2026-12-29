@@ -7,19 +7,22 @@
 - 绑定过账号但断网退出时，原 `require_operational_binding` 会要求最近检查成功，导致拿不到绑定 id、不会生成待传队列。现在 `create_exit_auto_snapshot` 和 `list_auto_backup_queue` 使用已保存的 `active_binding_id` 记录待传；真正上传仍须通过可操作绑定检查。
 - 修正 `has_cloud_backup` 及删除确认项/警告在源码中固定为 false/始终要求无云确认的问题（由 Rust 全库测试发现）。
 
+- 真实 Tauri CSP 拦截了音效 WAV 的 fetch：`connect-src` 只有 `ipc: http://ipc.localhost`，没有 `'self'`。设置试听用 `<audio>` 不受 connect-src 限制所以能响，大屏 `fetch+decode` 则被拦并静默回退合成音。已在 `tauri.conf.json` 的 connect-src 加入 `'self'`；并在真实 Tauri WebView 重载后复验抓到 4 个 WAV 请求且 decode 全部成功。此前浏览器验收用 Vite preview 没有 Tauri CSP 响应头，也未断言 fetch/decode 与实际播放 buffer，这是漏检原因。现在 verify 脚本会读取真实 `tauri.conf.json` CSP 作为响应头，并注入 AudioContext 探针断言实际播放的 buffer 时长。
+
 ## 已执行的自动验证
 
 - `pnpm typecheck`：通过
 - `pnpm test:unit`：20 个测试文件 / **157 项通过**
 - `cargo test --manifest-path src-tauri\Cargo.toml --lib --locked`：**264 项通过 / 0 失败**
 - `pnpm build`（1.0.0）：通过，产出 `dist/`
-- 浏览器构建产物验收：`node tests/ui/verify-1.0-built.mjs`，Vite preview + Edge headless 加载 `dist`，使用测试专用 Tauri IPC mock；**29 项通过**
+- 浏览器构建产物验收：`node tests/ui/verify-1.0-built.mjs`，Vite preview + Edge headless 加载 `dist`，使用测试专用 Tauri IPC mock；**34 项通过**
   - 设置显示 v1.0.0，桌面设置存在「大屏 UI 音效」
   - 4 个动作行，30 个 Nintendo 音效 WAV 可选，默认 move=tick，切换后 localStorage 按动作持久化，恢复默认有效
   - 云连接首次使用显示「连接夸克」「暂时跳过」「高级设置（端口 / WebDAV）」
   - 本地快照可填写备注「最终 Boss 前」并保存，永久保留开关可勾选
   - 大屏以 paper 皮肤打开，顶栏、非当前导航、快捷按钮 hover 前后计算颜色一致且不是白色（不消失）
   - 大屏「大屏外观」面板包含「界面音效设置」入口，可打开四动作弹窗，关闭后回到同一大屏
+- 在真实 Tauri CSP 响应头下，默认 4 个 WAV 全部 decode 成功；从画板把 move 改成 home 后重新 decode 成功；按方向键实际播放的 buffer 是 1.070s 的 home，不是旧 tick/合成音
   - mock 无未知 IPC 错误、页面无异常
 - 截图（已逐张查看）：
 
@@ -40,13 +43,13 @@
 
 | 文件 | 字节 | SHA256 |
 |---|---:|---|
-| `GameHub_1.0.0_x64_en-US.msi` | 72,220,672 | `74682b86b6d299d87cd85df76657937fe83db7c71b14c28b3043cba994960b79` |
-| `GameHub_1.0.0_x64-setup.exe` | 51,681,114 | `bfaf02eada832b02c1d62ff607cbee580496ff22c4a08bd683a9b02181ead1a0` |
-| `gamehub.exe` | 29,800,448 | `db78dd73c017c6e7805347fc85f94e6b90e85a48a1e9d18a82f7f61f0242ff93` |
+| `GameHub_1.0.0_x64_en-US.msi` | 72,220,672 | `aa13e80aaaf117086e8be97ed1bba77ed64168fd07007f480fc8657cc17688d5` |
+| `GameHub_1.0.0_x64-setup.exe` | 51,681,114 | `b80bc1fa241bc8cfe02b32d9fdc1525105440a0d830ea32790a6d20e9ca10f18` |
+| `gamehub.exe` | 29,800,448 | `de3ebede5c52f435b38ab257a1dd7baec29876a7b2a45ec351808e7e2d9f9e9a` |
 
 `gamehub.exe` FileVersion=1.0.0，ProductVersion=1.0.0，ProductName=GameHub。
 两个安装包当前 Authenticode 状态为 **NotSigned**（本项目构建未配置签名证书）。
-构建日志：`D:\GameHub-env\logs\build-1.0.0-20261229-r2.log`（也在候选目录副本）。
+构建日志：`D:\GameHub-env\logs\build-1.0.0-20261229-r3.log`（也在候选目录副本）。
 
 ## 仍需人工真机验收（自动测试不能替代）
 

@@ -13,6 +13,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..', '..')
 const EVIDENCE = path.join(ROOT, 'docs', 'evidence', '1.0')
 fs.mkdirSync(EVIDENCE, { recursive: true })
+const tauriConfig = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri', 'tauri.conf.json'), 'utf8'))
+const TAURI_CSP = tauriConfig.app.security.csp
 
 const EDGE = process.env.GAMEHUB_EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const asset = (name) => `data:image/png;base64,${fs.readFileSync(path.join(HERE, 'fixtures', name)).toString('base64')}`
@@ -93,6 +95,29 @@ function extendMock(arg) {
   window.__TAURI_INTERNALS__.invoke.toString = () => 'mock invoke'
 }
 
+function installAudioProbe() {
+  window.__AUDIO_PROBE__ = { decodeOk: [], decodeFail: [], starts: [] }
+  const probe = window.__AUDIO_PROBE__
+  const originalDecode = AudioContext.prototype.decodeAudioData
+  AudioContext.prototype.decodeAudioData = function (...args) {
+    const promise = originalDecode.apply(this, args)
+    promise
+      .then((buffer) => probe.decodeOk.push({ duration: buffer.duration, channels: buffer.numberOfChannels }))
+      .catch((error) => probe.decodeFail.push(String(error)))
+    return promise
+  }
+  const originalSource = AudioContext.prototype.createBufferSource
+  AudioContext.prototype.createBufferSource = function () {
+    const source = originalSource.call(this)
+    const originalStart = source.start.bind(source)
+    source.start = (...args) => {
+      probe.starts.push({ duration: source.buffer?.duration, channels: source.buffer?.numberOfChannels })
+      return originalStart(...args)
+    }
+    return source
+  }
+}
+
 const checks = []
 function check(condition, message) {
   if (!condition) throw new Error('assertion failed: ' + message)
@@ -114,7 +139,14 @@ try {
     root: ROOT,
     configFile: path.join(ROOT, 'vite.config.ts'),
     logLevel: 'error',
-    preview: { host: '127.0.0.1', port: 4173, strictPort: false },
+    preview: {
+      host: '127.0.0.1',
+      port: 4173,
+      strictPort: false,
+      // Mirror the production Tauri CSP. A Vite preview without this header
+      // previously hid the real failure: connect-src blocked the WAV fetches.
+      headers: { 'Content-Security-Policy': TAURI_CSP },
+    },
   })
   const baseUrl = server.resolvedUrls.local[0]
   console.log('preview', baseUrl)
@@ -125,6 +157,7 @@ try {
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   await page.addInitScript(createMockBackend, { seed, assets })
   await page.addInitScript(extendMock)
+  await page.addInitScript(installAudioProbe)
   await page.addInitScript(() => {
     localStorage.setItem('gamehub.bigPicture.theme', 'paper')
     localStorage.setItem('gamehub.bigPicture.layout', 'cards')
@@ -202,6 +235,10 @@ try {
   await page.locator('[data-testid="open-big-picture"]').click()
   const big = page.locator('.big-picture')
   await big.waitFor({ state: 'visible' })
+  await page.waitForFunction(() => window.__AUDIO_PROBE__ && window.__AUDIO_PROBE__.decodeOk.length >= 4, null, { timeout: 8000 })
+  const initialDecoded = await page.evaluate(() => window.__AUDIO_PROBE__.decodeOk.map((item) => item.duration).slice().sort((a, b) => a - b))
+  check(initialDecoded.length >= 4 && initialDecoded.every((duration) => duration > 0), 'default sound samples actually decode under the Tauri CSP')
+  check(initialDecoded.some((duration) => Math.abs(duration - 0.0634166667) < 0.003), 'default enter & back buffer is decoded, not synthesized fallback')
   check((await big.getAttribute('data-skin')) === 'paper', 'big picture opened with paper skin')
   const headerHover = big.locator('.bp-tools button').first()
   const headerBefore = await headerHover.evaluate((el) => getComputedStyle(el).color)
@@ -232,9 +269,18 @@ try {
   await bigSound.waitFor({ state: 'visible' })
   check((await bigSound.locator('.ui-sound-row').count()) === 4, 'big-picture sound entry opens the four-action dialog')
   await shot(page, '05-big-picture-sound-settings.png')
+  await bigSound.locator('.ui-sound-row select').first().selectOption('home')
+  check((await page.evaluate(() => JSON.parse(localStorage.getItem('gamehub.uiSoundSelection.v1')).move)) === 'home', 'big-picture change saves move=home')
   await bigSound.getByRole('button', { name: '完成' }).click()
   await bigSound.waitFor({ state: 'detached' })
   check(await big.isVisible(), 'closing sound settings returns to the same big-picture session')
+  await page.waitForFunction(() => window.__AUDIO_PROBE__.decodeOk.length >= 8 && window.__AUDIO_PROBE__.decodeFail.length === 0, null, { timeout: 8000 })
+  const afterChange = await page.evaluate(() => window.__AUDIO_PROBE__)
+  check(afterChange.decodeOk.some((item) => Math.abs(item.duration - 1.069875) < 0.01), 'live sound change reloads and decodes the selected home WAV')
+  await page.keyboard.press('ArrowRight')
+  await page.waitForTimeout(600)
+  const latestStart = await page.evaluate(() => window.__AUDIO_PROBE__.starts.at(-1) ?? null)
+  check(latestStart && Math.abs(latestStart.duration - 1.069875) < 0.01, 'action sound actually plays the selected home buffer, not old tick/synth')
 
   const unexpected = await page.evaluate(() => window.__GAMEHUB_MOCK__.snapshot().unexpectedErrors)
   if (unexpected.length) console.error('unexpected IPC errors:', unexpected)

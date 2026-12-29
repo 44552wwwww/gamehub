@@ -1,6 +1,6 @@
 {
   "baseUrl": "http://127.0.0.1:4173/",
-  "passed": 29,
+  "passed": 34,
   "checks": [
     "settings shows v1.0.0",
     "settings exposes UI sound configuration",
@@ -19,6 +19,8 @@
     "permanent keep checkbox toggles on",
     "snapshot detail shows permanent retention",
     "screenshot 03-local-snapshot-note-keep.png",
+    "default sound samples actually decode under the Tauri CSP",
+    "default enter & back buffer is decoded, not synthesized fallback",
     "big picture opened with paper skin",
     "paper topbar hover stays dark and visible",
     "paper nav hover stays visible",
@@ -28,7 +30,10 @@
     "screenshot 04-big-picture-appearance.png",
     "big-picture sound entry opens the four-action dialog",
     "screenshot 05-big-picture-sound-settings.png",
+    "big-picture change saves move=home",
     "closing sound settings returns to the same big-picture session",
+    "live sound change reloads and decodes the selected home WAV",
+    "action sound actually plays the selected home buffer, not old tick/synth",
     "no unexpected IPC errors in browser run",
     "no page errors in browser run"
   ],
