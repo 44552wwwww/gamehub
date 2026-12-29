@@ -536,6 +536,14 @@ pub struct LaunchGameResult {
     pub process_state: ProcessState,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminateGameResult {
+    pub game_id: String,
+    pub stopped: bool,
+    pub process_state: ProcessState,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenLocationInput {

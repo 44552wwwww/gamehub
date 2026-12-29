@@ -1,6 +1,6 @@
 {
   "baseUrl": "http://127.0.0.1:4173/",
-  "passed": 34,
+  "passed": 40,
   "checks": [
     "settings shows v1.0.0",
     "settings exposes UI sound configuration",
@@ -35,14 +35,22 @@
     "live sound change reloads and decodes the selected home WAV",
     "action sound actually plays the selected home buffer, not old tick/synth",
     "no unexpected IPC errors in browser run",
-    "no page errors in browser run"
+    "no page errors in browser run",
+    "desktop primary button becomes clickable 结束游戏 while running",
+    "screenshot 06-desktop-end-game.png",
+    "desktop end-game reports the stopped state",
+    "big picture primary action becomes 结束游戏 while the game is running",
+    "screenshot 07-big-picture-end-game.png",
+    "no page errors during end-game checks"
   ],
   "screenshots": [
     "01-ui-sound-settings.png",
     "02-quark-connect-first-use.png",
     "03-local-snapshot-note-keep.png",
     "04-big-picture-appearance.png",
-    "05-big-picture-sound-settings.png"
+    "05-big-picture-sound-settings.png",
+    "06-desktop-end-game.png",
+    "07-big-picture-end-game.png"
   ],
   "pageErrors": [],
   "unexpected": []

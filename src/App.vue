@@ -60,6 +60,7 @@ let updateTimer: number | null = null
 let bigPictureRunningGameId: string | null = null
 const autoBackupStarting = ref(new Set<string>())
 const launching = ref(new Set<string>())
+const terminatingGames = new Set<string>()
 const checkingReceipt = ref(false)
 const receiptErrors = ref(new Map<string, string>())
 const unresolved = computed(() => pendingReceipts().map(({ gameId, requestId }) => ({
@@ -944,6 +945,22 @@ async function onLaunch(gameId: string): Promise<boolean> {
   }
 }
 
+async function terminateGame(gameId: string): Promise<void> {
+  const game = state.gamesById[gameId]
+  if (!game || game.processState !== 'RUNNING' || terminatingGames.has(gameId)) return
+  terminatingGames.add(gameId)
+  try {
+    const result = await ipc.terminateGame({ gameId, requestId: ipc.createRequestId() })
+    await store.refreshGame(gameId)
+    store.setNotice(result.stopped ? `${game.name} · 游戏已结束` : `${game.name} · 已请求结束游戏`)
+  } catch (error) {
+    store.setNotice(`结束游戏失败：${ipc.errorText(error)}`)
+    await store.refreshGame(gameId).catch(() => null)
+  } finally {
+    terminatingGames.delete(gameId)
+  }
+}
+
 async function openBigPicture(): Promise<void> {
   if (planBusy.value || pendingConfirm.value || localSavesGameId.value) return
   bigPictureOpen.value = true
@@ -1437,6 +1454,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           v-bind="selectedLocalSaves"
           :active-task="selectedActiveTask"
           @launch="onLaunch"
+          @terminate="terminateGame"
           @edit="openEdit"
           :operation="saveOperation || cloudWait || conflict(displayedGame.gameId)"
           :busy-label="conflict(displayedGame.gameId)"
@@ -1610,6 +1628,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       :cloud-connected="state.storage.state === 'CONNECTED'"
       @close="closeBigPicture"
       @launch="onLaunch"
+      @terminate="terminateGame"
       @request-detail="store.ensureDetail"
       @open-local-saves="openLocalSaves"
       @close-saves="closeLocalSaves"

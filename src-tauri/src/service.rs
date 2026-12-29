@@ -8,7 +8,8 @@ use crate::path_policy::{
 };
 use crate::persistence;
 use crate::process::{
-    self, ManagedChild, ProcessObservation, ProcessRecord, ProcessService, SystemProcessService,
+    self, ManagedChild, ProcessObservation, ProcessRecord, ProcessService, ProcessTermination,
+    SystemProcessService,
 };
 use chrono::{Local, SecondsFormat};
 use std::collections::{HashMap, HashSet};
@@ -1811,6 +1812,63 @@ impl AppService {
         self.launch_registered(&stored)
     }
 
+    /// End only a process this service started and still tracks, re-checking the
+    /// full (pid, creation time) identity before terminating it.
+    pub fn terminate_game(&mut self, input: RequestInput) -> AppResult<TerminateGameResult> {
+        self.reap_processes();
+        self.check_ready()?;
+        let _ = self.stored_game(&input.game_id)?;
+        let Some(tracked) = self.tracked.get(&input.game_id) else {
+            return Err(error("GAME_NOT_RUNNING", "游戏当前没有运行", "REFRESH"));
+        };
+        let (Some(pid), Some(created_at)) = (tracked.record.pid, tracked.record.created_at) else {
+            return Err(error(
+                "PROCESS_STATE_UNKNOWN",
+                "无法确认游戏进程身份，未结束任何进程；请先检查运行状态",
+                "CHECK_RUNNING_STATE",
+            ));
+        };
+        match self.processes.terminate(pid, created_at) {
+            ProcessTermination::Terminated
+            | ProcessTermination::AlreadyExited
+            | ProcessTermination::IdentityMismatch => {}
+            ProcessTermination::Denied => {
+                return Err(error(
+                    "GAME_TERMINATE_FAILED",
+                    "Windows 拒绝结束这个游戏进程；请确认权限后重试",
+                    "RETRY",
+                ));
+            }
+            ProcessTermination::Uncertain => {
+                return Err(error(
+                    "PROCESS_STATE_UNKNOWN",
+                    "无法确认游戏是否已退出，请稍后检查运行状态",
+                    "CHECK_RUNNING_STATE",
+                ));
+            }
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            self.reap_processes();
+            if self.process_state_for(&input.game_id) == ProcessState::Stopped {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(error(
+                    "GAME_TERMINATE_TIMEOUT",
+                    "已请求结束游戏，但进程尚未退出；请稍后检查运行状态",
+                    "CHECK_RUNNING_STATE",
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Ok(TerminateGameResult {
+            game_id: input.game_id,
+            stopped: true,
+            process_state: ProcessState::Stopped,
+        })
+    }
+
     /// 真正启动已登记程序。只给公开 `launch_game`（有活跃任务保护）和动作线程
     /// （`RESTORE_AND_LAUNCH` 在自己的任务内）调用。
     pub(crate) fn launch_registered(&mut self, stored: &StoredGame) -> AppResult<LaunchGameResult> {
@@ -2058,6 +2116,20 @@ mod tests {
                 .get(&(pid, created_at))
                 .copied()
                 .unwrap_or(ProcessObservation::Exited)
+        }
+
+        fn terminate(&mut self, pid: u32, created_at: u64) -> ProcessTermination {
+            let mut state = self.state.lock().unwrap();
+            match state.observations.get(&(pid, created_at)) {
+                Some(ProcessObservation::Running) => {
+                    state
+                        .observations
+                        .insert((pid, created_at), ProcessObservation::Exited);
+                    ProcessTermination::Terminated
+                }
+                Some(ProcessObservation::Exited) => ProcessTermination::AlreadyExited,
+                Some(ProcessObservation::Uncertain) | None => ProcessTermination::IdentityMismatch,
+            }
         }
     }
 
@@ -3380,6 +3452,74 @@ mod tests {
         assert_eq!(
             fs::read(tmp.path().join("library.json")).unwrap(),
             b"{ broken".to_vec()
+        );
+    }
+
+    #[test]
+    fn terminate_game_only_stops_tracked_matching_identity_and_updates_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = create_fake_exe(&tmp.path().join("Game"), "Demo.exe");
+        let saves = tmp.path().join("Saves");
+        fs::create_dir_all(&saves).unwrap();
+        let data_dir = tmp.path().join("data");
+        let (fake, state) = FakeProcessService::new();
+        let mut service =
+            AppService::open_at_with_process_service(data_dir.clone(), Box::new(fake));
+        let game = add_game_to(&mut service, &program, &saves, "Terminate test");
+        let request = |request_id: &str| RequestInput {
+            game_id: game.game_id.clone(),
+            request_id: request_id.to_owned(),
+        };
+
+        assert_eq!(
+            service
+                .terminate_game(request("not-running"))
+                .unwrap_err()
+                .code,
+            "GAME_NOT_RUNNING"
+        );
+        service.launch_game(request("launch")).unwrap();
+        let (pid, created_at) = *state
+            .lock()
+            .unwrap()
+            .observations
+            .keys()
+            .next()
+            .expect("spawned identity");
+        // A reused pid with a different creation time must not be terminated.
+        assert_eq!(
+            service.processes.terminate(pid, created_at.wrapping_add(1)),
+            ProcessTermination::IdentityMismatch
+        );
+        assert_eq!(
+            service
+                .get_game(GetGameInput {
+                    game_id: game.game_id.clone()
+                })
+                .unwrap()
+                .game
+                .process_state,
+            ProcessState::Running
+        );
+
+        let result = service.terminate_game(request("stop")).unwrap();
+        assert!(result.stopped);
+        assert_eq!(result.process_state, ProcessState::Stopped);
+        let detail = service
+            .get_game(GetGameInput {
+                game_id: game.game_id.clone(),
+            })
+            .unwrap()
+            .game;
+        assert_eq!(detail.process_state, ProcessState::Stopped);
+        assert_eq!(detail.primary_action, PrimaryAction::Launch);
+        assert!(process::load_records(&data_dir).unwrap().is_empty());
+        assert_eq!(
+            service
+                .terminate_game(request("stop-again"))
+                .unwrap_err()
+                .code,
+            "GAME_NOT_RUNNING"
         );
     }
 }

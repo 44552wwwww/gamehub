@@ -532,6 +532,12 @@ export interface LaunchGameResult {
   processState: ProcessState
 }
 
+export interface TerminateGameResult {
+  gameId: string
+  stopped: boolean
+  processState: ProcessState
+}
+
 export interface OpenLocationInput {
   gameId: string
 }
@@ -737,6 +743,7 @@ export const COMMAND_NAMES = {
   saveGame: 'save_game',
   unlinkGame: 'unlink_game',
   launchGame: 'launch_game',
+  terminateGame: 'terminate_game',
   openLocation: 'open_location',
   getTask: 'get_task',
   getRequest: 'get_request',
@@ -793,6 +800,7 @@ export interface CommandInputMap {
   saveGame: SaveGameInput
   unlinkGame: UnlinkGameInput
   launchGame: RequestInput
+  terminateGame: RequestInput
   openLocation: OpenLocationInput
   getTask: GetTaskInput
   getRequest: GetRequestInput
@@ -847,6 +855,7 @@ export interface CommandResultMap {
   saveGame: SaveGameResult
   unlinkGame: UnlinkGameResult
   launchGame: LaunchGameResult
+  terminateGame: TerminateGameResult
   openLocation: OpenLocationResult
   getTask: TaskView
   getRequest: RequestView

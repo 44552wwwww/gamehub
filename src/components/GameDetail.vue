@@ -46,6 +46,7 @@ const emit = defineEmits<{
   openStorage: []
   deleteGame: [gameId: string]
   cloudBackup: [gameId: string]
+  terminate: [gameId: string]
 }>()
 
 const moreOpen = ref(false)
@@ -76,16 +77,17 @@ const labels: Record<PrimaryAction, string> = {
 
 const primaryLabel = computed(() => {
   if (props.busyLabel) return props.busyLabel
+  if (props.game.processState === 'RUNNING') return '结束游戏'
   if (props.game.primaryAction === 'CONNECT_STORAGE' && connected.value) return '查看备份'
   if (props.game.processState === 'UNKNOWN') return '运行状态待确认'
   return labels[props.game.primaryAction]
 })
-const primaryDisabled = computed(
-  () =>
-    props.game.primaryAction === 'RUNNING' ||
+const primaryDisabled = computed(() => {
+  if (props.game.processState === 'RUNNING') return Boolean(props.activeTask || props.busyLabel)
+  return props.game.primaryAction === 'RUNNING' ||
     Boolean(props.activeTask || props.busyLabel) ||
-    !allows(props.game.primaryAction),
-)
+    !allows(props.game.primaryAction)
+})
 
 const primaryNote = computed(() => {
   switch (props.game.primaryAction) {
@@ -177,6 +179,10 @@ function allows(action: GameAction): boolean {
 
 function onPrimary(): void {
   if (primaryDisabled.value) return
+  if (props.game.processState === 'RUNNING') {
+    emit('terminate', props.game.gameId)
+    return
+  }
   const action = props.game.primaryAction
   if (action === 'RELINK' || action === 'CHECK_PATH') {
     emit('edit', props.game.gameId)
@@ -310,7 +316,7 @@ function pick(action: 'edit' | 'location' | 'unlink' | 'delete'): void {
             @click="onPrimary"
           >
             <svg v-if="game.primaryAction === 'RUNNING'" viewBox="0 0 24 24" width="17" height="17" fill="none" aria-hidden="true">
-              <rect x="7" y="6" width="3.5" height="12" rx="1" fill="currentColor" /><rect x="13.5" y="6" width="3.5" height="12" rx="1" fill="currentColor" />
+              <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
             </svg>
             <svg v-else-if="game.primaryAction === 'START_NEW' || game.primaryAction === 'RESTORE_AND_LAUNCH'" viewBox="0 0 24 24" width="17" height="17" fill="none" aria-hidden="true">
               <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />

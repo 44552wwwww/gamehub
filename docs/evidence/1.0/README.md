@@ -9,13 +9,15 @@
 
 - 真实 Tauri CSP 拦截了音效 WAV 的 fetch：`connect-src` 只有 `ipc: http://ipc.localhost`，没有 `'self'`。设置试听用 `<audio>` 不受 connect-src 限制所以能响，大屏 `fetch+decode` 则被拦并静默回退合成音。已在 `tauri.conf.json` 的 connect-src 加入 `'self'`；并在真实 Tauri WebView 重载后复验抓到 4 个 WAV 请求且 decode 全部成功。此前浏览器验收用 Vite preview 没有 Tauri CSP 响应头，也未断言 fetch/decode 与实际播放 buffer，这是漏检原因。现在 verify 脚本会读取真实 `tauri.conf.json` CSP 作为响应头，并注入 AudioContext 探针断言实际播放的 buffer 时长。
 
+- 结束游戏按用户要求复用原主按钮：桌面在 RUNNING 时「开始游戏」变为可点击「结束游戏」，停止后恢复「开始游戏」；大屏主按钮同样切换，不再添加额外按钮。后端 `terminate_game` 仅在 pid+创建时间匹配 GameHub 跟踪的进程时终止并等待 STOPPED，随后触发退出自动备份。
+
 ## 已执行的自动验证
 
 - `pnpm typecheck`：通过
 - `pnpm test:unit`：20 个测试文件 / **157 项通过**
-- `cargo test --manifest-path src-tauri\Cargo.toml --lib --locked`：**264 项通过 / 0 失败**
+- `cargo test --manifest-path src-tauri\Cargo.toml --lib --locked`：**265 项通过 / 0 失败**
 - `pnpm build`（1.0.0）：通过，产出 `dist/`
-- 浏览器构建产物验收：`node tests/ui/verify-1.0-built.mjs`，Vite preview + Edge headless 加载 `dist`，使用测试专用 Tauri IPC mock；**34 项通过**
+- 浏览器构建产物验收：`node tests/ui/verify-1.0-built.mjs`，Vite preview + Edge headless 加载 `dist`，使用测试专用 Tauri IPC mock；**40 项通过**
   - 设置显示 v1.0.0，桌面设置存在「大屏 UI 音效」
   - 4 个动作行，30 个 Nintendo 音效 WAV 可选，默认 move=tick，切换后 localStorage 按动作持久化，恢复默认有效
   - 云连接首次使用显示「连接夸克」「暂时跳过」「高级设置（端口 / WebDAV）」
@@ -23,6 +25,7 @@
   - 大屏以 paper 皮肤打开，顶栏、非当前导航、快捷按钮 hover 前后计算颜色一致且不是白色（不消失）
   - 大屏「大屏外观」面板包含「界面音效设置」入口，可打开四动作弹窗，关闭后回到同一大屏
 - 在真实 Tauri CSP 响应头下，默认 4 个 WAV 全部 decode 成功；从画板把 move 改成 home 后重新 decode 成功；按方向键实际播放的 buffer 是 1.070s 的 home，不是旧 tick/合成音
+- 桌面运行中主按钮显示可点击「结束游戏」，点击后 mock 状态变 STOPPED、按钮恢复「开始游戏」；大屏 paper+cards 主按钮显示「结束游戏」，点击后恢复「开始游戏」
   - mock 无未知 IPC 错误、页面无异常
 - 截图（已逐张查看）：
 
@@ -33,6 +36,8 @@
 | [03-local-snapshot-note-keep.png](./03-local-snapshot-note-keep.png) | 本地快照备注「最终 Boss 前」+ 永久保留已勾选 |
 | [04-big-picture-appearance.png](./04-big-picture-appearance.png) | 大屏外观 / 画板面板，界面音效设置入口 |
 | [05-big-picture-sound-settings.png](./05-big-picture-sound-settings.png) | 从大屏外观打开的四动作音效设置弹窗 |
+| [06-desktop-end-game.png](./06-desktop-end-game.png) | 桌面运行中：原「开始游戏」主按钮变成「结束游戏」 |
+| [07-big-picture-end-game.png](./07-big-picture-end-game.png) | 大屏运行中：原主操作变成「结束游戏」（paper+cards） |
 
 完整机器可读断言见 [run-report.json](./run-report.json)。
 
@@ -43,13 +48,13 @@
 
 | 文件 | 字节 | SHA256 |
 |---|---:|---|
-| `GameHub_1.0.0_x64_en-US.msi` | 72,220,672 | `aa13e80aaaf117086e8be97ed1bba77ed64168fd07007f480fc8657cc17688d5` |
-| `GameHub_1.0.0_x64-setup.exe` | 51,681,114 | `b80bc1fa241bc8cfe02b32d9fdc1525105440a0d830ea32790a6d20e9ca10f18` |
-| `gamehub.exe` | 29,800,448 | `de3ebede5c52f435b38ab257a1dd7baec29876a7b2a45ec351808e7e2d9f9e9a` |
+| `GameHub_1.0.0_x64_en-US.msi` | 72,220,672 | `2680019c5b1146c559a348949d75dd33f12b89477d5d146bc81b1e7b0f0d7cb5` |
+| `GameHub_1.0.0_x64-setup.exe` | 51,681,114 | `2eeaf0123f43277fb2397ae316406dd79f0c42e4b66732d4e14b38244dda6c32` |
+| `gamehub.exe` | 29,800,448 | `02e78b484596aff370c8fd20379a53a12a34b0bf9d5302c80cb09d7a598a1690` |
 
 `gamehub.exe` FileVersion=1.0.0，ProductVersion=1.0.0，ProductName=GameHub。
 两个安装包当前 Authenticode 状态为 **NotSigned**（本项目构建未配置签名证书）。
-构建日志：`D:\GameHub-env\logs\build-1.0.0-20261229-r3.log`（也在候选目录副本）。
+构建日志：`D:\GameHub-env\logs\build-1.0.0-20261230-r5.log`（也在候选目录副本）。
 
 ## 仍需人工真机验收（自动测试不能替代）
 

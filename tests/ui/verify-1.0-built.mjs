@@ -79,10 +79,15 @@ function extendMock(arg) {
         return { ok: true, data: { games: [{ gameId: 'game-seed-1', processState: 'STOPPED', playtimeSeconds: 0, lastPlayedAt: null }] } }
       case 'prepare_auto_backup':
         return { ok: true, data: { enabled: true, changed: false, fingerprint: null, lastSuccessAt: null } }
+      case 'create_auto_backup_after_exit':
+        return { ok: true, data: { enabled: false, changed: false, snapshotId: null, pending: null } }
       case 'lookup_game_rule':
         return { ok: true, data: { selected: null, candidates: [] } }
       case 'get_game_media':
         return { ok: true, data: { steamId: null, fetchedAt: null, backdropUrl: null, coverUrl: null, logoUrl: null, posterUrl: null } }
+      case 'terminate_game':
+        window.__GAMEHUB_MOCK__.finishProcess(input.gameId)
+        return { ok: true, data: { gameId: input.gameId, stopped: true, processState: 'STOPPED' } }
       case 'current_gamepad':
         return { ok: true, data: '' }
       case 'fetch_latest_release':
@@ -286,6 +291,44 @@ try {
   if (unexpected.length) console.error('unexpected IPC errors:', unexpected)
   check(unexpected.length === 0, 'no unexpected IPC errors in browser run')
   check(pageErrors.length === 0, 'no page errors in browser run')
+
+  // End-game process button: desktop and big-picture both call terminate_game
+  // and unlock the running state. A fresh context starts with RUNNING seed.
+  const stopContext = await browser.newContext({ viewport: { width: 1120, height: 720 }, deviceScaleFactor: 1, locale: 'zh-CN', colorScheme: 'dark', reducedMotion: 'reduce' })
+  const stopPage = await stopContext.newPage()
+  const stopErrors = []
+  stopPage.on('pageerror', (error) => stopErrors.push(String(error)))
+  await stopPage.addInitScript(createMockBackend, { seed: { ...seed, games: [{ ...seed.games[0], processState: 'RUNNING' }] }, assets })
+  await stopPage.addInitScript(extendMock)
+  await stopPage.addInitScript(() => {
+    localStorage.setItem('gamehub.bigPicture.theme', 'paper')
+    localStorage.setItem('gamehub.bigPicture.layout', 'cards')
+  })
+  await stopPage.goto(baseUrl, { waitUntil: 'load' })
+  await stopPage.locator('.game-detail h1').waitFor({ state: 'visible' })
+  const desktopStop = stopPage.locator('.btn-launch')
+  check((await desktopStop.innerText()).includes('结束游戏') && await desktopStop.isEnabled(), 'desktop primary button becomes clickable 结束游戏 while running')
+  await shot(stopPage, '06-desktop-end-game.png')
+  await desktopStop.click()
+  await stopPage.waitForFunction(() => window.__GAMEHUB_MOCK__.snapshot().games.find((game) => game.gameId === 'game-seed-1').processState === 'STOPPED')
+  await stopPage.waitForFunction(() => document.querySelector('.btn-launch')?.textContent.includes('开始游戏'))
+  await stopPage.waitForFunction(() => document.body.innerText.includes('游戏已结束'), null, { timeout: 3000 })
+  check(true, 'desktop end-game reports the stopped state')
+
+  await stopPage.reload({ waitUntil: 'load' })
+  await stopPage.locator('.game-detail h1').waitFor({ state: 'visible' })
+  await stopPage.locator('[data-testid="open-big-picture"]').click()
+  const stopBig = stopPage.locator('.big-picture')
+  await stopBig.waitFor({ state: 'visible' })
+  const bigStop = stopBig.locator('.bp-hints button').filter({ hasText: '结束游戏' }).first()
+  check(await bigStop.isVisible(), 'big picture primary action becomes 结束游戏 while the game is running')
+  await shot(stopPage, '07-big-picture-end-game.png')
+  await bigStop.click()
+  await stopPage.waitForFunction(() => window.__GAMEHUB_MOCK__.snapshot().games.find((game) => game.gameId === 'game-seed-1').processState === 'STOPPED')
+  await stopPage.waitForFunction(() => document.querySelector('.big-picture')?.innerText.includes('开始游戏'))
+  check(stopErrors.length === 0, 'no page errors during end-game checks')
+  await stopContext.close()
+
   const report = { baseUrl, passed: checks.length, checks, screenshots: fs.readdirSync(EVIDENCE).filter((name) => name.endsWith('.png')).sort(), pageErrors, unexpected }
   fs.writeFileSync(path.join(EVIDENCE, 'run-report.json'), JSON.stringify(report, null, 2))
   console.log(`PASS ${checks.length} checks`)

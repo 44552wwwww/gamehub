@@ -77,6 +77,7 @@ const emit = defineEmits<{
   dismiss: [taskId: string]
   requestDetail: [gameId: string]
   launch: [gameId: string]
+  terminate: [gameId: string]
   openLocalSaves: [gameId: string]
   closeSaves: []
   backupLocal: []
@@ -183,7 +184,7 @@ const primary = computed(() => {
   const game = selected.value
   if (!game) return { label: '', enabled: false }
   if (game.processState === 'UNKNOWN') return { label: '运行状态待确认', enabled: false }
-  if (game.processState === 'RUNNING') return { label: '正在游戏', enabled: false }
+  if (game.processState === 'RUNNING') return { label: '结束游戏', enabled: true }
   const busy = props.busyGames?.find(item => item.gameId === game.gameId)
   if (busy) return { label: busy.label, enabled: false }
   if (activeTasks.value.some(task => task.gameId === game.gameId)) return { label: '任务处理中', enabled: false }
@@ -379,6 +380,7 @@ function onWheel(event: WheelEvent): void {
 
 function runPrimary(): void {
   if (!selected.value || !primary.value.enabled) return
+  if (selected.value.processState === 'RUNNING') return emit('terminate', selected.value.gameId)
   if (selected.value.installState === 'MISSING' || ['RELINK', 'CHECK_PATH'].includes(selected.value.primaryAction)) return close('edit')
   if (selected.value.primaryAction === 'CONNECT_STORAGE') return props.cloudConnected ? openSaves('cloud') : close('storage')
   if (selected.value.primaryAction === 'RESTORE_AND_LAUNCH') return openSaves('cloud')

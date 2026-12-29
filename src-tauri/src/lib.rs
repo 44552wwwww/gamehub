@@ -85,6 +85,7 @@ pub fn run() {
             commands::save_game,
             commands::unlink_game,
             commands::launch_game,
+            commands::terminate_game,
             commands::open_location,
             commands::get_task,
             commands::get_request,

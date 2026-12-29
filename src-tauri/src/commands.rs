@@ -149,6 +149,14 @@ pub fn launch_game(
 }
 
 #[tauri::command]
+pub fn terminate_game(
+    state: State<'_, AppState>,
+    input: RequestInput,
+) -> ApiResponse<TerminateGameResult> {
+    with_service(state, |service| service.terminate_game(input))
+}
+
+#[tauri::command]
 pub fn open_location(
     state: State<'_, AppState>,
     input: OpenLocationInput,

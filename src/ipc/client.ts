@@ -22,6 +22,7 @@ import {
   type GetRequestInput,
   type GetTaskInput,
   type LaunchGameResult,
+  type TerminateGameResult,
   type ListCloudGamesInput,
   type ListCloudGamesResult,
   type ListCloudGameCandidatesResult,
@@ -183,6 +184,10 @@ export async function unlinkGame(input: UnlinkGameInput): Promise<UnlinkGameResu
 
 export async function launchGame(input: RequestInput): Promise<LaunchGameResult> {
   return invokeLogical('launchGame', input)
+}
+
+export async function terminateGame(input: RequestInput): Promise<TerminateGameResult> {
+  return invokeLogical('terminateGame', input)
 }
 
 export async function openLocation(input: OpenLocationInput): Promise<OpenLocationResult> {

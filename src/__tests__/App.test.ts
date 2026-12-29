@@ -31,6 +31,7 @@ vi.mock('../ipc/client', async (importOriginal) => {
     saveGame: vi.fn(),
     unlinkGame: vi.fn(),
     launchGame: vi.fn(),
+    terminateGame: vi.fn(),
     openLocation: vi.fn(),
     listSnapshots: vi.fn(),
     listSnapshotMarks: vi.fn(async () => []),
@@ -160,8 +161,12 @@ it('桌面连续点击只发起一次启动，成功后按运行中状态更新'
   vi.mocked(ipc.getGame).mockResolvedValue({ game: { ...detail('演示'), processState: 'RUNNING', primaryAction: 'RUNNING' } })
   finish()
   await settle()
-  expect(wrapper.get('.btn-launch').text()).toContain('运行中')
-  expect(wrapper.get('.btn-launch').attributes('disabled')).toBeDefined()
+  expect(wrapper.get('.btn-launch').text()).toContain('结束游戏')
+  expect(wrapper.get('.btn-launch').attributes('disabled')).toBeUndefined()
+  vi.mocked(ipc.terminateGame).mockResolvedValue({ gameId: GAME_ID, stopped: true, processState: 'STOPPED' })
+  await wrapper.get('.btn-launch').trigger('click')
+  await settle()
+  expect(ipc.terminateGame).toHaveBeenCalledWith({ gameId: GAME_ID, requestId: expect.any(String) })
   wrapper.unmount()
 })
 

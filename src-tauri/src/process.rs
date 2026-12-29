@@ -14,6 +14,15 @@ pub(crate) enum ProcessObservation {
     Uncertain,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessTermination {
+    Terminated,
+    AlreadyExited,
+    IdentityMismatch,
+    Denied,
+    Uncertain,
+}
+
 /// A child handle owned for this session. Dropping it must not terminate the game.
 pub(crate) trait ManagedChild: Send {
     fn try_wait(&mut self) -> io::Result<Option<()>>;
@@ -29,6 +38,7 @@ pub(crate) struct SpawnedProcess {
 pub(crate) trait ProcessService: Send {
     fn spawn(&mut self, program: &Path) -> io::Result<SpawnedProcess>;
     fn observe(&mut self, pid: u32, created_at: u64) -> ProcessObservation;
+    fn terminate(&mut self, pid: u32, created_at: u64) -> ProcessTermination;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -208,6 +218,88 @@ impl ProcessService for SystemProcessService {
     #[cfg(not(windows))]
     fn observe(&mut self, _pid: u32, _created_at: u64) -> ProcessObservation {
         ProcessObservation::Uncertain
+    }
+
+    #[cfg(windows)]
+    fn terminate(&mut self, pid: u32, created_at: u64) -> ProcessTermination {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, ERROR_NOT_FOUND, FILETIME,
+            WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, TerminateProcess, WaitForSingleObject,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        };
+
+        // SAFETY: all handles are checked and closed; the same handle is used to
+        // verify the creation time immediately before TerminateProcess so a reused
+        // pid is never terminated.
+        unsafe {
+            let handle = OpenProcess(
+                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            );
+            if handle.is_null() {
+                let code = GetLastError();
+                return if code == ERROR_INVALID_PARAMETER || code == ERROR_NOT_FOUND {
+                    ProcessTermination::AlreadyExited
+                } else {
+                    ProcessTermination::Denied
+                };
+            }
+            let wait = WaitForSingleObject(handle, 0);
+            if wait == WAIT_OBJECT_0 {
+                let _ = CloseHandle(handle);
+                return ProcessTermination::AlreadyExited;
+            }
+            if wait == WAIT_FAILED || wait != WAIT_TIMEOUT {
+                let _ = CloseHandle(handle);
+                return ProcessTermination::Uncertain;
+            }
+            let mut creation = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let mut exit = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let mut kernel = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let mut user = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            if GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) == 0 {
+                let _ = CloseHandle(handle);
+                return ProcessTermination::Uncertain;
+            }
+            let actual =
+                (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
+            if actual != created_at {
+                let _ = CloseHandle(handle);
+                return ProcessTermination::IdentityMismatch;
+            }
+            if TerminateProcess(handle, 1) == 0 {
+                let _ = CloseHandle(handle);
+                return ProcessTermination::Denied;
+            }
+            let waited = WaitForSingleObject(handle, 3000);
+            let _ = CloseHandle(handle);
+            if waited == WAIT_OBJECT_0 {
+                ProcessTermination::Terminated
+            } else {
+                ProcessTermination::Uncertain
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn terminate(&mut self, _pid: u32, _created_at: u64) -> ProcessTermination {
+        ProcessTermination::Uncertain
     }
 }
 
