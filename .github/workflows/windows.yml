@@ -19,7 +19,11 @@ jobs:
           cache: pnpm
       - run: rustup default stable
       - run: pnpm install --frozen-lockfile
-      - run: pnpm openlist:prepare
+      # Run with Windows PowerShell from a PowerShell step so PSModulePath matches the
+      # host and cmdlets such as Get-FileHash stay available.
+      - name: Prepare embedded OpenList
+        shell: powershell
+        run: pnpm openlist:prepare
       - run: pnpm test:unit
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
       - run: pnpm tauri build --bundles nsis
