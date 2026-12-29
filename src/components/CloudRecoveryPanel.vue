@@ -27,11 +27,11 @@ async function loadCandidates(): Promise<void> {
     candidates.value = result.candidates
     if (!result.candidates.length) {
       notice.value = result.rootPresent
-        ? '网盘里还没有 GameHub 游戏备份目录。请先在已登记游戏里上传云备份。'
-        : '网盘绑定目录中还没有 GameHub 云备份；不会创建任何远端目录。'
+        ? '未找到游戏备份，请先上传存档。'
+        : '当前目录中没有 GameHub 备份。'
     }
   } catch (cause) {
-    error.value = `读取云端游戏名失败：${ipc.errorText(cause)}`
+    error.value = `读取游戏列表失败：${ipc.errorText(cause)}`
   } finally {
     loading.value = false
   }
@@ -50,7 +50,7 @@ async function inspectCandidate(candidate: CloudGameCandidate): Promise<void> {
     })
   } catch (cause) {
     inspected.value = null
-    error.value = `只检查这个游戏时失败：${ipc.errorText(cause)}`
+    error.value = `读取备份失败：${ipc.errorText(cause)}`
   } finally {
     inspectingId.value = null
   }
@@ -102,7 +102,7 @@ async function recover(): Promise<void> {
     editId = null
     emit('adopted', adopted.gameId)
   } catch (cause) {
-    error.value = `找回登记失败：${ipc.errorText(cause)}`
+    error.value = `关联游戏失败：${ipc.errorText(cause)}`
   } finally {
     if (editId) {
       try {
@@ -124,9 +124,7 @@ async function recover(): Promise<void> {
         {{ loading ? '正在读取…' : candidates === null ? '读取云端游戏' : '刷新' }}
       </button>
     </div>
-    <p class="local-saves-copy">
-      先选游戏，再查看它的备份。
-    </p>
+    <p v-if="inspected" class="local-saves-copy">关联时依次选择游戏程序和存档位置，不会覆盖本地存档。</p>
     <div v-if="error" class="form-error local-saves-error" role="alert">
       <span aria-hidden="true">!</span><p>{{ error }}</p>
     </div>
@@ -136,7 +134,6 @@ async function recover(): Promise<void> {
         <div class="snapshot-main">
           <div class="snapshot-line">
             <strong>{{ candidate.gameName }}</strong>
-            <span class="snapshot-badge">云端</span>
           </div>
         </div>
         <div class="snapshot-actions">

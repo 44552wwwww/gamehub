@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { TaskView } from '../ipc/contracts'
-import { canAttemptCancelTask, canResumeTask, needsLaunchRetry } from '../state/actions'
+import { canAttemptCancelTask, canResumeTask, needsLaunchRetry, taskLabel } from '../state/actions'
 import { formatBytes, progressPercent } from '../utils/format'
 
 /** TaskView 不含事件独有字段；这里按可选字段读取，不修改共享契约。 */
@@ -34,21 +34,30 @@ const emit = defineEmits<{
 
 type TaskOutcome = 'success' | 'partial' | 'failed' | 'cancelled' | 'unknown'
 
-const ACTION_TEXT: Record<string, string> = {
-  BACKUP: '备份存档',
-  CLOUD_BACKUP: '上传云备份（保留本地）',
-  RESTORE: '恢复存档',
-  RESTORE_AND_LAUNCH: '恢复并启动',
+const FAILED_ITEM_TEXT: Record<string, string> = {
+  CREATE_SNAPSHOT: '创建快照',
+  CLOUD_BACKUP_PACKAGE: '打包',
+  CLOUD_BACKUP_UPLOAD: '上传',
+  CLOUD_BACKUP_READBACK: '校验备份',
+  RESTORE_FILES: '恢复文件',
+  RESTORE_VERIFY_FINAL: '校验恢复结果',
+  LAUNCH: '启动游戏',
+  LAUNCH_OUTCOME_UNKNOWN: '核对启动结果',
   CLEAR_LOCAL: '清空本地存档',
+  CLEAN_LOCAL: '清理本地存档',
   UNDO_CLEAR: '撤销清空',
-  DELETE_GAME: '删除游戏',
+  DELETE_GAME_FINALIZE: '移出游戏库',
+  OFFICIAL_UNINSTALLER: '卸载游戏',
+  OFFICIAL_SAVE_CLEANUP: '清理存档',
+  UNVERIFIED: '核对结果',
+  UNEXPECTED_ERROR: '处理任务',
 }
 
 const STATE_TEXT: Record<string, string> = {
-  ACCEPTED: '已受理，等待开始',
-  RUNNING: '正在执行',
-  CHECKING: '正在核对结果',
-  WAITING_USER: '等待你确认',
+  ACCEPTED: '等待开始',
+  RUNNING: '处理中',
+  CHECKING: '待核对',
+  WAITING_USER: '待核对',
   ROLLING_BACK: '正在回滚',
   FINISHED: '已结束',
 }
@@ -58,7 +67,7 @@ const OUTCOME_TEXT: Record<TaskOutcome, string> = {
   partial: '部分完成',
   failed: '失败',
   cancelled: '已取消',
-  unknown: '已结束，结果待核对',
+  unknown: '结果待核对',
 }
 
 const OUTCOME_ICON: Record<TaskOutcome, string> = {
@@ -71,6 +80,7 @@ const OUTCOME_ICON: Record<TaskOutcome, string> = {
 
 const STATE_ICON: Record<string, string> = {
   ACCEPTED: '◷',
+  CHECKING: 'Ⅱ',
   WAITING_USER: 'Ⅱ',
 }
 
@@ -96,8 +106,8 @@ const PHASE_TEXT: Record<string, string> = {
   EXTRACT: '解包',
   EXTRACTING: '解包',
   UNPACKING: '解包',
-  VERIFY: '核对',
-  VERIFYING: '核对',
+  VERIFY: '校验',
+  VERIFYING: '校验',
   CHECK: '核对',
   CHECKING: '核对',
   HASHING: '校验',
@@ -125,7 +135,7 @@ const PHASE_TEXT: Record<string, string> = {
   WAITING_USER: '等待确认',
 }
 
-const SPINNING_STATES: ReadonlySet<string> = new Set(['RUNNING', 'CHECKING', 'ROLLING_BACK'])
+const SPINNING_STATES: ReadonlySet<string> = new Set(['RUNNING', 'ROLLING_BACK'])
 function humanizeTaskError(message: string): string {
   return message
     .replaceAll('resumeTask', '“继续核对”')
@@ -161,69 +171,52 @@ const rows = computed(() =>
     const progress = task.progress
     const total = progress?.totalBytes ?? 0
     const completed = progress?.completedBytes ?? 0
-    const percent = progressPercent(completed, total)
     const phaseRaw = progress?.phase?.trim() ?? ''
     const phaseKey = phaseRaw.toUpperCase()
     const outcome = resolveOutcome(task)
     const spinning = outcome === null && SPINNING_STATES.has(task.state)
-    const tone = outcome ?? (spinning ? 'active' : task.state === 'WAITING_USER' ? 'waiting' : 'active')
-    const phaseText = outcome
-      ? ''
-      : phaseRaw
-        ? (PHASE_TEXT[phaseKey] ?? phaseRaw)
-        : spinning && task.action === 'CLOUD_BACKUP'
-          ? '准备上传'
-          : ''
-    let activityHint = !spinning
-      ? ''
-      : task.action === 'CLOUD_BACKUP'
-        ? phaseKey === 'VERIFYING'
-          ? '正在回读并校验云端快照，请稍候…'
-          : phaseKey === 'PACKING'
-            ? '正在打包本地存档，请稍候…'
-            : '正在上传存档到云端，请稍候…'
-        : '正在处理，请稍候…'
+    const tone = outcome ?? (canResumeTask(task) ? 'waiting' : 'active')
+    const phaseText = task.state === 'RUNNING' && phaseRaw
+      ? (PHASE_TEXT[phaseKey] ? `${PHASE_TEXT[phaseKey]}中` : phaseRaw)
+      : ''
+    const percent = task.state === 'RUNNING' ? progressPercent(completed, total) : null
     // WebDAV does not report streamed bytes. Avoid inventing an ETA or percentage.
-    const awaitingProgress = spinning && task.action === 'CLOUD_BACKUP' && phaseKey === 'UPLOADING' && completed === 0
+    const awaitingProgress = task.state === 'RUNNING' && task.action === 'CLOUD_BACKUP' && phaseKey === 'UPLOADING' && completed === 0
     const details: string[] = []
     const result = task.result
+    const needsRetryLaunch = needsLaunchRetry(task)
+    const launchRetryDone = props.launchRetriedIds.includes(task.taskId)
     if (result) {
-      const humanSteps = result.completedSteps.filter((step) => !step.startsWith('cloud-backup-'))
-      if (humanSteps.length > 0) details.push(`已完成步骤：${humanSteps.join('、')}`)
-      else if (task.action === 'CLOUD_BACKUP' && result.completedSteps.length > 0) {
-        details.push('已备份到云端并完成完整性校验')
-      }
-      if (result.failedItems.length > 0) details.push(`未完成项：${result.failedItems.join('、')}`)
+      const failed = result.failedItems.filter(item => !needsRetryLaunch || item !== 'LAUNCH')
+      if (failed.length) details.push(`未完成：${failed.map(item => FAILED_ITEM_TEXT[item] ?? item).join('、')}`)
+      if (progress?.phase === 'RETENTION_DEFERRED') details.push('旧版本尚未清理')
       if (result.removedBytes > 0) details.push(`已移除 ${formatBytes(result.removedBytes)}`)
       if (result.restoredFiles > 0) details.push(`已恢复 ${result.restoredFiles} 个文件`)
       if (result.retainedItems.length > 0) details.push(`保留 ${result.retainedItems.length} 项`)
-      const launchState = result.launchState.trim()
-      if (launchState) details.push(`启动状态：${launchState}`)
+      if (result.launchState === 'LAUNCHED') details.push('游戏已启动')
+      if (result.launchState === 'UNKNOWN') details.push('启动结果未知')
     }
 
-    const errorText = humanizeTaskError(task.error?.message?.trim() ?? '')
+    const errorText = outcome === 'cancelled' || launchRetryDone ? '' : humanizeTaskError(task.error?.message?.trim() ?? '')
     const recoverable = typeof task.recoverableErrorCode === 'string' ? task.recoverableErrorCode.trim() : ''
-    const needsRetryLaunch = needsLaunchRetry(task)
 
     return {
       task,
-      title: task.action === 'OFFLOAD' ? '旧版上传任务（已停用）' : (ACTION_TEXT[task.action] ?? task.action),
-      status: outcome ? OUTCOME_TEXT[outcome] : (STATE_TEXT[task.state] ?? task.state),
-      phaseText,
+      title: taskLabel(task),
+      status: outcome ? OUTCOME_TEXT[outcome] : phaseText || STATE_TEXT[task.state] || task.state,
       displayPercent: awaitingProgress ? null : percent,
       byteText: awaitingProgress && total > 0 ? `备份大小 ${formatBytes(total)}` : percent === null ? '' : `${formatBytes(completed)} / ${formatBytes(total)}`,
       icon: spinning ? '' : (outcome ? OUTCOME_ICON[outcome] : (STATE_ICON[task.state] ?? '•')),
       spinning,
       tone,
       outcome,
-      activityHint,
       details,
       errorText,
-      recoverableText: recoverable ? `可恢复错误码：${recoverable}` : '',
+      recoverable,
       canResume: canResumeTask(task),
       canAttemptCancel: canAttemptCancelTask(task),
       needsRetryLaunch,
-      launchRetryDone: props.launchRetriedIds.includes(task.taskId),
+      launchRetryDone,
       actionBusy: props.actionBusyTaskId === task.taskId,
       launchBusy: props.retryLaunchBusyId === task.taskId,
       actionError: props.actionErrors[task.taskId] ?? '',
@@ -250,17 +243,15 @@ const rows = computed(() =>
       <div class="task-strip-main">
         <div class="task-strip-line">
           <strong class="task-title">{{ row.title }}</strong>
-          <span v-if="row.phaseText" class="task-phase">{{ row.phaseText }}</span>
-          <span class="task-status">{{ row.status }}</span>
+          <span class="task-status" :title="row.recoverable || undefined">{{ row.status }}</span>
           <span v-if="row.displayPercent !== null" class="task-percent" :class="`is-${row.tone}`">{{ row.displayPercent }}%</span>
         </div>
         <div
-          v-if="row.byteText || row.errorText || row.recoverableText"
+          v-if="row.byteText || row.errorText"
           class="task-strip-line secondary"
         >
           <span v-if="row.byteText" class="task-bytes">{{ row.byteText }}</span>
           <span v-if="row.errorText" class="task-error">{{ row.errorText }}</span>
-          <span v-if="row.recoverableText" class="task-recoverable">{{ row.recoverableText }}</span>
         </div>
         <div v-if="row.details.length" class="task-strip-line secondary task-result-details">
           <span v-for="(detail, index) in row.details" :key="index" class="task-detail">{{ detail }}</span>
@@ -271,7 +262,7 @@ const rows = computed(() =>
             class="task-progress-track"
             :class="{ 'is-indeterminate': row.displayPercent === null }"
             role="progressbar"
-            :aria-label="`${row.title} ${row.activityHint}`"
+            :aria-label="`${row.title} ${row.status}`"
             aria-valuemin="0"
             :aria-valuemax="row.displayPercent === null ? undefined : 100"
             :aria-valuenow="row.displayPercent === null ? undefined : row.displayPercent"
@@ -281,7 +272,6 @@ const rows = computed(() =>
               :style="row.displayPercent === null ? undefined : { width: `${row.displayPercent}%` }"
             ></span>
           </div>
-          <span v-if="row.activityHint" class="task-activity-hint">{{ row.activityHint }}</span>
         </div>
       </div>
       <div v-if="row.canResume || row.needsRetryLaunch" class="task-strip-actions">
@@ -295,25 +285,26 @@ const rows = computed(() =>
             {{ row.actionBusy ? '正在处理…' : '继续核对' }}
           </button>
           <button
+            v-if="row.canAttemptCancel"
             class="btn btn-quiet-bordered btn-small"
             type="button"
             :disabled="row.actionBusy"
-            :title="'只有没有在途副作用的保守任务才会被取消；否则后端返回 TASK_CANNOT_CANCEL'"
+            title="仅在任务尚未执行时可取消"
             @click="emit('cancel', row.task.taskId)"
           >
-            取消（若允许）
+            尝试取消
           </button>
         </template>
         <template v-if="row.needsRetryLaunch">
-          <span class="task-retry-note" data-testid="launch-retry-note">
-            {{ row.launchRetryDone ? '已仅重试启动' : '存档已恢复、游戏未启动' }}
+          <span v-if="row.launchRetryDone || !row.errorText" class="task-retry-note" data-testid="launch-retry-note">
+            {{ row.launchRetryDone ? '已重新启动游戏' : '存档已恢复，游戏未启动' }}
           </span>
           <button
             v-if="!row.launchRetryDone"
             class="btn btn-secondary btn-small"
             type="button"
             :disabled="row.launchBusy"
-            :title="'只调用 launchGame 重试启动，不会再次恢复存档'"
+            title="不会再次恢复存档"
             @click="emit('retryLaunch', row.task.taskId, row.task.gameId)"
           >
             {{ row.launchBusy ? '正在重试启动…' : '仅重试启动' }}
@@ -325,7 +316,7 @@ const rows = computed(() =>
         class="task-dismiss"
         type="button"
         :aria-label="`关闭任务提示：${row.title}`"
-        title="关闭这条已结束任务提示（任务记录仍保留，不会改动任何文件）"
+        title="关闭提示，保留任务记录"
         data-testid="task-dismiss"
         @click="emit('dismiss', row.task.taskId)"
       >
@@ -419,14 +410,6 @@ const rows = computed(() =>
   font-weight: 650;
 }
 
-.task-phase {
-  padding: 1px 7px;
-  border: 1px solid rgba(102, 168, 255, 0.3);
-  border-radius: 999px;
-  color: #a9ceff;
-  font-size: 11px;
-  white-space: nowrap;
-}
 
 .task-status {
   color: #c6daf5;
@@ -451,9 +434,6 @@ const rows = computed(() =>
   font-variant-numeric: tabular-nums;
 }
 
-.task-recoverable {
-  color: var(--amber);
-}
 
 .task-result-details {
   flex-wrap: wrap;
@@ -525,11 +505,6 @@ const rows = computed(() =>
   animation: task-progress-slide 1.25s ease-in-out infinite;
 }
 
-.task-activity-hint {
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.35;
-}
 
 @keyframes task-progress-slide {
   0% {

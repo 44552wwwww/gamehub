@@ -2,7 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import * as ipc from '../ipc/client'
-import { formatDateTime } from '../utils/format'
+import { formatDateTime, progressPercent } from '../utils/format'
+import { canResumeTask, taskLabel } from '../state/actions'
 import type {
   CloudSnapshotInfo,
   PlanActionResult,
@@ -17,6 +18,8 @@ import launchSoundUrl from '../assets/sounds/ui-launch.ogg?url'
 import UiIcon from './UiIcon.vue'
 import BigPictureSaves from './BigPictureSaves.vue'
 import BigPictureConfirm from './BigPictureConfirm.vue'
+import AutoBackupToggle from './AutoBackupToggle.vue'
+import TaskStrip from './TaskStrip.vue'
 import { useBigPictureArt, type BigPictureGame } from './useBigPictureArt'
 
 interface SavesView {
@@ -34,6 +37,7 @@ interface SavesView {
 const props = defineProps<{
   games: BigPictureGame[]
   initialGameId?: string | null
+  versionKeys?: Map<string, string>
   blocked?: boolean
   tasks?: TaskView[]
   localSavesGame?: BigPictureGame | null
@@ -41,17 +45,29 @@ const props = defineProps<{
   localActionError?: string | null
   pendingConfirm?: { plan: PlanActionResult; request: { gameName: string; gameId: string; action: string } } | null
   confirmBusy?: boolean
+  confirmWaiting?: boolean
   confirmError?: string | null
   confirmCanReplan?: boolean
   operation?: string
   deleting?: boolean
-  cooldown?: boolean
+  locked?: boolean
+  cloudWait?: string
+  busyGames?: { gameId: string; label: string }[]
+  unresolved?: { gameId: string; name: string; error?: string }[]
+  checkingReceipt?: boolean
+  actionBusyTaskId?: string | null
+  actionErrors?: Record<string, string>
+  retryLaunchBusyId?: string | null
+  launchRetriedIds?: string[]
   notice?: string | null
   cloudConnected?: boolean
 }>()
 
 const emit = defineEmits<{
-  close: []
+  close: [gameId?: string, target?: 'edit' | 'storage']
+  reconcile: [gameId: string]
+  retryLaunch: [taskId: string, gameId: string]
+  dismiss: [taskId: string]
   requestDetail: [gameId: string]
   launch: [gameId: string]
   openLocalSaves: [gameId: string]
@@ -100,16 +116,24 @@ watch(nearby, list => {
     emit('requestDetail', gameId)
   }
 }, { immediate: true })
-const { backdrop, cover, logo, icon } = useBigPictureArt(nearby, selected)
+const { backdrop, cover, logo } = useBigPictureArt(nearby, selected)
 const railTitle = computed(() => rail.value.every(game => game.lastPlayedAt) ? '最近游玩' : '游戏库')
-const gameRunning = computed(() => props.games.some((game) => game.processState !== 'STOPPED'))
+const gameRunning = computed(() => props.games.some((game) => game.processState === 'RUNNING'))
 const now = ref(new Date())
 const gamepadName = ref('')
 const muted = ref(false)
+const pages = ['游戏', '游戏记录', '存档管理'] as const
 const page = ref<'home' | 'saves'>('home')
+const rememberedTabs = new Map<string, 'local' | 'cloud'>()
+const versionKeys = props.versionKeys ?? new Map<string, string>()
+let fromDetail = false
 const initialTab = ref<'local' | 'cloud'>('local')
 const home = ref<HTMLElement | null>(null)
-const panel = ref<'全部游戏' | '游戏记录' | '游戏详情' | '更多选项' | null>(null)
+const panel = ref<'全部游戏' | '游戏记录' | '游戏详情' | '更多选项' | '后台任务' | '返回桌面模式？' | null>(null)
+const currentPage = computed(() => page.value === 'saves' ? 2 : panel.value === '游戏记录' ? 1 : 0)
+const modalOpen = computed(() => Boolean((panel.value && panel.value !== '游戏记录') || props.pendingConfirm || savesRef.value?.modal))
+let returnToRecords = false
+let focusedRecord: string | null = null
 const panelBody = ref<HTMLElement | null>(null)
 const records = computed(() => games.value
   .filter(game => game.lastPlayedAt || game.playtimeSeconds)
@@ -129,9 +153,14 @@ function pointPanel(event: PointerEvent): void {
 const savesRef = ref<InstanceType<typeof BigPictureSaves> | null>(null)
 const confirmRef = ref<InstanceType<typeof BigPictureConfirm> | null>(null)
 const activeTasks = computed(() => (props.tasks ?? []).filter((task) => task.state !== 'FINISHED'))
+const taskCount = computed(() => activeTasks.value.length + (props.unresolved?.length ?? 0))
 const focusedTask = computed(
-  () => activeTasks.value.find((task) => task.gameId === selected.value?.gameId) ?? activeTasks.value[0] ?? null,
+  () => activeTasks.value.find(canResumeTask) ??
+    activeTasks.value.find((task) => task.gameId === selected.value?.gameId) ?? activeTasks.value[0] ?? null,
 )
+const orderedTasks = computed(() => [...(props.tasks ?? [])].sort((first, second) =>
+  Number(second.taskId === focusedTask.value?.taskId) - Number(first.taskId === focusedTask.value?.taskId) ||
+  Number(first.state === 'FINISHED') - Number(second.state === 'FINISHED')))
 // Only direct-launch actions go to launch_game. Recovery still goes through the
 // existing snapshot picker and confirmation flow.
 const primary = computed(() => {
@@ -139,25 +168,27 @@ const primary = computed(() => {
   if (!game) return { label: '', enabled: false }
   if (game.processState === 'UNKNOWN') return { label: '运行状态待确认', enabled: false }
   if (game.processState === 'RUNNING') return { label: '正在游戏', enabled: false }
+  const busy = props.busyGames?.find(item => item.gameId === game.gameId)
+  if (busy) return { label: busy.label, enabled: false }
   if (activeTasks.value.some(task => task.gameId === game.gameId)) return { label: '任务处理中', enabled: false }
-  if (game.installState === 'MISSING') return { label: '需重新关联', enabled: false }
+  if (game.installState === 'MISSING') return { label: '返回桌面重新关联', enabled: true }
   const enabled = game.allowedActions.includes(game.primaryAction)
   switch (game.primaryAction) {
     case 'LAUNCH':
     case 'LAUNCH_ONLY': return { label: '开始游戏', enabled }
     case 'START_NEW': return { label: '开始新游戏', enabled }
-    case 'RESTORE_AND_LAUNCH': return { label: '选择云存档', enabled: enabled && props.cloudConnected }
+    case 'RESTORE_AND_LAUNCH': return { label: '选择存档', enabled }
     case 'CHOOSE_PROGRESS': return { label: '选择进度', enabled }
-    case 'CONNECT_STORAGE': return { label: '需连接网盘', enabled: false }
-    case 'CHECK_PATH': return { label: '需检查路径', enabled: false }
-    case 'RELINK': return { label: '需重新关联', enabled: false }
+    case 'CONNECT_STORAGE': return { label: props.cloudConnected ? '查看备份' : '返回桌面连接网盘', enabled }
+    case 'CHECK_PATH': return { label: '返回桌面检查路径', enabled }
+    case 'RELINK': return { label: '返回桌面重新关联', enabled }
     default: return { label: '暂不可启动', enabled: false }
   }
 })
 const glyphs = computed(() =>
-  /playstation|dualshock|dualsense|ps4|ps5|wireless controller/i.test(gamepadName.value)
-    ? { a: '✕', b: '○', x: '□', y: '△' }
-    : { a: 'A', b: 'B', x: 'X', y: 'Y' },
+  /playstation|dualshock|dualsense|ps4|ps5/i.test(gamepadName.value)
+    ? { a: '✕', b: '○', x: '□', y: '△', menu: 'Options', prev: 'L1', next: 'R1' }
+    : { a: 'A', b: 'B', x: 'X', y: 'Y', menu: '☰', prev: 'LB', next: 'RB' },
 )
 
 let clockTimer: ReturnType<typeof setInterval> | null = null
@@ -316,6 +347,8 @@ function onWheel(event: WheelEvent): void {
 
 function runPrimary(): void {
   if (!selected.value || !primary.value.enabled) return
+  if (selected.value.installState === 'MISSING' || ['RELINK', 'CHECK_PATH'].includes(selected.value.primaryAction)) return close('edit')
+  if (selected.value.primaryAction === 'CONNECT_STORAGE') return props.cloudConnected ? openSaves('cloud') : close('storage')
   if (selected.value.primaryAction === 'RESTORE_AND_LAUNCH') return openSaves('cloud')
   if (selected.value.primaryAction === 'CHOOSE_PROGRESS') return openSaves()
   panel.value = null
@@ -323,21 +356,48 @@ function runPrimary(): void {
   emit('launch', selected.value.gameId)
 }
 
-function openSaves(tab: 'local' | 'cloud' = props.cloudConnected ? 'cloud' : 'local'): void {
+function openSaves(tab?: 'local' | 'cloud'): void {
   if (!selected.value) return
+  fromDetail = panel.value === '游戏详情'
   panel.value = null
-  initialTab.value = tab
+  initialTab.value = props.cloudConnected ? tab ?? rememberedTabs.get(selected.value.gameId) ?? 'cloud' : 'local'
   sound('confirm')
   page.value = 'saves'
   emit('openLocalSaves', selected.value.gameId)
 }
 
+function navigate(index: number): void {
+  if (!selected.value || index === currentPage.value || modalOpen.value || props.locked) return
+  if (page.value === 'saves') closeSaves(false)
+  if (index === 2) openSaves()
+  else showPanel(index === 1 ? '游戏记录' : null)
+}
+
+function shortcut(action: string): boolean {
+  if (modalOpen.value) return false
+  if (action === 'tab-prev' || action === 'tab-next') {
+    navigate((currentPage.value + (action === 'tab-prev' ? 2 : 1)) % pages.length)
+    return true
+  }
+  if (action === 'start' && !props.locked) {
+    returnToRecords = panel.value === '游戏记录'
+    focusedRecord = panelBody.value?.querySelector<HTMLElement>('[data-record]:focus')?.dataset.record ?? null
+    showPanel('后台任务')
+    return true
+  }
+  return false
+}
+
 function showPanel(title: typeof panel.value): void {
+  const restoring = !title && panel.value === '后台任务' && returnToRecords
+  if (restoring) title = '游戏记录'
   panel.value = title
   sound(title ? 'confirm' : 'back')
   nextTick(() => {
     if (!title) home.value?.focus({ preventScroll: true })
-    else focusPanelButton(panelBody.value?.querySelector<HTMLElement>('button[aria-current="true"]')
+    else focusPanelButton((restoring ? Array.from(panelBody.value?.querySelectorAll<HTMLElement>('[data-record]') ?? [])
+      .find(button => button.dataset.record === focusedRecord) : null)
+      ?? panelBody.value?.querySelector<HTMLElement>('button[aria-current="true"]')
       ?? panelBody.value?.querySelector<HTMLElement>('button:not(:disabled)'))
   })
 }
@@ -363,30 +423,33 @@ function handleHome(action: string): void {
     }
     return
   }
-  if (!selected.value && action === 'activate') close()
+  if (!selected.value && (action === 'activate' || action === 'back')) close()
   else if (action === 'activate') runPrimary()
-  else if (action === 'back') close()
+  else if (action === 'back') showPanel('返回桌面模式？')
   else if (!selected.value) return
   else if (action === 'backup') openSaves()
-  else if (action === 'edit' || action === 'start') showPanel('更多选项')
+  else if (action === 'edit') showPanel('更多选项')
   else if (action === 'select') showPanel('全部游戏')
   else if (action === 'up') showPanel('全部游戏')
   else if (action === 'down' && selected.value) showPanel('游戏详情')
-  else if (action === 'left' || action === 'tab-prev') move(-1)
-  else if (action === 'right' || action === 'tab-next') move(1)
+  else if (action === 'left') move(-1)
+  else if (action === 'right') move(1)
 }
 
-function closeSaves(): void {
+function closeSaves(restoreDetail = true): void {
   if (props.deleting) return
   sound('back')
   page.value = 'home'
   emit('closeSaves')
-  nextTick(() => home.value?.focus())
+  if (restoreDetail && fromDetail) {
+    showPanel('游戏详情')
+    nextTick(() => focusPanelButton(panelBody.value?.querySelector('[data-open-saves]')))
+  } else nextTick(() => home.value?.focus())
 }
 
-function close(): void {
+function close(target?: 'edit' | 'storage'): void {
   sound('back')
-  emit('close')
+  emit('close', selected.value?.gameId, target)
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -402,7 +465,12 @@ function onKeydown(event: KeyboardEvent): void {
     else if (key === 'escape') confirmRef.value?.handleAction('back')
     return
   }
-  if (page.value === 'saves') {
+  const shortcutAction = keyActions[event.key.toLowerCase()]
+  if (shortcutAction && !event.repeat && shortcut(shortcutAction)) {
+    event.preventDefault()
+    return
+  }
+  if (page.value === 'saves' && !panel.value) {
     if (event.key === 'Tab') { event.preventDefault(); savesRef.value?.handleAction(event.shiftKey ? 'up' : 'down'); return }
     if (!savesRef.value && event.key === 'Escape') {
       event.preventDefault()
@@ -437,6 +505,7 @@ function onKeydown(event: KeyboardEvent): void {
 const keyActions: Record<string, string> = {
   arrowleft: 'left', arrowright: 'right', arrowdown: 'down', arrowup: 'up',
   enter: 'activate', ' ': 'activate', escape: 'back', x: 'backup', y: 'edit', contextmenu: 'start',
+  q: 'tab-prev', e: 'tab-next', t: 'start',
 }
 
 function onGamepadInput(payload: { action?: string; name?: string }): void {
@@ -447,6 +516,7 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
     return
   }
   if (action === 'disconnected' || action === 'no-gamepad') {
+    if (gamepadName.value) showNotice('手柄已断开，可重新连接或使用键鼠')
     gamepadName.value = ''
     return
   }
@@ -454,12 +524,13 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
   if (props.blocked) return
   // While a game owns the controller, the launcher must not react to its ordinary
   // buttons (only connection state above remains live).
-  if (gameRunning.value || document.hidden) return
+  if (gameRunning.value || document.hidden || !document.hasFocus()) return
   if (props.pendingConfirm) {
     confirmRef.value?.handleAction(action)
     return
   }
-  if (page.value === 'saves') {
+  if (shortcut(action)) return
+  if (page.value === 'saves' && !panel.value) {
     if (!savesRef.value && action === 'back') closeSaves()
     else savesRef.value?.handleAction(action)
     return
@@ -489,13 +560,6 @@ watch(
   () => props.localSavesGame,
   (game) => {
     if (!game && page.value === 'saves' && !props.pendingConfirm) page.value = 'home'
-  },
-)
-
-watch(
-  () => props.pendingConfirm,
-  (confirm) => {
-    if (confirm) page.value = 'saves'
   },
 )
 
@@ -548,8 +612,7 @@ function lastPlayedText(value?: string | null): string {
 }
 
 function cloudLabel(game: BigPictureGame): string {
-  if (activeTasks.value.some(task => task.gameId === game.gameId && task.action === 'CLOUD_BACKUP')) return '云备份中'
-  if (!props.cloudConnected || game.cloudState === 'DISCONNECTED') return '云盘未连接'
+  if (!props.cloudConnected || game.cloudState === 'DISCONNECTED') return '网盘未连接'
   if (game.cloudState === 'AVAILABLE') return '有云备份'
   if (game.cloudState === 'NO_BACKUP') return '暂无云备份'
   return '云存档待检查'
@@ -557,37 +620,27 @@ function cloudLabel(game: BigPictureGame): string {
 
 const noticeText = ref('')
 let noticeTimer: ReturnType<typeof setTimeout> | undefined
-watch(() => props.notice, text => {
+function showNotice(text?: string | null): void {
   clearTimeout(noticeTimer)
   noticeText.value = text ?? ''
   noticeTimer = setTimeout(() => { noticeText.value = '' }, 7000)
-})
-onBeforeUnmount(() => clearTimeout(noticeTimer))
-const waiting = computed(() => activeTasks.value.find(task => task.state === 'WAITING_USER' && task.gameId === selected.value?.gameId))
-
-function taskTitle(task: TaskView): string {
-  if (task.state === 'WAITING_USER') return '需要确认'
-  if (task.action === 'CLOUD_BACKUP') return task.progress?.phase === 'VERIFYING' ? '正在校验上传' : '正在备份到云端'
-  if (task.action === 'RESTORE') return '正在恢复存档'
-  if (task.action === 'RESTORE_AND_LAUNCH') return '正在恢复并启动'
-  if (task.action === 'BACKUP') return '正在创建本地快照'
-  if (task.action === 'CLEAR_LOCAL') return '正在清空本地存档'
-  if (task.action === 'UNDO_CLEAR') return '正在撤销清空'
-  if (task.action === 'DELETE_GAME') return '正在删除游戏'
-  return '正在处理'
 }
+watch(() => props.notice, showNotice)
+onBeforeUnmount(() => clearTimeout(noticeTimer))
 
 function taskStatus(task: TaskView): string {
-  if (task.state === 'WAITING_USER') return '更多选项中继续核对'
+  if (canResumeTask(task)) return `按 ${glyphs.value.menu} 核对结果`
+  if (task.state === 'ROLLING_BACK') return '正在回滚'
+  if (task.state === 'ACCEPTED') return '等待开始'
   const phase = task.progress?.phase
   if (phase === 'UPLOADING') {
     const completed = task.progress?.completedBytes ?? 0
     const total = task.progress?.totalBytes ?? 0
-    return completed > 0 && total > 0 ? `上传中 ${Math.min(100, Math.round((completed / total) * 100))}%` : '上传中'
+    return completed > 0 && total > 0 ? `上传中 ${progressPercent(completed, total)}%` : '上传中'
   }
   if (phase === 'DOWNLOADING') return '下载中'
   if (phase === 'RESTORING') return '写入存档中'
-  if (phase === 'PACKING') return '准备中'
+  if (phase === 'PACKING') return '打包中'
   if (phase === 'VERIFYING') return '校验中'
   return '处理中'
 }
@@ -603,18 +656,21 @@ function taskStatus(task: TaskView): string {
       </Transition>
       <div class="bp-vignette"></div>
 
-      <div v-if="page === 'home'" ref="home" class="bp-home" tabindex="-1" :inert="Boolean(panel || pendingConfirm)">
-        <header class="bp-header">
+        <header class="bp-header" :inert="modalOpen || locked">
           <div class="bp-brand">
             <svg viewBox="0 0 32 24" fill="currentColor" aria-hidden="true">
               <path fill-rule="evenodd" d="M9 2.5c-3 0-5 2.2-6.1 6.2L.7 17.4c-.9 4.2 3.4 5.9 6.1 3.1l3.7-3.9h11l3.7 3.9c2.7 2.8 7 1.1 6.1-3.1l-2.2-8.7C28 4.7 26 2.5 23 2.5ZM8 6v3H5v2h3v3h2v-3h3V9h-3V6Zm15.7.1a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Zm-3.6 4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Z" />
             </svg>GameHub
           </div>
           <nav v-if="selected" class="bp-nav" aria-label="大屏模式">
-            <span aria-current="page">游戏</span>
-            <button type="button" @click="showPanel('游戏记录')">游戏记录</button>
-            <button v-if="cloudConnected" type="button" @click="openSaves('cloud')">云存档</button>
+            <kbd>{{ glyphs.prev }}</kbd>
+            <button v-for="(title, index) in pages" :key="title" type="button"
+              :aria-current="index === currentPage ? 'page' : undefined" @click="navigate(index)">{{ title }}</button>
+            <kbd>{{ glyphs.next }}</kbd>
           </nav>
+          <button class="bp-task-link" type="button" title="后台任务（手柄菜单键 / 键盘 T）" aria-keyshortcuts="T" @click="shortcut('start')">
+            <kbd aria-hidden="true">{{ glyphs.menu }}</kbd>后台任务<strong v-if="taskCount" :aria-label="`${taskCount} 项待处理`">{{ taskCount }}</strong>
+          </button>
           <div class="bp-tools">
             <span v-if="gamepadName" class="bp-pad" :title="gamepadName" aria-label="手柄已连接">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h10c2 0 3 2 4 6l1 5c.5 3-2 4-4 2l-3-3H9l-3 3c-2 2-4.5 1-4-2l1-5c1-4 2-6 4-6ZM6 10h4M8 8v4m8-1h.1m1.9-2h.1" /></svg>
@@ -623,10 +679,10 @@ function taskStatus(task: TaskView): string {
               <UiIcon :name="muted ? 'muted' : 'sound'" />
             </button>
             <time>{{ now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }}</time>
-            <img v-if="icon && selected" class="bp-icon" :src="icon" :alt="`${selected.name} 图标`" draggable="false" />
           </div>
         </header>
 
+      <div v-if="page === 'home'" ref="home" class="bp-home" tabindex="-1" :inert="Boolean(panel || pendingConfirm)">
         <main v-if="selected" class="bp-main">
           <div :key="selected.gameId" class="bp-identity" aria-live="polite">
             <template v-if="logo">
@@ -652,14 +708,14 @@ function taskStatus(task: TaskView): string {
             </button>
           </div>
         </main>
-        <main v-else class="bp-main"><h1 class="bp-title">游戏库是空的</h1><button class="bp-action" type="button" @click="close">返回桌面模式</button></main>
+        <main v-else class="bp-main"><h1 class="bp-title">游戏库是空的</h1><button class="bp-action" type="button" @click="close()">返回桌面模式</button></main>
 
-        <div v-if="cooldown" class="bp-taskbar" role="status"><strong>网盘限流</strong>{{ operation?.replace('网盘限流，', '') || '等待重试' }}</div>
-        <div v-else-if="focusedTask" class="bp-taskbar" role="status">
-          <strong>{{ taskTitle(focusedTask) }}</strong>{{ taskStatus(focusedTask) }}
+        <div v-if="panel !== '后台任务' && unresolved?.[0]" class="bp-taskbar" role="status"><span>{{ unresolved[0].name }}</span>按 {{ glyphs.menu }} 核对结果</div>
+        <div v-else-if="panel !== '后台任务' && focusedTask" class="bp-taskbar" role="status">
+          <strong>{{ taskLabel(focusedTask) }}</strong>{{ taskStatus(focusedTask) }}
           <span>{{ games.find(game => game.gameId === focusedTask!.gameId)?.name }}</span>
         </div>
-
+        <div v-else-if="cloudWait" class="bp-taskbar" role="status">{{ cloudWait }}</div>
         <div v-else-if="noticeText" class="bp-taskbar" role="status"><span>{{ noticeText }}</span></div>
         <footer v-if="selected" class="bp-footer">
           <div class="bp-rail-head">
@@ -682,7 +738,7 @@ function taskStatus(task: TaskView): string {
             <button type="button" @click="showPanel('游戏详情')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7" /></svg>游戏详情</button>
             <button type="button" @click="openSaves()"><i class="bp-key">{{ glyphs.x }}</i>管理存档</button>
             <button type="button" @click="showPanel('更多选项')"><i class="bp-key">{{ glyphs.y }}</i>更多选项</button>
-            <button type="button" @click="close"><i class="bp-key">{{ glyphs.b }}</i>退出大屏</button>
+            <button type="button" @click="showPanel('返回桌面模式？')"><i class="bp-key">{{ glyphs.b }}</i>退出大屏</button>
           </div>
         </footer>
       </div>
@@ -695,9 +751,28 @@ function taskStatus(task: TaskView): string {
             <span v-if="panel === '游戏记录' && totalSeconds">累计游玩　<strong>{{ formatPlaytime(totalSeconds) }}</strong></span>
           </header>
           <div class="bp-panel-scroll">
-          <template v-if="panel === '全部游戏' || panel === '游戏记录'">
+          <template v-if="panel === '返回桌面模式？'">
+            <button type="button" @click="showPanel(null)">留在大屏</button>
+            <button type="button" @click="close()">返回桌面模式</button>
+          </template>
+          <template v-else-if="panel === '后台任务'">
+            <p v-if="!tasks?.length && !unresolved?.length">暂无任务</p>
+            <template v-for="item in unresolved" :key="item.gameId">
+              <button type="button" :disabled="checkingReceipt" @click="emit('reconcile', item.gameId)">{{ item.name }} · 核对结果</button>
+              <p v-if="item.error" role="alert">{{ item.error }}</p>
+            </template>
+            <article v-for="task in orderedTasks" :key="task.taskId" class="bp-task">
+              <strong>{{ games.find(game => game.gameId === task.gameId)?.name ?? '已移出的游戏' }}</strong>
+              <TaskStrip :tasks="[task]" :action-busy-task-id="actionBusyTaskId" :action-errors="actionErrors"
+                :retry-launch-busy-id="retryLaunchBusyId" :launch-retried-ids="launchRetriedIds"
+                @resume="emit('resume', $event)" @cancel="emit('cancelTask', $event)"
+                @retry-launch="(taskId, gameId) => emit('retryLaunch', taskId, gameId)" @dismiss="emit('dismiss', $event)" />
+            </article>
+          </template>
+          <template v-else-if="panel === '全部游戏' || panel === '游戏记录'">
             <p v-if="panel === '游戏记录' && !records.length" class="bp-no-play">从 GameHub 启动游戏后，这里会显示每款游戏的累计时长。</p>
             <button v-for="game in panel === '全部游戏' ? games : records" :key="game.gameId" type="button"
+              :data-record="game.gameId"
               class="bp-library-item" :aria-current="game.gameId === selected?.gameId ? 'true' : undefined" @click="choose(game)">
               <span class="bp-thumb">
                 <img v-if="cover(game) || game.iconUrl" :src="cover(game) || game.iconUrl || undefined" :class="{ 'icon-only': !cover(game) }" loading="lazy" alt="" />
@@ -714,15 +789,10 @@ function taskStatus(task: TaskView): string {
             </button>
           </template>
           <template v-else-if="selected">
-            <div v-if="panel === '游戏详情' || waiting" class="bp-game-summary">
+            <div class="bp-game-summary">
               <img v-if="cover(selected)" :src="cover(selected)" alt="" />
               <strong>{{ selected.name }}</strong>
             </div>
-            <template v-if="waiting && panel === '更多选项'">
-              <p>{{ waiting.error?.message }}</p>
-              <button type="button" @click="emit('resume', waiting.taskId); showPanel(null)">继续核对</button>
-              <button type="button" @click="emit('cancelTask', waiting.taskId); showPanel(null)">取消任务</button>
-            </template>
             <template v-if="panel === '游戏详情'">
               <dl class="bp-stats">
                 <dt>累计游玩</dt><dd>{{ formatPlaytime(selected.playtimeSeconds) }}</dd>
@@ -731,15 +801,17 @@ function taskStatus(task: TaskView): string {
                 <template v-if="selected.cloudLatestBackupAt"><dt>最近云备份</dt><dd>{{ formatDateTime(selected.cloudLatestBackupAt) }}</dd></template>
               </dl>
               <button v-if="!['RESTORE_AND_LAUNCH', 'CHOOSE_PROGRESS'].includes(selected.primaryAction)" type="button" :disabled="!primary.enabled" @click="runPrimary">{{ primary.label }}<UiIcon name="play" /></button>
-              <button type="button" @click="openSaves()">管理存档<UiIcon name="drive" /></button>
+              <button type="button" data-open-saves @click="openSaves()">管理存档<UiIcon name="drive" /></button>
             </template>
             <template v-else>
-              <button type="button" @click="showPanel('游戏记录')">游戏记录<UiIcon name="chart" /></button>
+              <AutoBackupToggle :game-id="selected.gameId" :connected="cloudConnected" controller />
               <button type="button" @click="toggleMuted">{{ muted ? '开启界面音效' : '关闭界面音效' }}<UiIcon :name="muted ? 'muted' : 'sound'" /></button>
+              <button v-if="!cloudConnected" type="button" @click="close('storage')">返回桌面连接网盘</button>
+              <button v-if="selected.allowedActions.includes('EDIT')" type="button" @click="close('edit')">返回桌面编辑此游戏</button>
             </template>
           </template>
           </div>
-          <button class="bp-return" type="button" @click="showPanel(null)"><i class="bp-key">{{ glyphs.b }}</i>返回</button>
+          <button v-if="panel !== '返回桌面模式？'" class="bp-return" type="button" @click="showPanel(null)"><i class="bp-key">{{ glyphs.b }}</i>返回</button>
         </section>
       </div>
 
@@ -750,10 +822,14 @@ function taskStatus(task: TaskView): string {
         :view="localSavesView"
         :initial-tab="initialTab"
         :logo="logo"
-        :inert="Boolean(pendingConfirm)"
+        :inert="Boolean(pendingConfirm || panel)"
+        :cloud-wait="cloudWait"
+        :version-keys="versionKeys"
+        @tab="rememberedTabs.set(localSavesGame!.gameId, $event)"
         :cloud-connected="Boolean(cloudConnected)"
         :action-error="localActionError ?? null"
         :operation="operation"
+        :locked="locked"
         :task="activeTasks.find(task => task.gameId === localSavesGame?.gameId)"
         :glyphs="glyphs"
         @close="closeSaves"
@@ -772,7 +848,7 @@ function taskStatus(task: TaskView): string {
         @delete-cloud="(id) => emit('deleteCloud', id)"
       />
       <div v-else-if="page === 'saves'" class="bp-saves-loading">
-        正在准备存档列表… <button type="button" @click="closeSaves">返回</button>
+        正在准备存档列表… <button type="button" @click="closeSaves()">返回</button>
       </div>
 
       <BigPictureConfirm
@@ -781,6 +857,7 @@ function taskStatus(task: TaskView): string {
         :plan="pendingConfirm.plan"
         :game-name="pendingConfirm.request.gameName"
         :busy="Boolean(confirmBusy)"
+        :waiting="confirmWaiting"
         :error="confirmError ?? null"
         :can-replan="Boolean(confirmCanReplan)"
         :glyphs="glyphs"
@@ -828,7 +905,7 @@ function taskStatus(task: TaskView): string {
   background: linear-gradient(90deg,#041019c9, #07101970 33%,#050d16d6 64%), linear-gradient(0deg,#060c13f7,transparent 65%,#03090db0);
 }
 .bp-home, .bp-overlay { font-size: max(14px,calc(24 * var(--u))); text-shadow: 0 2px 9px #0009; outline: none; }
-.bp-home button, .bp-panel button {
+.bp-header button, .bp-home button, .bp-panel button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -844,22 +921,25 @@ function taskStatus(task: TaskView): string {
 .bp-home button:focus-visible, .bp-panel button:focus-visible { outline: max(2px, calc(3 * var(--u))) solid var(--mint); outline-offset: calc(6 * var(--u)); }
 .bp-home button:hover { color: var(--mint); }
 .bp-home button:disabled, .bp-panel button:disabled { opacity: .64; cursor: default; }
-.bp-home svg, .bp-panel svg { width: 1.12em; height: 1.12em; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.bp-header svg, .bp-home svg, .bp-panel svg { width: 1.12em; height: 1.12em; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .bp-header, .bp-brand, .bp-nav, .bp-tools, .bp-pad, .bp-actions, .bp-subtitle, .bp-subtitle span, .bp-rail-head, .bp-hints, .bp-caption, .bp-taskbar { display: flex; align-items: center; }
 .bp-header, .bp-main, .bp-footer { position: absolute; left: var(--edge); right: var(--edge); }
-.bp-header { top: 6.85%; transform: translateY(-50%); font-size: calc(26 * var(--u)); }
+.bp-header { top: 6.85%; z-index: 6; transform: translateY(-50%); font-size: max(13px,calc(26 * var(--u))); text-shadow: 0 2px 9px #0009; }
+.bp-header button:hover, .bp-header button:focus-visible { color: var(--mint); }
+.bp-header kbd { font: 600 .65em system-ui; color: #dce9ec; border: 1px solid #ffffff61; padding: .1em .45em; border-radius: .38em; }
+.bp-header .bp-task-link { margin-left: auto; gap: .55em; }
+.bp-task-link strong { min-width: 1.6em; padding: 0 .4em; border-radius: 1em; background: var(--mint); color: #092021; font-size: .78em; line-height: 1.6; font-variant-numeric: tabular-nums; }
 .bp-brand { gap: calc(13 * var(--u)); font-size: calc(33 * var(--u)); font-weight: 750; letter-spacing: -.045em; }
 .bp-brand svg { width: calc(48 * var(--u)); height: calc(36 * var(--u)); color: var(--mint); fill: currentColor; stroke: none; }
 .bp-nav { gap: calc(46 * var(--u)); margin-left: calc(38 * var(--u)); color: #e0e6e7d6; }
 .bp-nav::before { content: ''; height: 1em; width: 1px; background: #ffffff47; }
-.bp-nav span { position: relative; color: white; font-weight: 650; }
-.bp-nav span::after { content: ''; position: absolute; bottom: -.55em; left: 20%; width: 60%; height: max(2px, .14em); border-radius: 1em; background: var(--mint); box-shadow: 0 0 .55em #98ffdd69; }
+.bp-nav button[aria-current] { position: relative; color: white; font-weight: 650; }
+.bp-nav button[aria-current]::after { content: ''; position: absolute; bottom: -.55em; left: 20%; width: 60%; height: max(2px, .14em); border-radius: 1em; background: var(--mint); box-shadow: 0 0 .55em #98ffdd69; }
 .bp-tools { margin-left: auto; gap: calc(32 * var(--u)); font-size: calc(31 * var(--u)); font-variant-numeric: tabular-nums; }
 .bp-tools button { width: 1.5em; height: 1.5em; border-radius: 50%; }
 .bp-tools button:hover { background: #ffffff21; }
 .bp-pad { gap: .35em; }
 .bp-pad::after, .bp-live { content: ''; width: .32em; height: .32em; border-radius: 50%; background: var(--mint); box-shadow: 0 0 .5em #93ffda8c; }
-.bp-icon { width: calc(56 * var(--u)); aspect-ratio: 1; object-fit: cover; border-radius: 50%; background: #ffffff1c; box-shadow: 0 0 0 1px #ffffff42; }
 
 .bp-main { bottom: 41.3%; }
 .bp-identity { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; height: calc(218 * var(--u)); animation: bp-reveal 280ms ease-out both; }
@@ -934,7 +1014,15 @@ function taskStatus(task: TaskView): string {
 .bp-panel-head span { font-size: .85em; color: #adc0cb; }
 .bp-panel-head strong, .bp-library-line svg { color: var(--mint); }
 .bp-panel-scroll { overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; padding: .5em 0; }
-.bp-overlay.is-chart { justify-content: center; padding: 0; background: #020915a3; backdrop-filter: blur(12px); }
+.bp-overlay { z-index: 7; }
+.bp-overlay.is-chart { z-index: 4; justify-content: center; padding: 10vh 0 0; background: #020915a3; backdrop-filter: blur(12px); }
+.bp-panel[aria-label="后台任务"] { width: min(86vw, calc(920 * var(--u))); }
+.bp-task { padding: .7em .3em; }
+.bp-task > strong { color: var(--mint); }
+.bp-task :deep(.task-strip) { margin-top: .55em; }
+.bp-task :deep(.task-strip-row) { flex-wrap: wrap; padding: .75em; font-size: .86em; }
+.bp-task :deep(.task-strip-row *) { font-size: inherit; }
+.bp-task :deep(button:focus) { outline: 2px solid var(--mint); }
 .bp-chart { width: min(88vw, calc(1040 * var(--u))); }
 .bp-chart .bp-bar { height: .52em; margin: .1em 0; }
 .bp-chart .bp-thumb { width: 6em; height: 3.6em; }

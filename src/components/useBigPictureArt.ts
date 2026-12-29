@@ -58,7 +58,7 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
     const urls = new Set<string>()
     for (const game of nearby.value) {
       const art = media.get(game.gameId)
-      for (const url of [art?.backdropUrl, art?.coverUrl, art?.logoUrl, game.posterUrl, art?.posterUrl, game.iconUrl]) {
+      for (const url of [art?.backdropUrl, art?.coverUrl, art?.logoUrl, game.posterUrl, art?.posterUrl]) {
         if (url) urls.add(url)
       }
     }
@@ -86,7 +86,6 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
     return ready(art?.coverUrl) ?? ready(game.posterUrl) ?? ready(art?.posterUrl) ?? ready(art?.backdropUrl)
   }
   const logo = computed(() => ready(media.get(selected.value?.gameId ?? '')?.logoUrl))
-  const icon = computed(() => ready(selected.value?.iconUrl))
   const backdrop = shallowRef({ url: '', position: 'center' })
   watchEffect(() => {
     const game = selected.value
@@ -100,5 +99,5 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
     const position = focus && url === game?.posterUrl ? `${focus.x * 100}% ${focus.y * 100}%` : 'center'
     backdrop.value = { url: url || '', position }
   })
-  return { logo, icon, backdrop, cover }
+  return { logo, backdrop, cover }
 }

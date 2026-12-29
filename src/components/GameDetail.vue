@@ -28,6 +28,7 @@ const props = defineProps<{
   cloudLoading?: boolean
   cloudError?: string | null
   operation?: string
+  busyLabel?: string
   activeTask?: TaskView | null
 }>()
 
@@ -60,7 +61,7 @@ const labels: Record<PrimaryAction, string> = {
   LAUNCH: '开始游戏',
   LAUNCH_ONLY: '开始游戏',
   START_NEW: '开始新游戏',
-  RESTORE_AND_LAUNCH: '恢复并启动',
+  RESTORE_AND_LAUNCH: '选择存档',
   RELINK: '重新关联',
   RUNNING: '运行中',
   CHOOSE_PROGRESS: '选择进度',
@@ -68,32 +69,31 @@ const labels: Record<PrimaryAction, string> = {
   CONNECT_STORAGE: '重新连接网盘',
 }
 
-const primaryLabel = computed(() =>
-  props.game.primaryAction === 'RUNNING' && props.game.processState === 'UNKNOWN'
-    ? '运行状态待确认'
-    : labels[props.game.primaryAction],
-)
+const primaryLabel = computed(() => {
+  if (props.busyLabel) return props.busyLabel
+  if (props.game.primaryAction === 'CONNECT_STORAGE' && connected.value) return '查看备份'
+  if (props.game.processState === 'UNKNOWN') return '运行状态待确认'
+  return labels[props.game.primaryAction]
+})
 const primaryDisabled = computed(
   () =>
     props.game.primaryAction === 'RUNNING' ||
-    Boolean(props.activeTask) ||
+    Boolean(props.activeTask || props.busyLabel) ||
     !allows(props.game.primaryAction),
 )
 
 const primaryNote = computed(() => {
   switch (props.game.primaryAction) {
     case 'RUNNING':
-      return props.game.processState === 'UNKNOWN'
-        ? '无法确认游戏是否已退出，请先检查运行状态；GameHub 不会自动结束进程'
-        : '游戏正在运行'
+      return props.game.processState === 'UNKNOWN' ? '请确认游戏已退出' : ''
     case 'CHOOSE_PROGRESS':
-      return '本地与云端进度不同，需要你选择要使用的版本'
+      return '本地与云端进度不同，请选择版本'
     case 'CHECK_PATH':
-      return '曾经有进度但当前找不到，需要检查存档位置'
+      return '未找到原存档，请检查存档位置'
     case 'RESTORE_AND_LAUNCH':
-      return '先从云端恢复并核对，再启动游戏'
+      return '选中版本后可预览文件变化'
     case 'CONNECT_STORAGE':
-      return '存档仅在云端，重新连接网盘后才能恢复'
+      return connected.value ? '未找到当前进度，请查看可用备份' : '未找到当前进度，可连接网盘或查看本地快照'
     case 'START_NEW':
       return '本地存档已清空，可以从头开始'
     case 'RELINK':
@@ -106,11 +106,11 @@ const primaryNote = computed(() => {
 const localProgressText = computed(() => {
   switch (props.game.saveState) {
     case 'NOT_CONFIGURED':
-      return '仅启动，未管理存档'
+      return '未配置存档位置'
     case 'LOCAL':
-      return `已登记 ${props.game.roots.length} 个位置`
+      return `${props.game.roots.length} 个位置`
     case 'NEW_GAME':
-      return '已主动清空，等待开始新游戏'
+      return '已清空'
     case 'OFFLOADED':
       return '仅云端保留'
     case 'MISSING':
@@ -151,9 +151,6 @@ const latestCloudBackupAt = computed(() => {
 const backupTimeText = computed(() =>
   latestCloudBackupAt.value ? formatDateTime(latestCloudBackupAt.value) : '尚无备份',
 )
-const backupTimeHint = computed(() =>
-  latestCloudBackupAt.value ? '最近一次成功校验的云端备份' : '首次云端备份后显示',
-)
 const playtimeText = computed(() => formatPlaytime(props.game.playtimeSeconds ?? 0))
 const playtimeHint = computed(() =>
   props.game.lastPlayedAt
@@ -161,34 +158,11 @@ const playtimeHint = computed(() =>
     : '从 GameHub 启动后开始统计',
 )
 
-const TRANSFER_TEXT: Record<string, string> = {
-  BACKUP: '备份中',
-  CLOUD_BACKUP: '上传中',
-  RESTORE: '恢复中',
-  RESTORE_AND_LAUNCH: '恢复中',
-  CLEAR_LOCAL: '清空中',
-  UNDO_CLEAR: '撤销中',
-  DELETE_GAME: '删除中',
-}
-const transferText = computed(() => {
-  const task = props.activeTask
-  if (!task) return '空闲'
-  if (task.state === 'WAITING_USER') return '等待核对'
-  return TRANSFER_TEXT[task.action] ?? '处理中'
-})
-const transferHint = computed(() => {
-  const task = props.activeTask
-  if (!task) return '没有进行中的任务'
-  if (task.state === 'WAITING_USER') return '稍后继续只读核对'
-  if (task.action === 'CLOUD_BACKUP') return '正在上传并校验存档，请稍候…'
-  return '正在执行，请稍候…'
-})
-
 const localSavesSummary = computed(() => {
   if (props.localSavesError) return '快照读取失败'
   if (props.localSavesLoading && !props.localSavesLoaded) return '正在读取…'
   if (!props.localSavesLoaded || !props.game.roots.length) return ''
-  return props.snapshots?.length ? `${props.snapshots.length} 个本地快照` : ''
+  return props.snapshots?.length ? `${props.snapshots.length} 份快照` : ''
 })
 
 const glyph = computed(() => Array.from(props.game.name.trim())[0] ?? 'G')
@@ -204,7 +178,8 @@ function onPrimary(): void {
     return
   }
   if (action === 'CONNECT_STORAGE') {
-    emit('openStorage')
+    if (connected.value) emit('openLocalSaves', props.game.gameId)
+    else emit('openStorage')
     return
   }
   if (action === 'RESTORE_AND_LAUNCH' || action === 'CHOOSE_PROGRESS') {
@@ -365,8 +340,7 @@ function pick(action: 'edit' | 'location' | 'unlink' | 'delete'): void {
       <section class="recent-backups" aria-label="最近云备份">
         <div class="recent-heading">
           <h2>最近云备份</h2>
-          <span v-if="operation">{{ operation }}</span>
-          <span v-else-if="activeTask" data-testid="transfer-status" :title="transferHint">{{ transferText }}</span>
+          <span v-if="operation && operation !== busyLabel">{{ operation }}</span>
           <div v-if="connected" class="recent-actions">
             <button type="button" class="btn btn-quiet" :disabled="cloudLoading || Boolean(operation)" title="刷新云端列表" aria-label="刷新云端列表" @click="emit('refreshCloud', game.gameId)"><UiIcon name="refresh" :class="{ rotating: cloudLoading }" /></button>
             <button v-if="allows('CLOUD_BACKUP')" class="btn btn-secondary" type="button" :disabled="Boolean(operation || activeTask)" data-testid="quick-cloud-backup" @click="emit('cloudBackup', game.gameId)"><UiIcon name="upload" />立即备份</button>
@@ -382,11 +356,11 @@ function pick(action: 'edit' | 'location' | 'unlink' | 'delete'): void {
           </div>
         </template>
         <div v-else-if="latestCloudBackupAt" class="recent-line summary-line">
-          <span><UiIcon name="saved" /><time data-testid="backup-time">{{ backupTimeText }}</time><span class="summary-caption">{{ backupTimeHint }}</span></span>
+          <span><UiIcon name="saved" /><time data-testid="backup-time">{{ backupTimeText }}</time><span class="summary-caption">最近已校验</span></span>
           <button v-if="connected" class="btn btn-quiet" type="button" @click="emit('openLocalSaves', game.gameId)">查看历史<UiIcon name="chevron" /></button>
         </div>
-        <div v-else class="recent-placeholder"><UiIcon name="cloud" />{{ cloudLoading ? '正在读取云端列表…' : !connected ? '连接网盘后可在这里查看云端备份' : cloudLoaded || game.cloudState === 'NO_BACKUP' ? '还没有云备份' : cloudText }}
-          <button v-if="connected && !cloudLoaded && !cloudLoading && game.cloudState === 'UNKNOWN'" type="button" class="text-button" @click="emit('refreshCloud', game.gameId)">读取云端记录</button>
+        <div v-else-if="!cloudError" class="recent-placeholder"><UiIcon name="cloud" />{{ cloudLoading ? '正在读取…' : !connected ? '连接网盘后可查看备份' : cloudLoaded || game.cloudState === 'NO_BACKUP' ? '暂无云备份' : cloudText }}
+          <button v-if="connected && !cloudLoaded && !cloudLoading && game.cloudState === 'UNKNOWN'" type="button" class="text-button" :disabled="Boolean(operation)" @click="emit('refreshCloud', game.gameId)">查看云备份</button>
         </div>
       </section>
     </section>

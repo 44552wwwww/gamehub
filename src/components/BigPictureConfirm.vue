@@ -8,12 +8,13 @@ import {
   isDangerAction,
   submitLabel,
 } from '../state/actions'
-import { formatBytes } from '../utils/format'
+import { formatBytes, formatDateTime } from '../utils/format'
 
 const props = defineProps<{
   plan: PlanActionResult
   gameName: string
   busy: boolean
+  waiting?: boolean
   error: string | null
   canReplan: boolean
   glyphs: { a: string; b: string; x: string; y: string }
@@ -31,9 +32,10 @@ const focus = ref(0)
 
 const entries = computed(() => confirmationEntries(props.plan.requiredConfirmations))
 const satisfied = computed(() => confirmationsMatch(props.plan.requiredConfirmations, checked.value))
-const label = computed(() => actionLabel(props.plan.action, props.plan.bindingId))
+const label = computed(() => actionLabel(props.plan.action))
 const danger = computed(() => isDangerAction(props.plan.action))
 const preview = computed(() => props.plan.restorePreview)
+const target = computed(() => props.plan.snapshot ?? props.plan.recovery)
 
 interface Choice {
   key: string
@@ -57,11 +59,11 @@ const choices = computed<Choice[]>(() => {
     },
   }))
   list.push({ key: 'cancel', label: '取消', disabled: props.busy, run: () => emit('cancel') })
-  if (props.canReplan) list.push({ key: 'replan', label: '重新预检', disabled: props.busy, run: () => emit('replan') })
+  if (props.canReplan) list.push({ key: 'replan', label: '重新预检', disabled: props.busy || props.waiting, run: () => emit('replan') })
   list.push({
     key: 'confirm',
     label: props.busy ? '正在提交…' : submitLabel(props.plan.action),
-    disabled: props.busy || !satisfied.value,
+    disabled: props.busy || props.waiting || props.canReplan || !satisfied.value,
     run: () => emit('confirm', [...props.plan.requiredConfirmations]),
   })
   return list
@@ -121,6 +123,10 @@ defineExpose({ handleAction })
         </div>
       </div>
 
+      <p v-if="target" class="bp-target">
+        {{ plan.recovery ? '清空前副本' : plan.bindingId ? '云端备份' : '本地快照' }} · {{ formatDateTime(target.createdAt) }}
+        · {{ formatBytes(target.totalBytes) }} · {{ target.fileCount }} 个文件
+      </p>
       <p class="bp-confirm-message">{{ plan.message }}</p>
 
       <div v-if="preview" class="bp-confirm-preview">
@@ -128,7 +134,7 @@ defineExpose({ handleAction })
         <span>替换 <strong>{{ preview.replaceFiles }}</strong></span>
         <span>删除 <strong class="bp-count-delete">{{ preview.deleteFiles }}</strong></span>
         <span>相同 <strong>{{ preview.unchangedFiles }}</strong></span>
-        <small>将写入 {{ formatBytes(preview.restoreBytes) }} · 将删除 {{ formatBytes(preview.deleteBytes) }}</small>
+        <small>写入 {{ formatBytes(preview.restoreBytes) }} · 删除 {{ formatBytes(preview.deleteBytes) }}</small>
       </div>
 
       <div class="bp-confirm-choices">
@@ -161,6 +167,7 @@ defineExpose({ handleAction })
 </template>
 
 <style scoped>
+.bp-target { margin-top: 1em; color: var(--mint); font-size: calc(17 * var(--tv)); }
 .bp-confirm-backdrop { position: absolute; z-index: 8; inset: 0; display: grid; place-items: center; padding: calc(28 * var(--tv)); background: rgba(2, 8, 17, 0.78); backdrop-filter: blur(calc(12 * var(--tv))); }
 .bp-confirm { width: min(calc(720 * var(--tv)), 100%); max-height: calc(100vh - 56 * var(--tv)); overflow-y: auto; padding: calc(28 * var(--tv)) calc(30 * var(--tv)) calc(22 * var(--tv)); border: 1px solid rgba(148, 193, 245, 0.24); border-radius: calc(24 * var(--tv)); background: #101a28; box-shadow: 0 calc(30 * var(--tv)) calc(90 * var(--tv)) rgba(0, 0, 0, 0.45); color: #edf6ff; }
 .bp-confirm-top { display: flex; align-items: center; gap: calc(14 * var(--tv)); }

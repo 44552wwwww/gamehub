@@ -54,6 +54,21 @@ function bootstrap(games: GameSummary[]): Bootstrap {
 }
 
 describe('library 状态容器', () => {
+  it.each(['移出列表', '新详情已返回'])('迟到的旧详情不能覆盖当前状态：%s', async scenario => {
+    let finish!: (value: { game: GameDetail }) => void
+    const first = new Promise<{ game: GameDetail }>(resolve => { finish = resolve })
+    const getGame = vi.fn(async () => ({ game: detail('g1', '新版') })).mockReturnValueOnce(first)
+    const store = createLibraryStore({ getBootstrap: async () => bootstrap([summary('g1', '旧版')]), getGame })
+    await store.load()
+    const reading = store.ensureDetail('g1')
+    if (scenario === '移出列表') store.forgetGame('g1')
+    else await store.refreshGame('g1')
+    finish({ game: detail('g1', '旧版') })
+    await reading
+    expect(store.state.detailsById.g1?.name).toBe(scenario === '移出列表' ? undefined : '新版')
+    expect(store.state.gameOrder).toEqual(scenario === '移出列表' ? [] : ['g1'])
+  })
+
   it('加载后默认选中登记顺序第一条，且按 gameId 保持详情', async () => {
     const g1 = summary('g1', '雾谷纪行')
     const g2 = summary('g2', '旧港来信')

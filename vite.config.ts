@@ -28,7 +28,7 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary'],
-      include: ['src/ipc/client.ts', 'src/state/library.ts', 'src/state/tasks.ts'],
+      include: ['src/ipc/client.ts', 'src/state/library.ts', 'src/state/tasks.ts', 'src/state/submission.ts'],
     },
   },
 })

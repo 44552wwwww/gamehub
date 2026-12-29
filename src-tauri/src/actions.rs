@@ -247,10 +247,25 @@ fn lock_service(service: &Arc<Mutex<AppService>>) -> AppResult<MutexGuard<'_, Ap
 pub(crate) fn task_busy_error(task_id: &str) -> ApiError {
     api_error(
         jobs::ERR_TASK_BUSY,
-        format!("已有未完成任务 {task_id}，请等待它结束（首版同一时间只执行一个重任务）"),
+        "请先处理未完成的任务",
         "WAIT_OR_VIEW_TASK",
     )
     .with_task_id(Some(task_id.to_owned()))
+}
+
+fn display_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let units = ["KiB", "MiB", "GiB", "TiB"];
+    let mut size = bytes as f64 / 1024.0;
+    let mut index = 0;
+    while size >= 1024.0 && index + 1 < units.len() {
+        size /= 1024.0;
+        index += 1;
+    }
+    let precision = if size >= 100.0 { 0 } else { 2 };
+    format!("{size:.precision$} {}", units[index])
 }
 
 fn disabled_action_error(action: JobAction) -> ApiError {
@@ -271,7 +286,7 @@ fn disabled_action_error(action: JobAction) -> ApiError {
 fn offload_removed_error() -> ApiError {
     api_error(
         ERR_OFFLOAD_REMOVED,
-        "OFFLOAD 已移除：GameHub 不再执行“上传后删除本地存档”。请重新预检 CLOUD_BACKUP（上传云备份，保留本地）；本次没有创建计划、没有删除或改动任何本地/云端文件",
+        "已停用“上传后删除本地存档”。请改用云备份，本地存档会保留。",
         "REPLAN",
     )
 }
@@ -279,7 +294,7 @@ fn offload_removed_error() -> ApiError {
 fn not_configured_error() -> ApiError {
     api_error(
         "SAVE_NOT_CONFIGURED",
-        "尚未登记这个游戏的存档位置，无法进行本地存档操作",
+        "请先在“编辑游戏”中添加存档位置",
         "EDIT_GAME",
     )
 }
@@ -1055,7 +1070,7 @@ fn plan_cloud_restore_action(
     {
         return Err(api_error(
             "GAME_MISSING",
-            "找不到可启动的已登记程序，无法生成“恢复并启动”计划；可以先只做 RESTORE，或重新关联程序",
+            "找不到游戏程序，请重新关联或选择仅恢复存档",
             "RELINK_PROGRAM",
         ));
     }
@@ -1077,13 +1092,7 @@ fn plan_cloud_restore_action(
     match store.create_plan(plan_input, now) {
         Ok(plan) => Ok(PlanActionView {
             plan,
-            message: format!(
-                "云端快照已从网盘独立完整回读并逐文件校验。差异预览：新建 {}、替换 {}、仅删除 {} 个快照外文件（本次不删除其它文件），{} 个文件相同；确认后才写入本地存档",
-                preview.create_files,
-                preview.replace_files,
-                preview.delete_files,
-                preview.unchanged_files
-            ),
+            message: "云端备份已通过校验。".to_owned(),
             restore_preview: Some(preview),
             snapshot: Some(info),
             recovery: None,
@@ -1264,9 +1273,9 @@ impl ActionPreflight {
                 Ok(PlanActionView {
                     plan,
                     message: format!(
-                        "将把当前 {} 个存档文件（{} 字节）打包为本机受管快照（本地快照，不上传云端）；确认后开始",
+                        "将 {} 个文件（{}）备份到本机，不上传网盘。",
                         scanned.files.len(),
-                        scanned.total_bytes
+                        display_size(scanned.total_bytes)
                     ),
                     restore_preview: None,
                     snapshot: None,
@@ -1315,7 +1324,7 @@ impl ActionPreflight {
                 {
                     return Err(api_error(
                         "GAME_MISSING",
-                        "找不到可启动的已登记程序，无法生成“恢复并启动”计划；可以先只做 RESTORE，或重新关联程序",
+                        "找不到游戏程序，请重新关联或选择仅恢复存档",
                         "RELINK_PROGRAM",
                     ));
                 }
@@ -1329,13 +1338,7 @@ impl ActionPreflight {
                 match store.create_plan(plan_input, now) {
                     Ok(plan) => Ok(PlanActionView {
                         plan,
-                        message: format!(
-                            "差异预览已生成：新建 {}、替换 {}、只删除 {} 个快照外文件（本次不删除其它文件），{} 个文件相同；确认后才写入本地存档",
-                            preview.create_files,
-                            preview.replace_files,
-                            preview.delete_files,
-                            preview.unchanged_files
-                        ),
+                        message: "请核对本地文件变化。".to_owned(),
                         restore_preview: Some(preview),
                         snapshot: Some(info),
                         recovery: None,
@@ -1362,9 +1365,9 @@ impl ActionPreflight {
                 Ok(PlanActionView {
                     plan,
                     message: format!(
-                        "将先把 {} 个文件（{} 字节）备份到本机可撤销恢复区并校验，然后才清空登记存档；确认后开始",
+                        "将清空 {} 个文件（{}）。清空前会在本机保存并校验副本，可撤销。",
                         scanned.files.len(),
-                        scanned.total_bytes
+                        display_size(scanned.total_bytes)
                     ),
                     restore_preview: None,
                     snapshot: None,
@@ -1403,11 +1406,7 @@ impl ActionPreflight {
                 let plan = store.create_plan(plan_input, now)?;
                 Ok(PlanActionView {
                     plan,
-                    message: format!(
-                        "将用清空前的恢复包恢复 {} 个文件（{} 字节），并把本地进度状态写回 LOCAL；确认后开始",
-                        bundle.record.files.len(),
-                        bundle.record.total_bytes
-                    ),
+                    message: "将本地存档还原到清空前的状态。".to_owned(),
                     restore_preview: None,
                     snapshot: None,
                     recovery: Some(recovery_item(&game_id, &bundle)),
@@ -1468,9 +1467,9 @@ impl ActionPreflight {
                 Ok(PlanActionView {
                     plan,
                     message: format!(
-                        "将把当前 {} 个存档文件（{} 字节）打包并上传到「{}」，再用全新连接完整回读、校验大小与摘要并逐文件隔离解包核对；全部通过后才记录云端快照，本地存档保持不动。确认后开始",
+                        "将 {} 个文件（{}）上传至「{}」并校验，保留本地存档。",
                         scanned.files.len(),
-                        scanned.total_bytes,
+                        display_size(scanned.total_bytes),
                         binding.label
                     ),
                     restore_preview: None,
@@ -1498,8 +1497,8 @@ impl ActionPreflight {
                 Ok(PlanActionView {
                     plan,
                     message: format!(
-                        "删除游戏：将处理 {} 个文件（{} 字节，模式 {}）。本地快照、清空恢复包与云端数据会保留；确认后开始",
-                        preview.total_files, preview.total_bytes, preview.install_handled_by
+                        "涉及 {} 个文件（{}），保留云端备份、本地快照和清空前副本。",
+                        preview.total_files, display_size(preview.total_bytes)
                     ),
                     restore_preview: None,
                     snapshot: None,
@@ -1637,7 +1636,7 @@ impl AppService {
                 {
                     return Err(api_error(
                         "GAME_MISSING",
-                        "预检之后已登记程序不可用，无法执行“恢复并启动”；请重新关联程序或只做 RESTORE",
+                        "游戏程序已不可用，请重新关联或选择仅恢复存档",
                         "RELINK_PROGRAM",
                     ));
                 }
@@ -1729,21 +1728,21 @@ impl AppService {
             .with_task_id(Some(input.task_id.clone()))),
             TaskState::Accepted | TaskState::Running | TaskState::RollingBack => {
                 Err(cannot_cancel(
-                    "任务正在执行（可能已有步骤在写入文件），不能安全取消；请等待步骤结果",
+                    "任务正在执行，请等待结果",
                 ))
             }
             TaskState::WaitingUser => Err(cannot_cancel(
-                "任务有待回滚内容或已完成但未写回的本地状态，不能取消；请先用 resumeTask 核对完成",
+                "本地状态尚未更新完成，请继续核对",
             )),
             TaskState::Checking => {
                 if has_open_step {
                     return Err(cannot_cancel(
-                        "任务存在“意图已记录、结果未确认”的步骤，必须先用 resumeTask 核对；不会把它标成已取消",
+                        "上次操作结果未知，请继续核对",
                     ));
                 }
                 if !log.steps.is_empty() {
                     return Err(cannot_cancel(
-                        "任务已有完成或已记录的步骤（文件可能已被清空/恢复/撤销，或还有状态待写回），不能取消；请用 resumeTask 核对并完成剩余安全步骤",
+                        "任务已执行部分步骤，请继续核对",
                     ));
                 }
                 let event =
@@ -2056,7 +2055,7 @@ fn state_persist_error(error: &ApiError) -> ApiError {
     api_error(
         ERR_STATE_PERSIST_FAILED,
         format!(
-            "存档文件操作已完成，但把游戏状态写入本地库失败（{}）；不会把任务标成成功。请修复磁盘或权限后恢复任务",
+            "存档文件已处理，但游戏状态保存失败：{}。请检查磁盘和权限后继续核对。",
             error.message
         ),
         "RETRY_TASK",
@@ -2220,7 +2219,7 @@ fn cloud_backup_snapshot_info(
 fn cloud_backup_readback_mismatch_error() -> ApiError {
     api_error(
         "CLOUD_READBACK_MISMATCH",
-        "独立回读得到的快照摘要/大小/文件数与冻结快照不一致，本地存档未改动",
+        "云端备份与上传前的副本不一致，本地存档未改动",
         "KEEP_LOCAL",
     )
 }
@@ -2330,7 +2329,7 @@ fn execute_cloud_backup(
                 task_id,
                 api_error(
                     "CLOUD_BACKUP_PACKAGE_MISSING",
-                    "云端步骤已有记录，但本任务的冻结快照目录已丢失；不会重发上传，本地存档未改动",
+                    "找不到上传前的副本，无法核对。未重复上传，本地存档未改动。",
                     "REPLAN",
                 ),
                 emit,
@@ -2410,7 +2409,7 @@ fn execute_cloud_backup(
                 task_id,
                 api_error(
                     "CLOUD_BACKUP_STATE_CONFLICT",
-                    "上传步骤已有记录但未确认完成；不会重发可能结果未知的上传，本地存档未改动。请重新预检或只读核对云端快照",
+                    "上传结果未知，请核对云端备份。未重复上传，本地存档未改动。",
                     "REPLAN",
                 ),
                 emit,
@@ -2533,7 +2532,7 @@ fn execute_cloud_backup(
                 let waiting = api_error(
                     &error.code,
                     format!(
-                        "上传已提交，但独立回读/隔离解包校验未完成：{}。本地存档未改动；修复网络后可用 resumeTask 仅重试只读校验（不会重发上传）",
+                        "云备份校验未完成：{}。本地存档未改动，继续核对不会重复上传。",
                         error.message
                     ),
                     "RETRY_TASK",
@@ -2553,7 +2552,7 @@ fn execute_cloud_backup(
         let waiting = api_error(
             &error.code,
             format!(
-                "云快照已完整回读校验通过，但记录本机云端索引失败：{}。本地存档未改动；修复磁盘后可用 resumeTask 仅重试记录索引",
+                "云备份已校验，本机记录保存失败：{}。继续核对只会补写记录。",
                 error.message
             ),
             "RETRY_TASK",
@@ -3159,10 +3158,7 @@ fn finish_restore_remaining(
         Err(error) => {
             let launch_error = api_error(
                 ERR_LAUNCH_FAILED,
-                format!(
-                    "存档进度已恢复（local），但游戏未启动（{}）；不会再次恢复存档，仅可重试启动：调用 launchGame",
-                    error.message
-                ),
+                format!("存档已恢复，游戏未启动：{}", error.message),
                 "RETRY_LAUNCH_ONLY",
             )
             .with_task_id(Some(task_id.to_owned()));
@@ -3508,7 +3504,7 @@ fn verify_open_step(
                             let waiting = api_error(
                                 &error.code,
                                 format!(
-                                    "重启后尝试按日志回滚仍未完成：{}；原件与回滚副本保留，可再次 resumeTask",
+                                    "回滚未完成：{}。已保留原件和副本，请继续核对。",
                                     error.message
                                 ),
                                 "RETRY_TASK",
@@ -3627,7 +3623,7 @@ fn verify_open_step(
                     store,
                     log,
                     step,
-                    format!("重启后核对 CLOUD_BACKUP 冻结快照失败：{}", error.message),
+                    format!("无法核对上传前的副本：{}", error.message),
                     emit,
                 ),
             }
@@ -3694,7 +3690,7 @@ fn verify_open_step(
                                 let waiting = api_error(
                                     &repair_error.code,
                                     format!(
-                                        "重启后确认 save.zip 已完整上传，但补写 manifest.json 暂时未成功：{}。没有重发 save.zip，也没有改动本地存档；稍后可再次 resumeTask",
+                                        "存档已上传，备份清单写入失败：{}。稍后继续核对，不会重复上传存档。",
                                         repair_error.message
                                     ),
                                     "RETRY_TASK",
@@ -3707,7 +3703,7 @@ fn verify_open_step(
                                 log,
                                 step,
                                 format!(
-                                    "重启后核对 save.zip 已存在，但补写 manifest.json 未通过：{}；未重发大文件上传，本地存档未改动",
+                                    "存档已上传，备份清单补写失败：{}。未重复上传存档，本地存档未改动。",
                                     repair_error.message
                                 ),
                                 emit,
@@ -3745,7 +3741,7 @@ fn verify_open_step(
                     store,
                     log,
                     step,
-                    "重启后回读到的云快照与任务冻结的摘要/大小不一致；未重发上传，本地存档未改动",
+                    "云端备份与上传前的副本不一致。未重复上传，本地存档未改动。",
                     emit,
                 ),
                 Err(error)
@@ -3761,7 +3757,7 @@ fn verify_open_step(
                     let waiting = api_error(
                         &error.code,
                         format!(
-                            "重启后只读回读核对暂时无法完成：{}。不会重发上传，也不会改动本地存档；修复连接后可再次 resumeTask",
+                            "云端校验暂未完成：{}。连接恢复后请继续核对，不会重复上传或改动本地存档。",
                             error.message
                         ),
                         "RETRY_TASK",
@@ -3774,7 +3770,7 @@ fn verify_open_step(
                     log,
                     step,
                     format!(
-                        "重启后只读回读核对失败（{}）：{}；未重发上传，本地存档未改动",
+                        "云端校验失败（{}）：{}。未重复上传，本地存档未改动。",
                         error.code, error.message
                     ),
                     emit,
@@ -4076,7 +4072,7 @@ fn fail_restore_intent_verification(
     let error = api_error(
         error.code.as_str(),
         format!(
-            "重启后核对已提交的恢复结果失败：{}。不会再次写入目标文件，也不会把存档状态写为 LOCAL；请按当前实际文件重新预检",
+            "恢复结果核对失败：{}。未重复写入文件，请重新预检。",
             error.message
         ),
         "REPLAN",
@@ -4105,7 +4101,7 @@ fn fail_completed_restore_verification(
     let error = api_error(
         error.code.as_str(),
         format!(
-            "重启后核对已完成的恢复结果失败：{}。不会再次写入目标文件，也不会把存档状态写为 LOCAL；请按当前实际文件重新预检",
+            "恢复结果核对失败：{}。未重复写入文件，请重新预检。",
             error.message
         ),
         "REPLAN",
@@ -5020,10 +5016,20 @@ mod tests {
     }
 
     #[test]
+    fn plan_sizes_use_readable_binary_units() {
+        assert_eq!(display_size(0), "0 B");
+        assert_eq!(display_size(1023), "1023 B");
+        assert_eq!(display_size(1024), "1.00 KiB");
+        assert_eq!(display_size(1536), "1.50 KiB");
+        assert_eq!(display_size(300 * 1024 * 1024), "300 MiB");
+    }
+
+    #[test]
     fn backup_creates_verified_local_snapshot_and_lists_it() {
         let fx = Fixture::new(&[("slot1.dat", b"AAAA"), ("nested/slot2.dat", b"BBBB")]);
         let plan = fx.plan("BACKUP", None, None).unwrap();
         assert_eq!(plan.plan.action, JobAction::Backup);
+        assert_eq!(plan.message, "将 2 个文件（8 B）备份到本机，不上传网盘。");
         assert!(plan.plan.required_confirmations.is_empty());
         assert!(plan.plan.options.get("localOnly").and_then(Value::as_bool) == Some(true));
         let snapshot_id = plan
@@ -5150,6 +5156,7 @@ mod tests {
     fn clear_local_snapshots_recovery_and_undo_restores_local_state() {
         let fx = Fixture::new(&[("slot1.dat", b"AAAA"), ("nested/slot2.dat", b"BBBB")]);
         let plan = fx.plan("CLEAR_LOCAL", None, None).unwrap();
+        assert!(plan.message.contains("在本机保存并校验副本，可撤销"));
         assert_eq!(
             plan.plan.required_confirmations,
             vec!["CLEAR_LOCAL".to_owned()]
@@ -5766,6 +5773,7 @@ mod tests {
 
         let plan = fx.plan("CLOUD_BACKUP", None, None).unwrap();
         assert_eq!(plan.plan.action, JobAction::CloudBackup);
+        assert!(plan.message.contains("上传至「回环测试绑定」并校验，保留本地存档"));
         assert!(plan.plan.required_confirmations.is_empty());
         assert_eq!(plan.plan.binding_id.as_deref(), Some(binding_id));
         assert_eq!(plan.plan.options["localOnly"], json!(false));

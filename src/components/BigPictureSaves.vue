@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
 import type { CloudSnapshotInfo, GameSummary, RecoveryItem, SnapshotInfo, TaskView } from '../ipc/contracts'
 import { cloudSource, formatBytes, formatDateTime } from '../utils/format'
+import { canResumeTask } from '../state/actions'
 
 interface SavesView {
   snapshots: SnapshotInfo[]
@@ -17,18 +18,22 @@ interface SavesView {
 }
 
 const props = defineProps<{
-  game: Pick<GameSummary, 'name' | 'allowedActions' | 'processState' | 'installState'>
+  game: Pick<GameSummary, 'gameId' | 'name' | 'allowedActions' | 'processState' | 'installState'>
   view: SavesView
   cloudConnected: boolean
   initialTab?: Tab
   logo?: string
   actionError?: string | null
   operation?: string
+  locked?: boolean
+  cloudWait?: string
+  versionKeys: Map<string, string>
   task?: TaskView | null
-  glyphs: { a: string; b: string; x: string; y: string }
+  glyphs: { a: string; b: string; x: string; y: string; menu: string }
 }>()
 
 const emit = defineEmits<{
+  tab: [tab: Tab]
   close: []
   feedback: [kind: 'move' | 'confirm' | 'back']
   backupLocal: []
@@ -48,8 +53,9 @@ const emit = defineEmits<{
 type Tab = 'local' | 'cloud'
 interface Action {
   key: string
+  snapshotId?: string
   title: string
-  detail: string
+  detail?: string
   disabled?: boolean
   danger?: boolean
   run: () => void
@@ -60,14 +66,18 @@ interface Action {
 const phaseLabels: Record<string,string> = {PACKING:'打包中',UPLOADING:'上传中',VERIFYING:'校验中',DOWNLOADING:'下载中',RESTORING:'恢复中'}
 const tab = ref<Tab>(props.initialTab ?? (props.cloudConnected ? 'cloud' : 'local'))
 const focus = ref(0)
+const tools = ref(false)
+const modal = computed(() => tools.value || Boolean(deleteCandidate.value))
+const operation = computed(() => props.operation || (tab.value === 'cloud' ? props.cloudWait : ''))
 const deleteCandidate = ref<CloudSnapshotInfo | null>(null)
+let versionIndex = 0
 const deleteFocus = ref<'cancel' | 'delete'>('cancel')
 
 watch(() => props.view.cloudSnapshots, () => { deleteCandidate.value = null })
 
-const actions = computed<Action[]>(() => {
+const available = computed<Action[]>(() => {
   const { allowedActions, processState, installState } = props.game
-  const busy = Boolean(props.task || props.operation) || processState !== 'STOPPED' || installState !== 'INSTALLED'
+  const busy = Boolean(props.task || operation.value) || processState !== 'STOPPED' || installState !== 'INSTALLED'
   const localBlocked = busy || props.view.loading
   const cloudBlocked = busy || props.view.cloudLoading || !props.cloudConnected
   if (tab.value === 'local') {
@@ -75,16 +85,17 @@ const actions = computed<Action[]>(() => {
       {
         key: 'backup-local',
         title: '立即备份',
-        detail: '在本机生成一份新的存档快照',
+        detail: '仅保存在这台电脑上',
         disabled: localBlocked || !allowedActions.includes('BACKUP'),
         run: () => emit('backupLocal'),
       },
     ]
-    if (props.view.error) list.unshift({ key:'retry', title:'重新读取本地存档',detail:'重试读取本地快照和恢复项',disabled:busy || props.view.loading,run:()=>emit('retryLocal') })
+    if (props.view.error) list.unshift({ key: 'retry', title: '重新读取本地存档', disabled: busy || props.view.loading, run: () => emit('retryLocal') })
     for (const item of props.view.snapshots) {
       list.push({
         key: `local-${item.snapshotId}`,
-        title: `恢复 ${formatDateTime(item.createdAt)}`,
+        snapshotId: item.snapshotId,
+        title: formatDateTime(item.createdAt),
         detail: `${formatBytes(item.totalBytes)} · ${item.fileCount} 个文件`,
         disabled: localBlocked || !(allowedActions.includes('RESTORE') || allowedActions.includes('RESTORE_AND_LAUNCH')),
         run: () => emit('restoreLocal', item.snapshotId),
@@ -106,7 +117,7 @@ const actions = computed<Action[]>(() => {
       list.push({
         key: 'clear-local',
         title: '清空本地存档',
-        detail: '先创建撤销副本，再清空已登记的存档',
+        detail: '清空前自动保留副本，可撤销',
         danger: true,
         disabled: localBlocked || !allowedActions.includes('CLEAR_LOCAL'),
         run: () => emit('clearLocal'),
@@ -115,21 +126,20 @@ const actions = computed<Action[]>(() => {
     return list
   }
   if (!props.cloudConnected) return [{
-    key: 'open-local', title: '查看本地存档', detail: '网盘未连接，仍可使用本机快照',
+    key: 'open-local', title: '查看本地存档',
     run: () => switchTab('local'),
   }]
   const list: Action[] = [
     {
       key: 'upload-cloud',
       title: '上传云备份',
-      detail: '保留本地进度，上传后校验备份',
+      detail: '保留本地存档',
       disabled: cloudBlocked || !allowedActions.includes('CLOUD_BACKUP'),
       run: () => emit('uploadCloud'),
     },
     {
       key: 'refresh-cloud',
       title: props.view.cloudLoading ? '正在刷新云端列表…' : '刷新云端列表',
-      detail: '检查这款游戏的新备份',
       disabled: cloudBlocked,
       run: () => emit('refreshCloud'),
     },
@@ -137,8 +147,9 @@ const actions = computed<Action[]>(() => {
   for (const item of props.view.cloudSnapshots) {
     list.push({
       key: `cloud-${item.snapshotId}`,
-      title: `恢复 ${formatDateTime(item.createdAt)}`,
-      detail: `${cloudSource(item.snapshotId)} · ${formatBytes(item.totalBytes)} · ${item.fileCount} 个文件 · 归档 ${formatBytes(item.archiveSize)}`,
+      snapshotId: item.snapshotId,
+      title: formatDateTime(item.createdAt),
+      detail: `${cloudSource(item.snapshotId)} · ${formatBytes(item.totalBytes)} · ${item.fileCount} 个文件`,
       disabled: cloudBlocked,
       run: () => emit('restoreCloud', item.snapshotId),
       secondary: () => emit('restoreCloudLaunch', item.snapshotId),
@@ -148,13 +159,48 @@ const actions = computed<Action[]>(() => {
   return list
 })
 
+const versions = computed(() => available.value.filter(item => item.secondary))
+const scope = computed(() => tab.value === 'cloud'
+  ? `cloud:${props.view.cloudSnapshots[0]?.bindingId ?? ''}:${props.game.gameId}`
+  : `local:${props.game.gameId}`)
+const actions = computed(() => {
+  if (!versions.value.length) return available.value
+  if (!tools.value) return versions.value
+  const options = available.value.filter(item => !item.secondary)
+  const target = versions.value.find(item => item.snapshotId === props.versionKeys.get(scope.value))
+  if (target && tab.value === 'cloud') {
+    options.push({ key: 'delete-version', title: '删除此云端版本', detail: target.title,
+      disabled: target.disabled, danger: true, run: () => requestDeleteCloud(target) })
+  }
+  return options
+})
 const focused = computed(() => actions.value[focus.value] ?? null)
 const versionPosition = computed(() => {
   const versions = tab.value === 'cloud' ? props.view.cloudSnapshots : props.view.snapshots
   const index = versions.findIndex(item => `${tab.value}-${item.snapshotId}` === focused.value?.key)
   return index < 0 ? '' : `版本 ${index + 1} / ${versions.length}`
 })
-const pageError = computed(() => props.actionError || (tab.value === 'local' ? props.view.error : props.view.cloudError))
+const pageError = computed(() => props.actionError || (tab.value === 'local' ? props.view.error : !props.cloudWait && props.view.cloudError))
+const statusText = computed(() => {
+  const { task, game, view } = props
+  if (task && canResumeTask(task)) return `按 ${props.glyphs.menu} 核对结果`
+  if (task?.state === 'ROLLING_BACK') return '正在回滚…'
+  if (task?.state === 'ACCEPTED') return '等待开始'
+  if (task) return phaseLabels[task.progress?.phase ?? ''] ?? '正在处理…'
+  if (operation.value) return operation.value
+  if (tab.value === 'cloud' && !props.cloudConnected) return '请在桌面模式连接网盘'
+  if (tab.value === 'cloud' ? view.cloudLoading : view.loading) return '正在读取存档…'
+  if (focused.value?.disabled) {
+    if (game.processState === 'RUNNING') return '请先退出游戏'
+    if (game.processState === 'UNKNOWN') return '请确认游戏已退出'
+    if (game.installState !== 'INSTALLED') return '请在桌面模式重新关联游戏'
+    return '请检查存档位置'
+  }
+  if (tab.value === 'cloud' && view.cloudLoaded && !view.cloudSnapshots.length) return '还没有云端存档'
+  if (tab.value === 'local' && view.loaded && !view.snapshots.length) return '还没有本地快照'
+  if (focused.value?.key === 'delete-version') return '不影响本地存档'
+  return ''
+})
 function actionIcon(key: string) {
   if (key === 'open-local') return 'drive'
   if (key === 'upload-cloud') return 'upload'
@@ -166,36 +212,59 @@ function actionIcon(key: string) {
 }
 
 onMounted(() => {
-  if (tab.value === 'cloud' && props.cloudConnected) {
+  if (tab.value === 'cloud' && props.cloudConnected && !props.cloudWait) {
     emit('loadCloud')
   }
 })
 
-watch(
-  () => actions.value.length,
-  (length) => {
-    if (focus.value >= length) focus.value = Math.max(0, length - 1)
-  },
-)
+function remember(index: number): void {
+  focus.value = index
+  const item = actions.value[index]
+  if (item?.snapshotId) {
+    versionIndex = index
+    props.versionKeys.set(scope.value, item.snapshotId)
+  }
+}
+
+function scrollFocused(): void {
+  nextTick(() => document.querySelector(`[data-bp-save-action="${focus.value}"]`)?.scrollIntoView?.({ block: 'nearest' }))
+}
+
+watch(() => [scope.value, tools.value, ...actions.value.map(item => item.key)].join('|'), () => {
+  if (!versions.value.length) tools.value = false
+  const saved = props.versionKeys.get(scope.value)
+  const index = actions.value.findIndex(item => item.snapshotId === saved)
+  remember(index >= 0 ? index : tools.value || !saved ? 0 : Math.min(versionIndex, actions.value.length - 1))
+  scrollFocused()
+}, { immediate: true })
+
+function toggleTools(): void {
+  if (!versions.value.length || props.locked) return
+  tools.value = !tools.value
+  emit('feedback', tools.value ? 'confirm' : 'back')
+}
+
+function back(): void {
+  if (tools.value && !props.locked) toggleTools()
+  else emit('close')
+}
 
 function switchTab(next: Tab): void {
-  if (tab.value === next || deleteCandidate.value) return
+  if (tab.value === next || modal.value || props.locked) return
   tab.value = next
+  emit('tab', next)
   focus.value = 0
-  nextTick(() => document.querySelector('.bp-save-actions')?.scrollTo?.(0, 0))
   emit('feedback', 'move')
-  if (next === 'cloud' && props.cloudConnected) {
+  if (next === 'cloud' && props.cloudConnected && !props.cloudWait) {
     emit('loadCloud')
   }
 }
 
 function focusAction(index: number): void {
   if (!actions.value.length) return
-  focus.value = (index + actions.value.length) % actions.value.length
+  remember((index + actions.value.length) % actions.value.length)
   emit('feedback', 'move')
-  nextTick(() => {
-    document.querySelector(`[data-bp-save-action="${focus.value}"]`)?.scrollIntoView?.({ block: 'nearest' })
-  })
+  scrollFocused()
 }
 
 function run(index = focus.value): void {
@@ -212,8 +281,7 @@ function runSecondary(index = focus.value): void {
   action.secondary()
 }
 
-function requestDeleteCloud(index = focus.value): void {
-  const action = actions.value[index]
+function requestDeleteCloud(action: Action): void {
   if (tab.value !== 'cloud' || !action?.key.startsWith('cloud-') || action.disabled) return
   const snapshot = props.view.cloudSnapshots.find((item) => `cloud-${item.snapshotId}` === action.key)
   if (!snapshot) return
@@ -225,11 +293,12 @@ function requestDeleteCloud(index = focus.value): void {
 function finishDelete(confirmed: boolean): void {
   const snapshot = deleteCandidate.value
   deleteCandidate.value = null
-  if (!confirmed || !snapshot || props.operation || props.task || props.view.cloudLoading || props.game.processState !== 'STOPPED') {
+  if (!confirmed || !snapshot || operation.value || props.task || props.view.cloudLoading || props.game.processState !== 'STOPPED') {
     emit('feedback', 'back')
     return
   }
   emit('feedback', 'confirm')
+  tools.value = false
   emit('deleteCloud', snapshot.snapshotId)
 }
 
@@ -245,14 +314,15 @@ function handleAction(action: string): void {
     }
     return
   }
-  if (action === 'left' || action === 'tab-prev') switchTab('local')
-  else if (action === 'right' || action === 'tab-next') switchTab('cloud')
+  if (action === 'back') return back()
+  if (props.locked) return
+  if (action === 'left') switchTab('local')
+  else if (action === 'right') switchTab('cloud')
   else if (action === 'up') focusAction(focus.value - 1)
   else if (action === 'down') focusAction(focus.value + 1)
   else if (action === 'activate') run()
   else if (action === 'backup') runSecondary()
-  else if (action === 'edit') requestDeleteCloud()
-  else if (action === 'back') emit('close')
+  else if (action === 'edit') toggleTools()
 }
 
 function handleKey(key: string): void {
@@ -273,63 +343,56 @@ function handleKey(key: string): void {
   else if (lower === 'escape' || lower === 'backspace') handleAction('back')
 }
 
-defineExpose({ handleAction, handleKey })
+defineExpose({ handleAction, handleKey, modal })
 </script>
 
 <template>
   <section class="bp-saves" aria-label="存档管理">
     <header class="bp-page-head" :inert="Boolean(deleteCandidate)">
-      <button class="bp-close-page" type="button" @click="emit('close')"><i class="bp-mini-key">{{ glyphs.b }}</i>返回</button>
-      <nav class="bp-page-tabs" aria-label="存档类型">
+      <button class="bp-close-page" type="button" @click="back"><i class="bp-mini-key">{{ glyphs.b }}</i>返回</button>
+      <nav class="bp-page-tabs" aria-label="存档类型" :inert="tools || locked">
         <button type="button" :aria-pressed="tab === 'local'" @click="switchTab('local')"><UiIcon name="drive" />本地存档 <span v-if="view.loaded">{{ view.snapshots.length }}</span></button>
         <button type="button" :aria-pressed="tab === 'cloud'" @click="switchTab('cloud')"><UiIcon name="cloud" />云端存档 <span v-if="cloudConnected && view.cloudLoaded">{{ view.cloudSnapshots.length }}</span></button>
       </nav>
+      <button v-if="versions.length" class="bp-tools-toggle" type="button" :disabled="locked" @click="toggleTools">
+        <i class="bp-mini-key">{{ glyphs.y }}</i>{{ tools ? '返回版本' : '更多操作' }}
+      </button>
     </header>
     <div class="bp-save-layout" :inert="Boolean(deleteCandidate)">
       <aside class="bp-save-info">
         <img v-if="logo" :src="logo" alt="" draggable="false" />
         <h2 :class="{ 'with-logo': logo }">{{ game.name }}</h2>
-        <h3>{{ tab === 'cloud' ? '云端存档' : '本地存档' }}</h3>
-        <p v-if="tab === 'cloud' && !cloudConnected">请在桌面模式连接网盘。</p>
-        <p v-else-if="focused?.disabled && !operation && !task && !view.loading && !view.cloudLoading">当前游戏状态不支持这项操作。</p>
-        <p v-else-if="focused?.secondary">先预览文件变化，确认后再恢复到本机。</p>
-        <p v-else-if="focused?.danger">清空前会先创建可撤销的本地副本。</p>
-        <p v-else-if="tab === 'cloud'">备份上传后会进行完整性校验，本地进度保留。</p>
-        <p v-else>快照保存在这台电脑上，离线也能恢复。</p>
+        <h3 v-if="tools">更多操作</h3>
         <p v-if="pageError" class="bp-save-error" role="alert">{{ pageError }}</p>
-        <p v-if="operation" class="bp-save-status" role="status">{{ operation }}</p>
-        <p v-else-if="task" class="bp-save-status" role="status">{{ task.state === 'WAITING_USER' ? '请返回更多选项继续核对' : phaseLabels[task.progress?.phase ?? ''] ?? '正在处理' }}</p>
-        <p v-else-if="tab === 'cloud' ? view.cloudLoading : view.loading" class="bp-save-status" role="status">正在读取存档…</p>
-        <p v-else-if="!pageError && tab === 'cloud' && cloudConnected && view.cloudLoaded && !view.cloudSnapshots.length">还没有云端存档</p>
-        <p v-else-if="!pageError && tab === 'local' && view.loaded && !view.snapshots.length">还没有本地快照</p>
+        <p v-else-if="statusText" class="bp-save-status" role="status">{{ statusText }}</p>
       </aside>
       <div class="bp-save-actions" role="list">
         <div v-for="(action,index) in actions" :key="action.key" :data-bp-save-action="index"
           class="bp-save-row" role="listitem"
           :class="{ 'is-focused': index === focus, 'is-danger': action.danger, 'is-disabled': action.disabled }"
-          @pointermove="($event.movementX || $event.movementY) && (focus = index)">
-          <button type="button" class="bp-save-main" :disabled="action.disabled" @click="focus = index; run(index)">
+          @pointermove="!locked && ($event.movementX || $event.movementY) && remember(index)">
+          <button type="button" class="bp-save-main" :disabled="action.disabled" @click="remember(index); run(index)">
             <i v-if="index === focus && !action.disabled" class="bp-mini-key bp-save-key">{{ glyphs.a }}</i>
             <UiIcon v-else :name="actionIcon(action.key)" />
-            <span><strong>{{ action.title }}</strong><small>{{ action.detail }}</small></span>
+            <span><strong>{{ action.title }}</strong><small v-if="action.detail">{{ action.detail }}</small></span>
           </button>
           <template v-if="!action.disabled && action.secondaryLabel && index === focus">
             <button type="button" class="bp-save-secondary" @click="runSecondary(index)"><i class="bp-mini-key">{{ glyphs.x }}</i>{{ action.secondaryLabel }}</button>
-            <button v-if="action.key.startsWith('cloud-')" type="button" class="bp-save-secondary danger" @click="requestDeleteCloud(index)"><i class="bp-mini-key">{{ glyphs.y }}</i>删除</button>
           </template>
         </div>
       </div>
     </div>
     <footer class="bp-page-hints" :inert="Boolean(deleteCandidate)">
-      <span>← →　切换存档类型</span>
+      <span v-if="!tools">← →　切换来源</span>
       <span>↑ ↓　选择</span>
+      <span v-if="versionPosition && !focused?.disabled"><i class="bp-mini-key">{{ glyphs.a }}</i>恢复预览</span>
       <span v-if="versionPosition">{{ versionPosition }}</span>
     </footer>
 
     <div v-if="deleteCandidate" class="bp-delete-backdrop" role="alertdialog" aria-modal="true" aria-label="删除云端版本确认">
       <section class="bp-delete-confirm">
         <span class="bp-delete-mark" aria-hidden="true">!</span>
-        <p>仅删除选中的云端版本，本地存档不受影响</p>
+        <p>{{ game.name }} · 永久删除此云端版本？本地存档不受影响。</p>
         <h3>{{ formatDateTime(deleteCandidate.createdAt) }}</h3>
         <small>{{ formatBytes(deleteCandidate.totalBytes) }} · {{ deleteCandidate.fileCount }} 个文件 · 归档 {{ formatBytes(deleteCandidate.archiveSize) }}</small>
         <div class="bp-delete-actions">
@@ -342,13 +405,14 @@ defineExpose({ handleAction, handleKey })
 </template>
 
 <style scoped>
+.bp-saves:has(.bp-delete-backdrop) { z-index: 7; }
 .bp-saves {
   position: absolute;
   z-index: 5;
   inset: 0;
   display: flex;
   flex-direction: column;
-  padding: 5vh var(--edge) 4.5vh;
+  padding: 16vh var(--edge) 4.5vh;
   color: #f1f8ff;
   font-size: calc(16 * var(--tv));
   text-shadow: 0 2px 9px #0008;
@@ -362,10 +426,11 @@ defineExpose({ handleAction, handleKey })
 .bp-page-head { gap: 2em; font-size: 1.16em; }
 .bp-page-head button { gap: .55em; color: #d8e5e7; }
 .bp-page-head button:hover { color: var(--mint); }
+.bp-tools-toggle { margin-left: auto; }
 .bp-page-tabs { gap: 2em; border-left: 1px solid #ffffff47; padding-left: 2em; }
 .bp-page-tabs button { position: relative; }
-.bp-page-tabs button[aria-pressed=true] { color: white; font-weight: 650; }
-.bp-page-tabs button[aria-pressed=true]::after { content: ''; position: absolute; bottom: -.6em; left: 15%; width: 70%; height: .15em; border-radius: 1em; background: var(--mint); box-shadow: 0 0 .55em #98ffdd69; }
+.bp-page-tabs button[aria-pressed=true] { color: var(--mint); font-weight: 650; }
+.bp-page-tabs button[aria-pressed=true]::after { content: ''; position: absolute; inset: -.45em -.75em; background: #9bf6dd16; border: 1px solid #9bf6dd45; border-radius: .6em; }
 .bp-page-tabs span { color: var(--mint); font-size: .85em; }
 .bp-save-layout { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0, 32fr) minmax(0, 64fr); gap: 4%; padding: 6vh 0 4vh; }
 .bp-save-info { align-self: center; max-height: 100%; overflow: auto; scrollbar-width: thin; padding-right: 1em; overflow-wrap: anywhere; }

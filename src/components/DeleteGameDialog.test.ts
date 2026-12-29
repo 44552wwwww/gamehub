@@ -40,7 +40,10 @@ function plan(withCloud: boolean): PlanActionResult {
       saveCandidates: [{ path: 'D:\\Games\\DeleteMe\\save\\slot.dat', size: 512, scope: 'SAVE', modifiedAt: null, rootId: 'root-1' }],
       totalFiles: 2, totalBytes: 2560, hasCloudBackup: withCloud, cloudBackupSnapshotCount: withCloud ? 1 : 0,
       requiredConfirmations: withCloud ? ['DELETE_GAME'] : ['DELETE_GAME', 'DELETE_WITHOUT_CLOUD_BACKUP'],
-      blockers: [], warnings: withCloud ? [] : [{ code: 'NO_CONFIRMED_CLOUD_BACKUP', message: '没有已确认的云备份' }],
+      blockers: [], warnings: withCloud ? [] : [
+        { code: 'NO_CONFIRMED_CLOUD_BACKUP', message: '没有已确认的云备份' },
+        { code: 'LINKS_SKIPPED_IN_INFORMATIONAL_PREVIEW', message: '已跳过符号链接' },
+      ],
       candidateDigest: 'd', rootsDigest: 'e', installHandledBy: 'GAMEHUB',
     },
   }
@@ -56,7 +59,7 @@ describe('DeleteGameDialog', () => {
     mocks.startAction.mockResolvedValue({ task: taskFixture, requestId: 'request-delete-1', originalRequestId: 'request-delete-1', created: true })
     const wrapper = mount(DeleteGameDialog, { props: { game }, global: { stubs: { Teleport: true } } })
     expect(wrapper.text()).toContain('将删除游戏本体、本地登记的存档文件')
-    expect(wrapper.text()).toContain('云端备份、本地快照和清空恢复包将保留')
+    expect(wrapper.text()).toContain('保留云端备份、本地快照和清空前副本')
     await wrapper.find('[data-testid="delete-pick-install"]').trigger('click')
     await flushPromises()
     expect(mocks.pickDeleteTarget).toHaveBeenCalledWith({ kind: 'INSTALL_DIRECTORY' })
@@ -64,8 +67,10 @@ describe('DeleteGameDialog', () => {
     await wrapper.find('[data-testid="delete-generate-preview"]').trigger('click')
     await flushPromises()
     expect(mocks.planAction).toHaveBeenCalledWith({ gameId: game.gameId, action: 'DELETE_GAME', options: { mode: 'PORTABLE', installDirectory: 'D:\\Games\\DeleteMe' } })
-    expect(wrapper.find('[data-testid="delete-preview"]').text()).toContain('没有已确认的云端备份')
-    expect(wrapper.find('[data-testid="delete-no-cloud-warning"]').text()).toContain('永久消失')
+    expect(wrapper.find('[data-testid="delete-preview"]').text()).toContain('未确认')
+    expect(wrapper.find('[data-testid="delete-no-cloud-warning"]').text()).toContain('若没有其他备份')
+    expect(wrapper.text()).not.toContain('没有已确认的云备份')
+    expect(wrapper.text()).toContain('已跳过符号链接')
     expect(wrapper.find('[data-testid="delete-install-candidates"]').text()).toContain('game.exe')
     expect(wrapper.find('[data-testid="delete-save-candidates"]').text()).toContain('slot.dat')
     const confirm = wrapper.find('[data-testid="delete-game-confirm"]')

@@ -429,7 +429,7 @@ onBeforeUnmount(() => {
               <span aria-hidden="true">!</span>
               <p>{{ error }}</p>
             </div>
-            <div v-if="!editId && !error" class="form-note" role="status">正在准备编辑草稿…</div>
+            <div v-if="!editId && !error" class="form-note" role="status">正在加载…</div>
 
             <section v-show="!showArtwork" class="editor-section">
               <div class="field-label">游戏程序</div>
@@ -448,7 +448,7 @@ onBeforeUnmount(() => {
               </div>
               <div v-if="ruleNotice" class="rule-assist rule-assist-hit" role="status">{{ ruleNotice }}</div>
               <div v-else-if="ruleLookup && !ruleLookup.selected && ruleLookup.candidates.length > 0" class="rule-assist">
-                <span>请核对候选游戏，点击后填入信息</span>
+                <span>选择匹配的游戏以自动填入信息</span>
                 <div class="rule-candidates">
                   <button v-for="candidate in ruleLookup.candidates" :key="candidate.name" type="button" :disabled="Boolean(busy)" @click="chooseRuleCandidate(candidate)">
                     {{ candidate.name }}<small v-if="candidate.saveRoots.length">{{ candidate.saveRoots.length }} 个存档位置</small>
@@ -494,7 +494,7 @@ onBeforeUnmount(() => {
               </div>
               <div v-else class="roots-empty">
                 <strong>暂不管理存档</strong>
-                <span>保存后仍可随时补充目录或文件。</span>
+                <span>可稍后添加存档位置。</span>
               </div>
               <div v-if="remainingSuggestions.length" class="rule-assist">
                 <span>请选择要管理的存档位置</span>
@@ -546,8 +546,7 @@ onBeforeUnmount(() => {
                       <p>暂无海报，使用默认封面</p>
                     </div>
                     <template v-else>
-                      <span v-if="dragging" class="drag-hint">拖动调整可见区域</span>
-                      <span v-else class="drag-hint">按住图片可拖动可见区域</span>
+                      <span class="drag-hint">拖动图片调整位置</span>
                     </template>
                   </div>
                   <div class="artwork-actions">
@@ -607,7 +606,7 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </div>
-              <p v-show="showArtwork" class="rule-note">配图只保存在本机，不会上传到网盘。</p>
+              <p v-show="showArtwork" class="rule-note">配图仅保存在本机。</p>
             </section>
           </div>
 

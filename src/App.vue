@@ -23,9 +23,10 @@ import type {
   PlanActionResult,
   TaskView,
 } from './ipc/contracts'
-import { actionErrorInfo, cancelErrorMessage, shouldReplanAfterError } from './state/actions'
+import { actionErrorInfo, cancelErrorMessage, canResumeTask, shouldReplanAfterError, taskLabel } from './state/actions'
 import { createLibraryStore } from './state/library'
 import { createTaskStore } from './state/tasks'
+import { checkReceipt, loadReceipts, pendingReceipts, submitPlan } from './state/submission'
 import { applyTheme, persistTheme, readTheme, type AppTheme } from './state/theme'
 import { checkForUpdates, type UpdateInfo } from './state/updates'
 import { persistDismissedTaskIds, readDismissedTaskIds } from './state/dismissedTasks'
@@ -46,7 +47,35 @@ const updateError = ref<string | null>(null)
 let updateBusy = false
 let updateTimer: number | null = null
 let bigPictureRunningGameId: string | null = null
-const autoBackupStarting = new Set<string>()
+const autoBackupStarting = ref(new Set<string>())
+const launching = ref(new Set<string>())
+const checkingReceipt = ref(false)
+const receiptErrors = ref(new Map<string, string>())
+const unresolved = computed(() => pendingReceipts().map(({ gameId, requestId }) => ({
+  gameId, name: state.gamesById[gameId]?.name ?? '未登记游戏', error: receiptErrors.value.get(requestId),
+})))
+
+async function reconcile(gameId: string): Promise<void> {
+  if (checkingReceipt.value) return
+  const receipt = pendingReceipts().find(item => item.gameId === gameId)
+  if (!receipt) return
+  checkingReceipt.value = true
+  receiptErrors.value.delete(receipt.requestId)
+  const name = state.gamesById[gameId]?.name ?? '未登记游戏'
+  try {
+    taskStore.replaceTask(await checkReceipt(gameId))
+    store.setNotice(`${name} · 已找到原任务`)
+  } catch (error) {
+    const message = ipc.errorText(error)
+    if (pendingReceipts().some(item => item.requestId === receipt.requestId)) {
+      receiptErrors.value.set(receipt.requestId, message)
+    } else {
+      store.setNotice(`${name} · ${message}`)
+    }
+  } finally {
+    checkingReceipt.value = false
+  }
+}
 function toggleTheme(): void {
   theme.value = theme.value === 'dark' ? 'light' : 'dark'
   applyTheme(theme.value)
@@ -58,7 +87,14 @@ async function minimizeWindow(): Promise<void> {
 async function toggleMaximizeWindow(): Promise<void> {
   await getCurrentWindow().toggleMaximize()
 }
-async function closeWindow(): Promise<void> {
+const closePrompt = ref(false)
+async function closeWindow(confirmed = false): Promise<void> {
+  if (!confirmed && (busyGames.value.length || planBusy.value || confirmBusy.value || deletingCloud.value ||
+    Object.values(state.gamesById).some(game => game.processState !== 'STOPPED'))) {
+    closePrompt.value = true
+    return
+  }
+  closePrompt.value = false
   await getCurrentWindow().close()
 }
 
@@ -122,6 +158,7 @@ interface PendingConfirmation {
 }
 
 const initialSnapshotId = ref('')
+const versionKeys = new Map<string, string>()
 const startLocal = ref(false)
 const localSavesGameId = ref<string | null>(null)
 const localActionError = ref<string | null>(null)
@@ -141,8 +178,12 @@ const cooldownSeconds = ref(0)
 const cooldown = computed(() => cooldownSeconds.value > 0)
 let cooldownTimer: ReturnType<typeof setTimeout> | undefined
 let unlistenCooldown: UnlistenFn | undefined
+const cloudWait = computed(() => cooldown.value ? `网盘限流，${cooldownSeconds.value} 秒后重试` : '')
+const confirmWait = computed(() => {
+  const plan = pendingConfirm.value?.plan
+  return plan?.bindingId || plan?.action === 'CLOUD_BACKUP' ? cloudWait.value : ''
+})
 const saveOperation = computed(() => {
-  if (cooldown.value) return `网盘限流，${cooldownSeconds.value} 秒后重试`
   if (deletingCloud.value) return '正在删除云端版本…'
   if (planBusy.value) return planningCloud.value ? '正在下载并校验云存档…' : '正在检查存档…'
   return ''
@@ -205,6 +246,20 @@ const bigPictureBlocked = computed(() =>
 const activeTasks = computed<TaskView[]>(() =>
   allTasks.value.filter((task) => task.state !== 'FINISHED'),
 )
+function conflict(gameId: string): string {
+  if (launching.value.has(gameId)) return '正在启动游戏…'
+  if (autoBackupStarting.value.has(gameId)) return '正在检查退出备份…'
+  if (unresolved.value.some(item => item.gameId === gameId)) return '提交结果待核对'
+  const active = activeTasks.value.find(task => task.gameId === gameId)
+  if (active && canResumeTask(active)) return '任务待核对'
+  return active ? '任务进行中' : ''
+}
+const dialogOperation = computed(() => saveOperation.value || conflict(localSavesGameId.value ?? ''))
+const busyGames = computed(() => state.gameOrder.filter(id => conflict(id)).map(id => ({ gameId: id, label: conflict(id) })))
+
+function loadCloud(gameId: string, force = false): void {
+  if (!cooldown.value) void store.loadCloudSnapshots(gameId, force)
+}
 
 const selectedLocalSaves = computed(() => {
   const gameId = state.selectedGameId
@@ -262,6 +317,7 @@ const storageLabel = computed(() => {
 watch(
   () => state.selectedGameId,
   (gameId) => {
+    if (planBusy.value && !localSavesGameId.value) closeLocalSaves()
     if (gameId) {
       void store.loadLocalSaves(gameId)
     }
@@ -294,11 +350,10 @@ watch(
           // technical task strip pinned on screen. Failures/WAITING_USER stay until handled.
           window.setTimeout(() => dismissTask(task.taskId), 6000)
         }
-        const automatic = task.snapshotId?.startsWith('snap-auto-') && task.action === 'CLOUD_BACKUP'
-        const label = automatic ? '自动云备份' : task.action === 'CLOUD_BACKUP' ? '云备份' : '存档任务'
+        const label = `${state.gamesById[task.gameId]?.name ?? '已移出的游戏'} · ${taskLabel(task)}`
         if (task.error) store.setNotice(`${label}：${task.error.message}`)
         else if (task.result?.failedItems.length) store.setNotice(`${label}未全部完成，请查看任务详情`)
-        else if (task.progress?.phase === 'RETENTION_DEFERRED') store.setNotice('云备份已校验，清理旧版本未完成')
+        else if (task.progress?.phase === 'RETENTION_DEFERRED') store.setNotice(`${label}已校验，清理旧版本未完成`)
         else if (task.result?.completedSteps.length) store.setNotice(`${label}已完成`)
       }
     }
@@ -354,6 +409,12 @@ onMounted(async () => {
     }).then(stop => { unlistenCooldown = stop }).catch(() => {})
   }
   await reloadLibrary()
+  try {
+    loadReceipts()
+    for (const receipt of pendingReceipts()) await reconcile(receipt.gameId)
+  } catch (error) {
+    store.setNotice(`无法读取待核对任务：${ipc.errorText(error)}`)
+  }
   unlistenTasks = await subscription
   // The backend reaps tracked processes when getBootstrap/getGame is called. Without a
   // poll, a game that exited while its detail stayed open remained RUNNING forever and
@@ -415,32 +476,26 @@ async function reloadLibrary() {
 }
 
 async function maybeAutoBackupAfterExit(gameId: string): Promise<void> {
-  if (autoBackupStarting.has(gameId)) return
-  if (
-    Object.values(taskStore.state.tasksById).some(
-      (task) => task.gameId === gameId && task.state !== 'FINISHED',
-    )
-  ) {
-    return
-  }
-  autoBackupStarting.add(gameId)
+  if (conflict(gameId)) return
+  autoBackupStarting.value.add(gameId)
   try {
     const auto = await ipc.prepareAutoBackup({ gameId })
     if (!auto.enabled || !auto.changed || !auto.fingerprint) return
+    if (cooldown.value || state.storage.state !== 'CONNECTED') {
+      store.setNotice(`${state.gamesById[gameId]?.name} 未上传：${cloudWait.value || '网盘未连接'}`)
+      return
+    }
     const plan = await ipc.planAction({ gameId, action: 'CLOUD_BACKUP', options: { automatic: true } })
-    if (plan.action !== 'CLOUD_BACKUP' || plan.requiredConfirmations.length) {
+    if (plan.gameId !== gameId || plan.action !== 'CLOUD_BACKUP' || plan.requiredConfirmations.length) {
       store.setNotice('此操作需要确认，请手动备份')
       return
     }
-    const result = await ipc.startAction({
-      requestId: ipc.createRequestId(), planId: plan.planId, confirmations: [],
-    })
-    taskStore.replaceTask(result.task)
-    store.setNotice('检测到新的存档进度，正在自动备份到云端')
+    taskStore.replaceTask(await submitPlan(gameId, plan.planId, []))
+    store.setNotice(`${state.gamesById[gameId]?.name ?? '游戏'} · 正在自动备份`)
   } catch (error) {
-    store.setNotice(`自动云备份未执行：${ipc.errorText(error)}`)
+    store.setNotice(`请核对自动云备份：${ipc.errorText(error)}`)
   } finally {
-    autoBackupStarting.delete(gameId)
+    autoBackupStarting.value.delete(gameId)
   }
 }
 
@@ -480,13 +535,20 @@ async function openAdd(): Promise<void> {
   editor.value = { key: Date.now(), gameId: null, game: null }
 }
 
+function canManage(gameId: string): boolean {
+  const reason = conflict(gameId) || saveOperation.value
+  if (reason) store.setNotice(reason)
+  return !reason && !pendingConfirm.value
+}
+
 async function openEdit(gameId: string, artwork = false): Promise<void> {
+  if (!canManage(gameId)) return
   store.setNotice(null)
   let game = state.detailsById[gameId]
   if (!game) {
     game = (await store.refreshGame(gameId)) ?? undefined
   }
-  if (game) editor.value = { key: Date.now(), gameId, game, artwork }
+  if (game && canManage(gameId)) editor.value = { key: Date.now(), gameId, game, artwork }
 }
 
 async function refreshArtwork(gameId: string, downloaded: Promise<unknown>): Promise<void> {
@@ -501,19 +563,31 @@ async function onSaved(gameId: string): Promise<void> {
   store.setNotice('游戏已保存到本地库')
 }
 
-async function onLaunch(gameId: string): Promise<void> {
+async function onLaunch(gameId: string): Promise<boolean> {
+  const game = state.gamesById[gameId]
+  if (!game || game.processState !== 'STOPPED' || conflict(gameId) || planBusy.value || pendingConfirm.value) return false
+  launching.value.add(gameId)
   try {
     const result = await ipc.launchGame({ gameId, requestId: ipc.createRequestId() })
-    const game = state.gamesById[gameId]
-    if (result.launched && game) game.processState = result.processState
+    if (result.launched) game.processState = result.processState
     await store.refreshGame(gameId)
-    store.setNotice(result.launched ? '游戏已启动' : '没有启动游戏，请查看当前状态')
+    store.setNotice(result.launched ? '游戏已启动' : '游戏未启动，请检查运行状态')
+    return result.launched
   } catch (error) {
+    if (error instanceof ipc.IpcTransportError) {
+      game.processState = 'UNKNOWN'
+      const refreshed = await store.refreshGame(gameId)
+      if (refreshed?.processState === 'RUNNING') return true
+    }
     store.setNotice(ipc.errorText(error))
+    return false
+  } finally {
+    launching.value.delete(gameId)
   }
 }
 
 async function openBigPicture(): Promise<void> {
+  if (planBusy.value || pendingConfirm.value || localSavesGameId.value) return
   bigPictureOpen.value = true
   // Dialogs opened from the big-picture scene are styled with the dark theme; restore
   // the user's saved desktop palette as soon as we leave the scene.
@@ -525,15 +599,18 @@ async function openBigPicture(): Promise<void> {
   }
 }
 
-async function closeBigPicture(): Promise<void> {
+async function closeBigPicture(gameId?: string, target?: 'edit' | 'storage'): Promise<void> {
+  if (gameId && state.selectedGameId !== gameId) void store.selectGame(gameId)
   bigPictureOpen.value = false
   bigPictureRunningGameId = null
   applyTheme(theme.value)
   try {
     await getCurrentWindow().setFullscreen(false)
   } catch {
-    // ignore unsupported host
+    store.setNotice('已退出大屏，窗口大小请手动调整')
   }
+  if (target === 'edit' && gameId) void openEdit(gameId)
+  if (target === 'storage') storageOpen.value = true
 }
 
 async function onOpenLocation(gameId: string): Promise<void> {
@@ -546,19 +623,19 @@ async function onOpenLocation(gameId: string): Promise<void> {
 
 function askUnlink(gameId: string): void {
   const game = state.gamesById[gameId]
-  if (game) unlinkTarget.value = { gameId, name: game.name }
+  if (game && canManage(gameId)) unlinkTarget.value = { gameId, name: game.name }
 }
 
 async function confirmUnlink(): Promise<void> {
   const target = unlinkTarget.value
-  if (!target) return
+  if (!target || unlinking.value || !canManage(target.gameId)) return
   unlinking.value = true
   try {
     await ipc.unlinkGame({ gameId: target.gameId, requestId: ipc.createRequestId() })
     store.forgetGame(target.gameId)
     unlinkTarget.value = null
     await reloadLibrary()
-    store.setNotice(`已将“${target.name}”移出列表；游戏文件和存档没有被删除`)
+    store.setNotice(`已将“${target.name}”移出列表，文件已保留`)
   } catch (error) {
     store.setNotice(ipc.errorText(error))
     unlinkTarget.value = null
@@ -578,6 +655,7 @@ function previewCloud(gameId: string, snapshotId: string): void {
 }
 
 function openLocalSaves(gameId: string, local = false): void {
+  if (planBusy.value || pendingConfirm.value) return
   initialSnapshotId.value = ''
   startLocal.value = local
   localActionError.value = null
@@ -587,14 +665,14 @@ function openLocalSaves(gameId: string, local = false): void {
   // GameHub and are refreshed on task completion; remote cloud discovery can take
   // seconds on Quark/OpenList and must never hold up opening the dialog.
   void store.loadLocalSaves(gameId)
-  if (!bigPictureOpen.value && !local) void store.loadCloudSnapshots(gameId)
+  if (!bigPictureOpen.value && !local) loadCloud(gameId)
 }
 
 async function openDeleteGame(gameId: string): Promise<void> {
-  if (localSavesGameId.value) return
+  if (localSavesGameId.value || !canManage(gameId)) return
   let game = state.detailsById[gameId]
   if (!game) game = (await store.refreshGame(gameId)) ?? undefined
-  if (game) deleteGameId.value = gameId
+  if (game && canManage(gameId)) deleteGameId.value = gameId
 }
 
 function closeDeleteGame(): void {
@@ -634,25 +712,30 @@ function retryLocalSaves(): void {
 
 async function deleteCloudVersion(snapshotId: string): Promise<void> {
   const gameId = localSavesGameId.value
-  if (!gameId || deletingCloud.value || planBusy.value || pendingConfirm.value || state.gamesById[gameId]?.processState !== 'STOPPED') return
+  if (!gameId || cooldown.value || deletingCloud.value || planBusy.value || pendingConfirm.value || state.gamesById[gameId]?.processState !== 'STOPPED') return
   const snapshot = state.cloudSnapshotsByGame[gameId]?.find(item => item.snapshotId === snapshotId && item.gameId === gameId)
-  if (!snapshot || state.cloudSnapshotsLoadingByGame[gameId] || activeTasks.value.some(task => task.gameId === gameId)) return
+  if (!snapshot || state.cloudSnapshotsLoadingByGame[gameId] || conflict(gameId)) return
   deletingCloud.value = true
   localActionError.value = null
   try {
     await ipc.deleteCloudSnapshot({ gameId, bindingId: snapshot.bindingId, snapshotId })
     store.invalidateCloudSnapshots(gameId)
     void store.refreshGame(gameId)
-    if (localSavesGameId.value === gameId) void store.loadCloudSnapshots(gameId)
+    if (localSavesGameId.value === gameId) loadCloud(gameId)
   } catch (error) {
-    localActionError.value = ipc.errorText(error)
+    if (error instanceof ipc.IpcTransportError) {
+      store.invalidateCloudSnapshots(gameId)
+      localActionError.value = '删除结果未知，请核对云端列表，勿重复删除。'
+      loadCloud(gameId)
+      void store.refreshGame(gameId)
+    } else localActionError.value = ipc.errorText(error)
   } finally {
     deletingCloud.value = false
   }
 }
 
 function retryCloudSnapshots(): void {
-  if (localSavesGameId.value) void store.loadCloudSnapshots(localSavesGameId.value, true)
+  if (localSavesGameId.value) loadCloud(localSavesGameId.value, true)
 }
 
 function planInputFor(request: PlanRequest): PlanActionInput {
@@ -663,14 +746,27 @@ function planInputFor(request: PlanRequest): PlanActionInput {
   return input
 }
 
+async function checkedPlan(request: PlanRequest): Promise<PlanActionResult> {
+  const plan = await ipc.planAction(planInputFor(request))
+  if (plan.gameId !== request.gameId || plan.action !== request.action ||
+    (request.snapshotId && (plan.snapshotId !== request.snapshotId ||
+      (plan.bindingId ?? null) !== (request.bindingId ?? null) ||
+      (plan.snapshot && (plan.snapshot.snapshotId !== request.snapshotId || plan.snapshot.gameId !== request.gameId)))) ||
+    (request.action === 'UNDO_CLEAR' && plan.options.recoveryId !== request.options?.recoveryId)) {
+    throw new Error('预检目标发生变化，请重新选择存档')
+  }
+  return plan
+}
+
 async function requestPlan(request: PlanRequest): Promise<void> {
-  if (planBusy.value || deletingCloud.value || pendingConfirm.value) return
+  if (planBusy.value || deletingCloud.value || pendingConfirm.value || conflict(request.gameId)) return
+  if (cooldown.value && (request.bindingId || request.action === 'CLOUD_BACKUP')) return
   planBusy.value = true
   planningCloud.value = Boolean(request.bindingId)
   localActionError.value = null
   const seq = ++planRequestSeq
   try {
-    const plan = await ipc.planAction(planInputFor(request))
+    const plan = await checkedPlan(request)
     const dialogRequest = localSavesGameId.value === request.gameId
     const quickCloudRequest = localSavesGameId.value === null && request.action === 'CLOUD_BACKUP'
     // 弹窗已关闭、取消了确认，或这份响应不属于当前打开的本地存档弹窗。
@@ -746,12 +842,13 @@ function beginCloudSnapshotAction(
 }
 
 async function onStorageChanged(): Promise<void> {
+  if (planBusy.value) closeLocalSaves()
   store.clearCloudSnapshots()
   await reloadLibrary()
   const gameId = localSavesGameId.value ?? state.selectedGameId
   if (gameId) {
     await store.refreshGame(gameId)
-    if (localSavesGameId.value) await store.loadCloudSnapshots(gameId)
+    if (localSavesGameId.value) loadCloud(gameId)
   }
 }
 
@@ -759,7 +856,7 @@ async function onCloudAdopted(gameId: string): Promise<void> {
   storageOpen.value = false
   await reloadLibrary()
   await store.selectGame(gameId)
-  store.setNotice('已从网盘登记游戏并映射本机路径；请在本地存档中选择云端版本恢复')
+  store.setNotice('已关联游戏，请选择要恢复的云端版本')
   await openLocalSaves(gameId)
 }
 
@@ -773,23 +870,24 @@ function cancelPlan(): void {
 
 async function confirmPlan(confirmations: string[]): Promise<void> {
   const pending = pendingConfirm.value
-  if (!pending || confirmBusy.value) return
+  if (!pending || confirmBusy.value || confirmErrorCanReplan.value || conflict(pending.request.gameId)) return
+  if (confirmWait.value) return
   confirmBusy.value = true
   confirmError.value = null
   confirmErrorCanReplan.value = false
   try {
-    const result = await ipc.startAction({
-      requestId: ipc.createRequestId(),
-      planId: pending.plan.planId,
-      confirmations,
-    })
-    // 先把受理回执并回任务 store；后续阶段/终态只通过 taskChanged 与 getTask 更新。
-    taskStore.replaceTask(result.task)
+    taskStore.replaceTask(await submitPlan(pending.request.gameId, pending.plan.planId, confirmations))
     planRequestSeq += 1
     pendingConfirm.value = null
     localSavesGameId.value = null
     localActionError.value = null
   } catch (error) {
+    if (unresolved.value.some(item => item.gameId === pending.request.gameId)) {
+      pendingConfirm.value = null
+      localSavesGameId.value = null
+      store.setNotice('提交结果待核对')
+      return
+    }
     const info = actionErrorInfo(error)
     confirmError.value = info.message
     // 过期 / 目标变化 / 预览过期 / 确认项不符：显示“重新预检”，用同一份参数重新取计划。
@@ -801,21 +899,21 @@ async function confirmPlan(confirmations: string[]): Promise<void> {
 
 async function replanPending(): Promise<void> {
   const pending = pendingConfirm.value
-  if (!pending || confirmBusy.value) return
+  if (!pending || confirmBusy.value || confirmWait.value) return
   const seq = ++planRequestSeq
   confirmBusy.value = true
   confirmError.value = null
-  confirmErrorCanReplan.value = false
   try {
-    const plan = await ipc.planAction(planInputFor(pending.request))
+    const plan = await checkedPlan(pending.request)
     if (seq === planRequestSeq && pendingConfirm.value?.plan.planId === pending.plan.planId) {
       pendingConfirm.value = { request: pending.request, plan }
+      confirmErrorCanReplan.value = false
     }
   } catch (error) {
     if (seq !== planRequestSeq) return
     const info = actionErrorInfo(error)
     confirmError.value = info.message
-    confirmErrorCanReplan.value = shouldReplanAfterError(info)
+    confirmErrorCanReplan.value = true
   } finally {
     confirmBusy.value = false
   }
@@ -840,9 +938,7 @@ async function onResumeTask(taskId: string): Promise<void> {
     const task = await ipc.resumeTask({ taskId })
     taskStore.replaceTask(task)
   } catch (error) {
-    const message = actionErrorInfo(error).message
-    setTaskActionError(taskId, message)
-    store.setNotice(message)
+    setTaskActionError(taskId, actionErrorInfo(error).message)
   } finally {
     taskActionBusyId.value = null
   }
@@ -857,9 +953,7 @@ async function onCancelTask(taskId: string): Promise<void> {
     taskStore.replaceTask(task)
   } catch (error) {
     // TASK_CANNOT_CANCEL 不是意外：任务仍有在途意图，保留任务并引导先“继续核对”。
-    const message = cancelErrorMessage(error)
-    setTaskActionError(taskId, message)
-    store.setNotice(message)
+    setTaskActionError(taskId, cancelErrorMessage(error))
   } finally {
     taskActionBusyId.value = null
   }
@@ -869,15 +963,9 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
   if (retryLaunchBusyId.value) return
   retryLaunchBusyId.value = taskId
   try {
-    // 只调用 launchGame；不重放 RESTORE_AND_LAUNCH 的恢复步骤，也不新建恢复计划。
-    const result = await ipc.launchGame({ gameId, requestId: ipc.createRequestId() })
-    await store.refreshGame(gameId)
-    if (!retryLaunchDoneIds.value.includes(taskId)) {
+    if (await onLaunch(gameId) && !retryLaunchDoneIds.value.includes(taskId)) {
       retryLaunchDoneIds.value = [...retryLaunchDoneIds.value, taskId]
     }
-    store.setNotice(result.launched ? '游戏已启动（没有再次恢复存档）' : '没有启动游戏，请查看当前状态')
-  } catch (error) {
-    store.setNotice(`仅重试启动失败：${ipc.errorText(error)}`)
   } finally {
     retryLaunchBusyId.value = null
   }
@@ -887,7 +975,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
 <template>
 <div class="app-shell" :class="{ 'is-big-picture': bigPictureOpen }">
     <header class="topbar" data-tauri-drag-region>
-      <button class="brand" type="button" aria-label="GameHub 首页" @click="store.selectGame(state.gameOrder[0] ?? null)">
+      <button class="brand" type="button" aria-label="GameHub 首页" @click="store.selectGame(state.selectedGameId ?? state.gameOrder[0] ?? null)">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none">
             <path d="M7.5 8.2h9a3.5 3.5 0 0 1 3.4 2.7l1 4.3a2.3 2.3 0 0 1-4 2l-2-1.7h-5.8l-2 1.7a2.3 2.3 0 0 1-4-2l1-4.3a3.5 3.5 0 0 1 3.4-2.7Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
@@ -928,7 +1016,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
         <button class="window-control" type="button" aria-label="最大化或还原窗口" title="最大化 / 还原" @click="toggleMaximizeWindow">
           <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="3.2" y="3.2" width="9.6" height="9.6" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.2" /></svg>
         </button>
-        <button class="window-control window-control-close" type="button" aria-label="关闭 GameHub" title="关闭" @click="closeWindow">
+        <button class="window-control window-control-close" type="button" aria-label="关闭 GameHub" title="关闭" @click="closeWindow()">
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" /></svg>
         </button>
       </div>
@@ -999,8 +1087,9 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           :active-task="selectedActiveTask"
           @launch="onLaunch"
           @edit="openEdit"
-          :operation="saveOperation"
-          @refresh-cloud="(id) => store.loadCloudSnapshots(id, true)"
+          :operation="saveOperation || cloudWait || conflict(selectedDetail.gameId)"
+          :busy-label="conflict(selectedDetail.gameId)"
+          @refresh-cloud="(id) => loadCloud(id, true)"
           @preview-cloud="previewCloud"
           @open-location="onOpenLocation"
           @unlink="askUnlink"
@@ -1023,13 +1112,21 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           />
         </GameDetail>
         <div v-else-if="selectedGame" class="detail-loading" role="status">
-          <p class="muted">正在读取“{{ selectedGame.name }}”的详情…</p>
+          <p class="muted">无法读取“{{ selectedGame.name }}”的详情</p>
+          <button class="btn btn-secondary" @click="store.ensureDetail(selectedGame.gameId)">重新读取</button>
         </div>
       </section>
     </main>
 
+    <ActionDialog v-if="closePrompt" open title="仍有游戏或任务在运行" confirm-label="仍然退出"
+      description="退出可能中断任务、计时和自动备份。建议最小化窗口。"
+      @cancel="closePrompt = false" @confirm="closeWindow(true)" />
     <Transition name="toast">
-      <div v-if="state.notice" class="toast" role="status">
+      <div v-if="unresolved[0]" class="toast" role="alert">
+        <span>{{ unresolved[0].name }} · {{ unresolved[0].error || '提交结果待核对' }}</span>
+        <button :disabled="checkingReceipt" @click="reconcile(unresolved[0].gameId)">核对结果</button>
+      </div>
+      <div v-else-if="state.notice" class="toast" role="status">
         <span>{{ state.notice }}</span>
         <button type="button" aria-label="关闭提示" @click="store.setNotice(null)">×</button>
       </div>
@@ -1063,7 +1160,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       v-if="unlinkTarget"
       :open="true"
       title="移出游戏列表？"
-      :description="`将“${unlinkTarget.name}”移出本机登记。不会删除游戏程序、存档或云端历史，已经保存的配图会保留。`"
+      :description="`仅移出“${unlinkTarget.name}”，保留游戏文件、配图和所有存档。`"
       confirm-label="移出列表"
       :danger="true"
       :busy="unlinking"
@@ -1083,7 +1180,8 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       v-bind="localSavesView"
       :start-local="startLocal"
       :initial-snapshot-id="initialSnapshotId"
-      @load-cloud="localSavesGameId && store.loadCloudSnapshots(localSavesGameId)"
+      :version-keys="versionKeys"
+      @load-cloud="localSavesGameId && loadCloud(localSavesGameId)"
       :game="localSavesGame"
       :storage="state.storage"
       :action-error="localActionError"
@@ -1097,7 +1195,9 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @undo-clear="beginUndoClear"
       @retry-cloud="retryCloudSnapshots"
       @delete-cloud="deleteCloudVersion"
-      :operation="saveOperation"
+      :operation="dialogOperation"
+      :cloud-wait="cloudWait"
+      :locked="planBusy || deletingCloud"
       @cloud-backup="beginCloudBackup"
       @restore-cloud="(snapshotId) => beginCloudSnapshotAction('RESTORE', snapshotId)"
       @restore-cloud-launch="(snapshotId) => beginCloudSnapshotAction('RESTORE_AND_LAUNCH', snapshotId)"
@@ -1107,14 +1207,26 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       v-if="bigPictureOpen"
       :games="bigPictureGames"
       :initial-game-id="state.selectedGameId"
+      :version-keys="versionKeys"
       :blocked="bigPictureBlocked"
-      :tasks="activeTasks"
+      :tasks="allTasks"
+      :busy-games="busyGames"
+      :unresolved="unresolved"
+      :checking-receipt="checkingReceipt"
+      :action-busy-task-id="taskActionBusyId"
+      :action-errors="taskActionErrors"
+      :retry-launch-busy-id="retryLaunchBusyId"
+      :launch-retried-ids="retryLaunchDoneIds"
+      @reconcile="reconcile"
+      @retry-launch="onRetryLaunch"
+      @dismiss="dismissTask"
       :local-saves-game="localSavesGame"
       :local-saves-view="localSavesGame ? localSavesView : null"
       :local-action-error="localActionError"
       :pending-confirm="pendingConfirm"
       :confirm-busy="confirmBusy"
-      :confirm-error="confirmError"
+      :confirm-waiting="Boolean(confirmWait)"
+      :confirm-error="confirmWait || confirmError"
       :confirm-can-replan="confirmErrorCanReplan"
       :cloud-connected="state.storage.state === 'CONNECTED'"
       @close="closeBigPicture"
@@ -1129,12 +1241,13 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @restore-local-launch="(snapshotId) => beginSnapshotAction('RESTORE_AND_LAUNCH', snapshotId)"
       @retry-local="retryLocalSaves"
       @upload-cloud="beginCloudBackup()"
-      @load-cloud="localSavesGameId && store.loadCloudSnapshots(localSavesGameId)"
+      @load-cloud="localSavesGameId && loadCloud(localSavesGameId)"
       @refresh-cloud="retryCloudSnapshots"
       @delete-cloud="deleteCloudVersion"
-      :operation="saveOperation"
+      :operation="saveOperation || (!activeTasks.some(task => task.gameId === localSavesGameId) ? dialogOperation : '')"
       :deleting="deletingCloud"
-      :cooldown="cooldown"
+      :locked="planBusy || deletingCloud"
+      :cloud-wait="cloudWait"
       @resume="onResumeTask"
       @cancel-task="onCancelTask"
       :notice="state.notice"
@@ -1168,7 +1281,8 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       :plan="pendingConfirm.plan"
       :game-name="pendingConfirm.request.gameName"
       :busy="confirmBusy"
-      :error="confirmError"
+      :error="confirmWait || confirmError"
+      :waiting="Boolean(confirmWait)"
       :can-replan="confirmErrorCanReplan"
       @confirm="confirmPlan"
       @cancel="cancelPlan"

@@ -31,6 +31,7 @@ vi.mock('../ipc/client', async (importOriginal) => {
     startAction: vi.fn(),
     resumeTask: vi.fn(),
     cancelTask: vi.fn(),
+    getRequest: vi.fn(),
     getTask: vi.fn(),
   }
 })
@@ -99,6 +100,53 @@ beforeEach(() => {
 
 afterEach(() => {
   document.body.innerHTML = ''
+})
+
+it('两款游戏同时待核对时，下一款的错误不会覆盖当前提示，逐笔查询原请求', async () => {
+  const games = [summary('雾岭'), { ...summary('长夜'), gameId: 'game-2' }]
+  vi.mocked(ipc.getBootstrap).mockResolvedValue(bootstrap(games))
+  vi.mocked(ipc.getGame).mockResolvedValue({ game: detail('雾岭') })
+  localStorage.setItem('gamehub.pendingReceipts', JSON.stringify(games.map(({ gameId }) => ({
+    gameId, requestId: `request-${gameId}`, planId: `plan-${gameId}`,
+  }))))
+  vi.mocked(ipc.getRequest).mockRejectedValueOnce(new Error('第一笔超时')).mockRejectedValueOnce(new Error('第二笔断线'))
+    .mockRejectedValue(new ipc.IpcBusinessError({ code: 'REQUEST_NOT_FOUND', message: '未受理', next: 'REPLAN', taskId: null }))
+  const wrapper = mount(App, { attachTo: document.body, global: { stubs: { Transition: true } } })
+  await settle()
+  const first = wrapper.get('.toast').text()
+  await wrapper.get('.toast button').trigger('click')
+  await settle()
+  const second = wrapper.get('.toast').text()
+  await wrapper.get('.toast button').trigger('click')
+  await settle()
+  expect(localStorage.getItem('gamehub.pendingReceipts')).toBe('[]')
+  wrapper.unmount()
+  expect(first).toContain('雾岭')
+  expect(first).toContain('第一笔超时')
+  expect(first).not.toContain('第二笔断线')
+  expect(second).toContain('长夜')
+  expect(second).toContain('第二笔断线')
+  expect(ipc.startAction).not.toHaveBeenCalled()
+})
+
+it('桌面连续点击只发起一次启动，成功后按运行中状态更新', async () => {
+  vi.mocked(ipc.getBootstrap).mockResolvedValue(bootstrap([summary('演示')]))
+  vi.mocked(ipc.getGame).mockResolvedValue({ game: detail('演示') })
+  let finish!: () => void
+  vi.mocked(ipc.launchGame).mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ gameId: GAME_ID, launched: true, pid: 42, processState: 'RUNNING' })
+  }))
+  const wrapper = mount(App, { attachTo: document.body })
+  await settle()
+  const button = wrapper.get('.btn-launch')
+  await Promise.all([button.trigger('click'), button.trigger('click'), button.trigger('click')])
+  expect(ipc.launchGame).toHaveBeenCalledTimes(1)
+  vi.mocked(ipc.getGame).mockResolvedValue({ game: { ...detail('演示'), processState: 'RUNNING', primaryAction: 'RUNNING' } })
+  finish()
+  await settle()
+  expect(wrapper.get('.btn-launch').text()).toContain('运行中')
+  expect(wrapper.get('.btn-launch').attributes('disabled')).toBeDefined()
+  wrapper.unmount()
 })
 
 describe('App 空库与纯文本渲染', () => {
@@ -251,7 +299,7 @@ describe('任务提示归属当前游戏', () => {
     await settle()
     expect(wrapper.find('.game-detail h1').text()).toBe('游戏一')
     expect(wrapper.find('.task-strip').exists()).toBe(true)
-    expect(wrapper.find('.task-strip').text()).toContain('上传云备份（保留本地）')
+    expect(wrapper.get('.task-strip .task-title').text()).toBe('云备份')
     // Other game's running task is marked on its game-list card while game 1 is selected.
     expect(wrapper.findAll('.game-item')[1]!.find('.task-pulse').exists()).toBe(true)
 
@@ -287,9 +335,10 @@ describe('详情状态卡与上传反馈', () => {
     const wrapper = mount(App, { attachTo: document.body })
     await settle()
     expect(wrapper.find('[data-testid="backup-time"]').text()).toBe('2026-12-25 23:11')
-    expect(wrapper.find('[data-testid="backup-time"]').element.parentElement?.textContent).toContain('最近一次成功校验的云端备份')
-    expect(wrapper.find('[data-testid="transfer-status"]').text()).toBe('上传中')
-    expect(wrapper.find('.task-activity-hint').text()).toContain('正在上传存档到云端')
+    expect(wrapper.find('[data-testid="backup-time"]').element.parentElement?.textContent).toContain('最近已校验')
+    expect(wrapper.get('.task-strip .task-status').text()).toBe('上传中')
+    expect(wrapper.text().match(/上传中/g)).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('正在上传存档到云端')
     expect(wrapper.find('.task-progress-track').classes()).toContain('is-indeterminate')
     expect(wrapper.find('.task-progress-track').attributes('role')).toBe('progressbar')
     wrapper.unmount()
@@ -301,11 +350,12 @@ describe('退出备份与添加游戏', () => {
   it.each([true, false])('稳定运行只轮询轻量状态，确认退出后仅在没有额外确认项时上传 %s', async (safe) => {
     vi.useFakeTimers({toFake:['setInterval','clearInterval']})
     let status: GameSummary['processState'] = 'RUNNING'
-    vi.mocked(ipc.getBootstrap).mockResolvedValue(bootstrap([{...summary('demo'),processState:status}]))
+    vi.mocked(ipc.getBootstrap).mockResolvedValue({ ...bootstrap([{...summary('demo'),processState:status}]),
+      storage: { ...STORAGE, state: 'CONNECTED', provider: 'WebDAV' } })
     vi.mocked(ipc.getGame).mockImplementation(async () => ({game:{...detail('demo'),processState:status}}))
     vi.mocked(ipc.getProcessStatuses).mockImplementation(async () => ({games:[{gameId:GAME_ID,processState:status,playtimeSeconds:90,lastPlayedAt:null}]}))
     vi.mocked(ipc.prepareAutoBackup).mockResolvedValue({enabled:true,changed:true,fingerprint:'digest',lastSuccessAt:null})
-    vi.mocked(ipc.planAction).mockResolvedValue({planId:'plan',action:'CLOUD_BACKUP',requiredConfirmations:safe ? [] : ['REPLACE_LOCAL']} as Awaited<ReturnType<typeof ipc.planAction>>)
+    vi.mocked(ipc.planAction).mockResolvedValue({gameId:GAME_ID,planId:'plan',action:'CLOUD_BACKUP',requiredConfirmations:safe ? [] : ['REPLACE_LOCAL']} as Awaited<ReturnType<typeof ipc.planAction>>)
     vi.mocked(ipc.startAction).mockResolvedValue({created:true,requestId:'req',originalRequestId:'req',task:{taskId:'t1',gameId:GAME_ID,requestId:'req',bindingId:'binding',snapshotId:'snap-auto-1',action:'CLOUD_BACKUP',state:'RUNNING',seq:1,error:null,progress:null,result:null}})
     const wrapper=mount(App)
     try {

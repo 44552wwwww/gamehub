@@ -400,6 +400,24 @@ describe('createTaskStore 任务事件合并', () => {
 })
 
 describe('TaskStrip 任务展示', () => {
+  it('中断后等待核对时不再把上次上传进度显示为正在上传', () => {
+    const wrapper = mount(TaskStrip, { props: { tasks: [makeTask({ state: 'CHECKING', action: 'CLOUD_BACKUP',
+      progress: { phase: 'UPLOADING', completedBytes: 250, totalBytes: 500 } })] } })
+    expect(wrapper.get('.task-status').text()).toBe('待核对')
+    expect(wrapper.find('.task-spinner').exists()).toBe(false)
+    expect(wrapper.find('.task-percent').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('上传中')
+    expect(wrapper.text()).toContain('继续核对')
+  })
+
+  it('打包完成但上传失败时不宣称已通过云端校验', () => {
+    const wrapper = mount(TaskStrip, { props: { tasks: [makeTask({ action: 'CLOUD_BACKUP', state: 'FINISHED',
+      result: makeResult({ completedSteps: ['cloud-backup-package-1'], failedItems: ['CLOUD_BACKUP_UPLOAD'] }) })] } })
+    expect(wrapper.text()).not.toContain('完成完整性校验')
+    expect(wrapper.text()).not.toContain('CLOUD_BACKUP_UPLOAD')
+    expect(wrapper.text()).toContain('未完成：上传')
+  })
+
   it('已知总量展示阶段、状态文字/图标、已完成/总量与百分比', () => {
     const wrapper = mount(TaskStrip, {
       props: {
@@ -413,9 +431,8 @@ describe('TaskStrip 任务展示', () => {
       },
     })
 
-    expect(wrapper.find('.task-title').text()).toBe('上传云备份（保留本地）')
-    expect(wrapper.find('.task-phase').text()).toBe('上传')
-    expect(wrapper.find('.task-status').text()).toBe('正在执行')
+    expect(wrapper.find('.task-title').text()).toBe('云备份')
+    expect(wrapper.find('.task-status').text()).toBe('上传中')
     expect(wrapper.find('.task-icon').classes()).toContain('task-spinner')
     expect(wrapper.find('.task-percent').text()).toBe('50%')
     expect(wrapper.find('.task-bytes').text()).toBe('512 B / 1.00 KiB')
@@ -443,9 +460,8 @@ describe('TaskStrip 任务展示', () => {
 
     const rows = wrapper.findAll('.task-strip-row')
     expect(rows).toHaveLength(2)
-    expect(rows[0]?.find('.task-phase').text()).toBe('打包')
-    expect(rows[0]?.find('.task-status').text()).toBe('正在执行')
-    expect(rows[1]?.find('.task-status').text()).toBe('已受理，等待开始')
+    expect(rows[0]?.find('.task-status').text()).toBe('打包中')
+    expect(rows[1]?.find('.task-status').text()).toBe('等待开始')
     expect(rows[1]?.find('.task-icon').text()).toBe('◷')
     expect(wrapper.find('.task-percent').exists()).toBe(false)
     expect(wrapper.find('.task-bytes').exists()).toBe(false)
@@ -478,15 +494,15 @@ describe('TaskStrip 任务展示', () => {
     expect(row.find('.task-status').text()).toBe('成功')
     expect(row.find('.task-icon').text()).toBe('✓')
     expect(row.find('.task-icon').classes()).not.toContain('task-spinner')
-    expect(row.find('.task-percent').text()).toBe('100%')
+    expect(row.find('.task-percent').exists()).toBe(false)
+    expect(row.text()).not.toContain('UPLOAD')
     const details = row.findAll('.task-detail').map((detail) => detail.text())
     expect(details).toEqual(
       expect.arrayContaining([
-        '已完成步骤：UPLOAD、VERIFY',
         '已移除 3.00 KiB',
         '已恢复 2 个文件',
         '保留 1 项',
-        '启动状态：LAUNCHED',
+        '游戏已启动',
       ]),
     )
   })
@@ -507,7 +523,7 @@ describe('TaskStrip 任务展示', () => {
     expect(row.find('.task-status').text()).toBe('部分完成')
     expect(row.find('.task-icon').text()).toBe('◐')
     expect(row.text()).not.toContain('成功')
-    expect(row.findAll('.task-detail').map((detail) => detail.text())).toContain('未完成项：CLEAN_LOCAL')
+    expect(row.findAll('.task-detail').map((detail) => detail.text())).toContain('未完成：清理本地存档')
 
     const onlyFailed = mount(TaskStrip, {
       props: {
@@ -568,8 +584,8 @@ describe('TaskStrip 任务展示', () => {
     expect(row.find('.task-status').text()).toBe('部分完成')
     expect(row.find('.task-icon').text()).toBe('◐')
     expect(row.find('.task-error').text()).toContain('存档已恢复，但游戏未能启动')
-    expect(row.text()).toContain('已完成步骤：RESTORE')
-    expect(row.text()).toContain('未完成项：LAUNCH')
+    expect(row.text()).toContain('已恢复 12 个文件')
+    expect(row.text()).toContain('未完成：启动游戏')
   })
 
   it('FINISHED 但没有 result 或没有完成证据时不冒充成功', () => {
@@ -578,7 +594,7 @@ describe('TaskStrip 任务展示', () => {
     })
     const row = withoutResult.find('.task-strip-row')
     expect(row.attributes('data-outcome')).toBe('unknown')
-    expect(row.find('.task-status').text()).toBe('已结束，结果待核对')
+    expect(row.find('.task-status').text()).toBe('结果待核对')
     expect(row.find('.task-icon').text()).toBe('?')
     expect(row.text()).not.toContain('成功')
 
@@ -586,7 +602,7 @@ describe('TaskStrip 任务展示', () => {
       props: { tasks: [makeTask({ state: 'FINISHED', error: null, result: makeResult() })] },
     })
     expect(emptyResult.find('.task-strip-row').attributes('data-outcome')).toBe('unknown')
-    expect(emptyResult.find('.task-status').text()).toBe('已结束，结果待核对')
+    expect(emptyResult.find('.task-status').text()).toBe('结果待核对')
   })
 
   it('按可选扩展字段展示 recoverableErrorCode，不修改共享 TaskView 契约', () => {
@@ -600,10 +616,11 @@ describe('TaskStrip 任务展示', () => {
     }
     const wrapper = mount(TaskStrip, { props: { tasks: [taskWithRecovery] } })
 
-    expect(wrapper.find('.task-status').text()).toBe('等待你确认')
+    expect(wrapper.find('.task-status').text()).toBe('待核对')
     expect(wrapper.find('.task-icon').text()).toBe('Ⅱ')
     expect(wrapper.find('.task-error').text()).toContain('网盘授权已过期')
-    expect(wrapper.find('.task-recoverable').text()).toBe('可恢复错误码：REAUTH_THEN_RETRY')
+    expect(wrapper.get('.task-status').attributes('title')).toBe('REAUTH_THEN_RETRY')
+    expect(wrapper.text()).not.toContain('REAUTH_THEN_RETRY')
     expect(taskWithRecovery.recoverableErrorCode).toBe('REAUTH_THEN_RETRY')
   })
 
@@ -621,7 +638,7 @@ describe('TaskStrip 任务展示', () => {
     })
 
     expect(wrapper.find('.task-title').text()).toBe('FUTURE_ACTION')
-    expect(wrapper.find('.task-phase').text()).toBe('FUTURE_PHASE')
+    expect(wrapper.find('.task-status').text()).toBe('FUTURE_PHASE')
     expect(wrapper.find('.task-percent').text()).toBe('0%')
   })
 
@@ -647,7 +664,7 @@ describe('TaskStrip 任务展示', () => {
     expect(row.text()).not.toContain('成功')
   })
 
-  it('CHECKING / WAITING_USER 显示“继续核对 / 取消（若允许）”并发出 taskId', async () => {
+  it('仅 CHECKING 提供尝试取消，两种状态都可继续核对，操作绑定对应任务', async () => {
     const wrapper = mount(TaskStrip, {
       props: {
         tasks: [
@@ -658,23 +675,21 @@ describe('TaskStrip 任务展示', () => {
     })
     const rows = wrapper.findAll('.task-strip-row')
     expect(rows).toHaveLength(2)
-    for (const row of rows) {
-      const labels = row.findAll('.task-strip-actions button').map((button) => button.text())
-      expect(labels).toEqual(['继续核对', '取消（若允许）'])
-    }
-    const resume = rows[0]!.findAll('.task-strip-actions button')[0]!
-    const cancel = rows[1]!.findAll('.task-strip-actions button')[1]!
+    expect(rows.map(row => row.findAll('.task-strip-actions button').map(button => button.text())))
+      .toEqual([['继续核对', '尝试取消'], ['继续核对']])
+    const resume = rows[1]!.findAll('.task-strip-actions button')[0]!
+    const cancel = rows[0]!.findAll('.task-strip-actions button')[1]!
     await resume.trigger('click')
     await cancel.trigger('click')
-    expect(wrapper.emitted('resume')).toEqual([['task-checking']])
-    expect(wrapper.emitted('cancel')).toEqual([['task-waiting']])
+    expect(wrapper.emitted('resume')).toEqual([['task-waiting']])
+    expect(wrapper.emitted('cancel')).toEqual([['task-checking']])
     expect(wrapper.emitted('retryLaunch')).toBeUndefined()
   })
 
   it('任务操作进行中禁用按钮，并可在行内显示后端错误（如 TASK_CANNOT_CANCEL）', () => {
     const wrapper = mount(TaskStrip, {
       props: {
-        tasks: [makeTask({ taskId: 'task-waiting', state: 'WAITING_USER' })],
+        tasks: [makeTask({ taskId: 'task-waiting', state: 'CHECKING' })],
         actionBusyTaskId: 'task-waiting',
         actionErrors: { 'task-waiting': '不能安全取消：任务有待回滚内容，请先继续核对' },
       },
@@ -694,7 +709,7 @@ describe('TaskStrip 任务展示', () => {
       state: 'FINISHED',
       error: makeError({
         code: 'LAUNCH_FAILED',
-        message: '存档进度已恢复（local），但游戏未启动；仅可重试启动：调用 launchGame',
+        message: '存档已恢复，游戏未启动：程序不存在',
         next: 'RETRY_LAUNCH_ONLY',
         taskId: 'task-launch',
       }),
@@ -702,7 +717,8 @@ describe('TaskStrip 任务展示', () => {
     })
     const wrapper = mount(TaskStrip, { props: { tasks: [task] } })
     expect(wrapper.find('.task-status').text()).toBe('部分完成')
-    expect(wrapper.find('[data-testid="launch-retry-note"]').text()).toBe('存档已恢复、游戏未启动')
+    expect(wrapper.get('.task-error').text()).toBe('存档已恢复，游戏未启动：程序不存在')
+    expect(wrapper.find('[data-testid="launch-retry-note"]').exists()).toBe(false)
     const retry = wrapper.get('.task-strip-actions button')
     expect(retry.text()).toBe('仅重试启动')
     await retry.trigger('click')
@@ -720,7 +736,8 @@ describe('TaskStrip 任务展示', () => {
     expect(wrapper.get('.task-strip-actions button').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.task-strip-actions button').text()).toBe('正在重试启动…')
     await wrapper.setProps({ retryLaunchBusyId: null, launchRetriedIds: ['task-launch'] })
-    expect(wrapper.find('[data-testid="launch-retry-note"]').text()).toBe('已仅重试启动')
+    expect(wrapper.find('[data-testid="launch-retry-note"]').text()).toBe('已重新启动游戏')
+    expect(wrapper.find('.task-error').exists()).toBe(false)
     expect(wrapper.find('.task-strip-actions button').exists()).toBe(false)
   })
 })

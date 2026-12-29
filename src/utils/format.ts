@@ -39,7 +39,7 @@ export function formatPlaytime(seconds: number): string {
 }
 
 export function cloudSource(id: string): string {
-  if (id.startsWith('snap-auto-')) return '退出自动备份'
+  if (id.startsWith('snap-auto-')) return '自动备份'
   if (id.startsWith('snap-manual-')) return '手动备份'
   return '云端备份'
 }

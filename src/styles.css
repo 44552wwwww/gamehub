@@ -2135,12 +2135,6 @@ h3 {
   color: #ffd189;
 }
 
-.plan-note {
-  color: #93aecf;
-  font-size: 12px;
-  line-height: 1.7;
-}
-
 .restore-preview {
   display: flex;
   flex-direction: column;
@@ -2268,12 +2262,6 @@ h3 {
   color: #a9c2e0;
 }
 
-.restore-footnote {
-  color: #7e99ba;
-  font-size: 10.5px;
-  line-height: 1.6;
-}
-
 .plan-fact {
   color: #90aacb;
   font-size: 11.5px;
@@ -2319,13 +2307,6 @@ h3 {
   display: block;
   font-weight: 600;
   overflow-wrap: anywhere;
-}
-
-.confirm-check small {
-  display: block;
-  color: #86a0c2;
-  font-size: 10.5px;
-  line-height: 1.55;
 }
 
 .confirm-free {
@@ -3198,9 +3179,7 @@ html[data-theme="light"] .restore-size {
 
 html[data-theme="light"] .snapshot-id,
 html[data-theme="light"] .restore-path,
-html[data-theme="light"] .restore-footnote,
 html[data-theme="light"] .plan-fact,
-html[data-theme="light"] .plan-note,
 html[data-theme="light"] .local-saves-empty {
   color: #6a82a1;
 }
@@ -3279,7 +3258,6 @@ html[data-theme="light"] .confirm-checks {
 }
 
 html[data-theme="light"] .confirm-checks legend,
-html[data-theme="light"] .confirm-check small,
 html[data-theme="light"] .confirm-free {
   color: #607b9b;
 }

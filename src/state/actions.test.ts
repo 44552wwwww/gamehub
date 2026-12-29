@@ -59,8 +59,7 @@ describe('动作确认项纯函数', () => {
   it('requiredConfirmations 逐项转成 checkbox 文案，未知项不静默放行', () => {
     const entries = confirmationEntries(['CLEAR_LOCAL', 'UNKNOWN_FUTURE_GATE'])
     expect(entries.map((entry) => entry.key)).toEqual(['CLEAR_LOCAL', 'UNKNOWN_FUTURE_GATE'])
-    expect(entries[0]!.label).toContain('清空本地存档')
-    expect(entries[0]!.label).toContain('恢复副本')
+    expect(entries[0]!.label).toBe('我确认清空已登记的本地存档')
     expect(entries[1]!.label).toBe('我确认：UNKNOWN_FUTURE_GATE')
     expect(confirmationEntries([])).toEqual([])
     expect(confirmationEntries(undefined)).toEqual([])
@@ -77,7 +76,7 @@ describe('动作确认项纯函数', () => {
   })
 
   it('动作名与提交按钮名来自统一标签，未知动作原样回退', () => {
-    expect(actionLabel('CLEAR_LOCAL')).toBe('清空本地进度')
+    expect(actionLabel('CLEAR_LOCAL')).toBe('清空本地存档')
     expect(submitLabel('BACKUP')).toBe('备份到本机')
     expect(submitLabel('RESTORE_AND_LAUNCH')).toBe('确认恢复并启动')
     expect(submitLabel('FUTURE_ACTION')).toBe('确认')
@@ -102,7 +101,7 @@ describe('恢复预览展示纯函数', () => {
   it('目录策略按后端 MERGE / REPLACE 展示', () => {
     expect(strategyText('MERGE')).toContain('保留快照外的文件')
     expect(strategyText('REPLACE')).toContain('整体替换')
-    expect(strategyText(null)).toBe('以计划为准')
+    expect(strategyText(null)).toBe('请核对文件变化')
   })
 })
 
@@ -140,10 +139,10 @@ describe('错误按 code / next 决定后续动作', () => {
 })
 
 describe('任务后续动作纯函数', () => {
-  it('只有 CHECKING / WAITING_USER 才提供继续核对与尝试取消', () => {
+  it('CHECKING 和 WAITING_USER 支持继续核对，只有前者可尝试取消', () => {
     for (const state of ['CHECKING', 'WAITING_USER'] as const) {
       expect(canResumeTask(task({ state }))).toBe(true)
-      expect(canAttemptCancelTask(task({ state }))).toBe(true)
+      expect(canAttemptCancelTask(task({ state }))).toBe(state === 'CHECKING')
     }
     for (const state of ['ACCEPTED', 'RUNNING', 'ROLLING_BACK', 'FINISHED'] as const) {
       expect(canResumeTask(task({ state }))).toBe(false)

@@ -98,7 +98,7 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     listCloudSnapshots: overrides.listCloudSnapshots ?? ipc.listCloudSnapshots,
   }
   const state = reactive<LibraryState>(emptyState())
-  const detailRequests = new Map<string, Promise<void>>()
+  const detailRequests = new Map<string, Promise<GameDetail | null>>()
   /** 每个 gameId 最新的本地存档读取令牌；迟到响应只有令牌仍最新时才写回。 */
   const localSavesTokens = new Map<string, number>()
   const localSavesRequests = new Map<string, Promise<void>>()
@@ -123,26 +123,29 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     }
   }
 
-  async function loadDetail(gameId: string, force = false): Promise<void> {
-    if (!state.gamesById[gameId]) return
-    if (!force && state.detailsById[gameId]) return
+  async function loadDetail(gameId: string, force = false): Promise<GameDetail | null> {
+    if (!state.gamesById[gameId]) return null
+    const cached = state.detailsById[gameId]
+    if (!force && cached) return cached
     const pending = detailRequests.get(gameId)
-    if (pending) return pending
+    if (!force && pending) return pending
 
-    state.detailLoadingId = gameId
-    const request = (async () => {
-      try {
-        const result = await deps.getGame({ gameId })
-        // 当前选择可能已经变化；详情仍按 gameId 缓存，不串到其他游戏。
-        storeDetail(result.game)
-      } catch (error) {
-        const info = failure(error)
-        state.notice = `读取“${state.gamesById[gameId]?.name ?? '游戏'}”详情失败：${info.message}`
-      } finally {
-        if (state.detailLoadingId === gameId) state.detailLoadingId = null
-        detailRequests.delete(gameId)
+    if (!cached) state.detailLoadingId = gameId
+    const request: Promise<GameDetail | null> = deps.getGame({ gameId }).then(({ game }) => {
+      const summary = state.gamesById[gameId]
+      if (detailRequests.get(gameId) !== request || !summary || game.gameId !== gameId || game.revision < summary.revision) return null
+      storeDetail(game)
+      return game
+    }).catch(error => {
+      if (detailRequests.get(gameId) === request) {
+        state.notice = `读取“${state.gamesById[gameId]?.name ?? '游戏'}”详情失败：${failure(error).message}`
       }
-    })()
+      return null
+    }).finally(() => {
+      if (detailRequests.get(gameId) !== request) return
+      if (state.detailLoadingId === gameId) state.detailLoadingId = null
+      detailRequests.delete(gameId)
+    })
     detailRequests.set(gameId, request)
     return request
   }
@@ -157,7 +160,10 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
       loaded = boot
       const nextOrder = boot.games.map((game) => game.gameId)
       const nextGames: Record<string, GameSummary> = {}
-      for (const game of boot.games) nextGames[game.gameId] = game
+      for (const game of boot.games) {
+        nextGames[game.gameId] = game
+        if (game.revision !== state.gamesById[game.gameId]?.revision) detailRequests.delete(game.gameId)
+      }
 
       state.gameOrder = nextOrder
       state.gamesById = nextGames
@@ -192,15 +198,8 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     if (gameId) await loadDetail(gameId)
   }
 
-  async function refreshGame(gameId: string): Promise<GameDetail | null> {
-    try {
-      const result = await deps.getGame({ gameId })
-      storeDetail(result.game)
-      return result.game
-    } catch (error) {
-      state.notice = failure(error).message
-      return null
-    }
+  function refreshGame(gameId: string): Promise<GameDetail | null> {
+    return loadDetail(gameId, true)
   }
 
   /** Apply lightweight poll results without re-reading images or full game details. */
@@ -335,6 +334,8 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
   }
 
   function forgetGame(gameId: string): void {
+    detailRequests.delete(gameId)
+    if (state.detailLoadingId === gameId) state.detailLoadingId = null
     delete state.gamesById[gameId]
     delete state.detailsById[gameId]
     state.gameOrder = state.gameOrder.filter((id) => id !== gameId)

@@ -2,6 +2,18 @@
 
 Windows 本地游戏库与存档管理桌面端。技术栈为 Tauri 2 + Vue 3 + TypeScript + Rust，业务逻辑只在本机运行，不提供 HTTP 业务服务，不使用数据库。
 
+## 双模式操作
+
+- 在桌面登记游戏、编辑路径和连接网盘。大屏用 LB／RB 或 L1／R1（键盘 Q／E）切换游戏、游戏记录、存档管理；☰ 或 Options（键盘 T）打开后台任务，B 或 ○（键盘 Esc）逐层返回。退出大屏时桌面跟随所选游戏。
+- 主页左右选游戏，A 启动或执行提示操作，X 打开存档，Y 设置当前游戏。存档页左右切换本地／云端，上下选版本，A 预览恢复，X 预览恢复并启动，Y 打开更多操作。删除云端版本需要单独确认。
+- 同一款游戏提交结果不明时，在任务中核对原请求。恢复已完成而启动失败时只重试启动。网盘限流期间可查看缓存和管理未被任务占用的本地存档。
+
+## Windows 构建与验证
+
+在安装了 WebView2、Visual Studio C++ 构建工具、Rust stable MSVC、Node.js 20 和 pnpm 的 Windows x64 环境中，依次执行 `pnpm install --frozen-lockfile`、`pnpm openlist:prepare` 和 `pnpm tauri build --bundles nsis`。安装包输出到 `src-tauri/target/release/bundle/nsis/`。
+
+`.github/workflows/windows.yml` 仅手动触发，先运行前端单测与 Rust 库测试，再打包并上传 Actions 构建产物，不创建 Release。`node tests/ui/big-picture.mjs` 使用 Windows Edge 或 macOS Chrome 和模拟 IPC，验证两种模式间的操作，不连接实际网盘。
+
 ## 当前实施拆分
 
 详细范围、验收与明确不做项见 [docs/工作拆分.md](docs/工作拆分.md)。

@@ -568,7 +568,7 @@ impl JobStore {
             .plans
             .get(plan_id)
             .cloned()
-            .ok_or_else(|| plan_not_found(plan_id))
+            .ok_or_else(plan_not_found)
     }
 
     // -----------------------------------------------------------------------------------
@@ -622,7 +622,7 @@ impl JobStore {
             let candidate = inner
                 .plans
                 .get(plan_id)
-                .ok_or_else(|| plan_not_found(plan_id))?;
+                .ok_or_else(plan_not_found)?;
             if candidate.request_fingerprint == existing.fingerprint {
                 return self.replay_request(&inner, &existing, request_id);
             }
@@ -634,7 +634,7 @@ impl JobStore {
             .plans
             .get(plan_id)
             .cloned()
-            .ok_or_else(|| plan_not_found(plan_id))?;
+            .ok_or_else(plan_not_found)?;
 
         // 3. A consumed plan is never consumed again. A different key gets the original
         //    task and is remembered as an alias so getRequest(newKey) stays answerable.
@@ -671,7 +671,7 @@ impl JobStore {
 
         // 4. Only a brand-new acceptance validates expiry and confirmations.
         if now >= plan.expires_at {
-            return Err(plan_expired(&plan));
+            return Err(plan_expired());
         }
         let required: BTreeSet<String> = plan.required_confirmations.iter().cloned().collect();
         let provided: BTreeSet<String> = provided_confirmations.into_iter().collect();
@@ -715,10 +715,7 @@ impl JobStore {
         }) {
             return Err(ApiError::new(
                 ERR_TASK_BUSY,
-                format!(
-                    "该游戏已有未完成任务 {}，请等待其结束或查询原任务",
-                    active.view.task_id
-                ),
+                "请先处理未完成的任务",
                 "WAIT_OR_VIEW_TASK",
             )
             .with_task_id(Some(active.view.task_id.clone())));
@@ -1724,25 +1721,12 @@ fn event_from_record(record: &TaskRecord) -> TaskChangedEvent {
     }
 }
 
-fn plan_not_found(plan_id: &str) -> ApiError {
-    ApiError::new(
-        ERR_PLAN_NOT_FOUND,
-        format!("计划 {plan_id} 不存在，请重新预检"),
-        "REPLAN",
-    )
+fn plan_not_found() -> ApiError {
+    ApiError::new(ERR_PLAN_NOT_FOUND, "未找到操作计划，请重新预检", "REPLAN")
 }
 
-fn plan_expired(plan: &JobPlan) -> ApiError {
-    ApiError::new(
-        ERR_PLAN_EXPIRED,
-        format!(
-            "计划 {} 已过期（有效期至 {}），请重新预检；已受理任务不受影响",
-            plan.plan_id,
-            plan.expires_at
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        ),
-        "REPLAN",
-    )
+fn plan_expired() -> ApiError {
+    ApiError::new(ERR_PLAN_EXPIRED, "操作计划已过期，请重新预检", "REPLAN")
 }
 
 fn request_conflict(existing: &RequestView) -> ApiError {

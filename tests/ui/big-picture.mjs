@@ -1,4 +1,3 @@
-// Windows Edge smoke test. No native bridge, installed games or credentials are required.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
@@ -7,7 +6,7 @@ const server = await createServer({ server: { host: '127.0.0.1', port: 18923, st
 await server.listen()
 let browser
 try {
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
+  browser = await chromium.launch({ channel: process.platform === 'darwin' ? 'chrome' : 'msedge', headless: true })
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
   page.setDefaultTimeout(4500)
   const errors = []
@@ -26,15 +25,24 @@ try {
       lastPlayedAt: mode === 'new' ? null : new Date(Date.UTC(2026, 11, 27 - i)).toISOString(),
     }))
     const waiting = { taskId: 'waiting', gameId: 'g0', action: 'CLOUD_BACKUP', state: 'WAITING_USER', seq: 1, progress: null, result: null, error: null }
-    const tasks = mode === 'waiting' ? [waiting] : []
+    const tasks = mode === 'checking' ? [{ ...waiting, state: 'CHECKING' }] : mode === 'waiting' ? [waiting] : []
     const storage = { state: mode === 'offline' ? 'DISCONNECTED' : 'CONNECTED', provider: 'WebDAV' }
     const removed = new Set()
     const plans = new Map()
+    const callbacks = new Map()
     window.calls = []
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} }
     window.__TAURI_INTERNALS__ = {
-      metadata: { currentWindow: { label: 'main' } }, transformCallback: () => 1,
-      async invoke(command, { input } = {}) {
+      metadata: { currentWindow: { label: 'main' } },
+      transformCallback(callback) {
+        const id = callbacks.size + 1
+        callbacks.set(id, callback)
+        return id
+      },
+      async invoke(command, { input, event, handler } = {}) {
+        if (command === 'plugin:event|listen' && event === 'cloudCooldown') {
+          window.cooldown = payload => callbacks.get(handler)({ event, payload })
+        }
         if (command.startsWith('plugin:')) return 1
         window.calls.push({ command, input })
         const game = games.find(g => g.gameId === input?.gameId)
@@ -47,13 +55,17 @@ try {
           gameId: game?.gameId, snapshotId: `snap-manual-${i}`, createdAt: new Date(Date.UTC(2026, 11, 27 - i)).toISOString(),
           totalBytes: 52428800, fileCount: 43, archiveSize: 17654323,
         }))
-        if (command === 'delete_cloud_snapshot') removed.add(input.snapshotId)
+        if (command === 'delete_cloud_snapshot') removed.add(`${input.gameId}:${input.snapshotId}`)
         if (command === 'plan_action') {
+          if (window.delayPlan) await new Promise(resolve => { window.releasePlan = resolve })
           const restore = input.action.startsWith('RESTORE')
           const planId = `p${plans.size}`
-          const data = { ...input, planId, message: '请核对所选操作',
+          const message = restore ? (input.bindingId ? '云端备份已通过校验。' : '请核对本地文件变化。') : '请确认操作。'
+          const snapshot = snapshots.find(item => item.snapshotId === input.snapshotId)
+          const data = { ...input, planId, snapshot, message,
             requiredConfirmations: restore ? ['REPLACE_LOCAL'] : input.action === 'CLEAR_LOCAL' ? ['CLEAR_LOCAL'] : [],
-            restorePreview: restore ? { createFiles: 2, replaceFiles: 8, deleteFiles: 4, unchangedFiles: 30, restoreBytes: 20500, deleteBytes: 100, items: [] } : null }
+            restorePreview: restore ? { defaultStrategy: 'MERGE', createFiles: 2, replaceFiles: 8, deleteFiles: 0,
+              unchangedFiles: snapshot.fileCount - 10, restoreBytes: 20500, deleteBytes: 0, items: [] } : null }
           plans.set(planId, data)
           return { ok: true, data }
         }
@@ -71,7 +83,8 @@ try {
           get_game_media: null, current_gamepad: 'Xbox', get_auto_backup: { enabled: false },
           launch_game: { launched: false, processState: 'STOPPED' }, resume_task: done, cancel_task: done,
           list_snapshots: { snapshots }, list_recovery_items: { items: snapshots.length ? [{ ...snapshots[0], status: 'AVAILABLE', recoveryId: 'r1' }] : [] },
-          list_cloud_snapshots: { snapshots: snapshots.filter(s => !removed.has(s.snapshotId)).map(s => ({ ...s, bindingId: 'b1' })), bindingId: 'b1' },
+          list_cloud_snapshots: { snapshots: snapshots.filter(item => !removed.has(`${item.gameId}:${item.snapshotId}`))
+            .map(item => ({ ...item, bindingId: 'b1' })), bindingId: 'b1' },
           delete_cloud_snapshot: {},
         }[command]
         return { ok: true, data }
@@ -100,13 +113,15 @@ try {
   const option = name => text('.bp-panel-scroll button', name)
   const tab = name => text('.bp-page-tabs button', name)
   const main = name => text('.bp-save-main', name)
-  const cloud = text('.bp-nav button', '云存档')
+  const cloud = text('.bp-nav button', '存档管理')
   const chart = text('.bp-nav button', '游戏记录')
   const cancel = text('.bp-confirm-choice', '取消')
   const submit = el('.bp-confirm-choice').last()
   const toggle = el('.bp-confirm-choice.is-toggle')
   const row = i => el('.bp-save-row').nth(i)
   await open()
+  assert.equal(await el('.bp-tools img').count(), 0)
+  assert.match(await el('.bp-task-link').textContent(), /☰\s*后台任务/)
   for (const state of ['false', 'true']) {
     await click('.bp-tools button')
     assert.equal(await el('.bp-tools button').getAttribute('aria-pressed'), state)
@@ -134,7 +149,8 @@ try {
   await click('.bp-more')
   await click(option('关闭界面音效'))
   await click(option('开启界面音效'))
-  await click(option('游戏记录'))
+  await click('.bp-return')
+  await click(chart)
   await click('.bp-chart .bp-return')
   await click(hint('更多选项'))
   await click('.bp-overlay', { position: { x: 10, y: 10 } })
@@ -145,17 +161,21 @@ try {
   await click(hint('游戏详情'))
   await click(option('管理存档'))
   await click('.bp-close-page')
+  await click('.bp-return')
   await click(hint('管理存档'))
+  assert.equal(await el('.bp-nav button').count(), 3)
   await click(tab('本地'))
   await click(tab('云端'))
   assert.equal((await calls('list_cloud_snapshots')).length, 1)
+  await click('.bp-tools-toggle')
   await click(main('刷新云端'))
+  await click('.bp-tools-toggle')
   assert.equal((await calls('list_cloud_snapshots')).length, 2)
   console.log('Home, library, chart, options, sound, detail and cache OK', clicks)
   for (const local of [false, true]) {
     await click(tab(local ? '本地' : '云端'))
     for (let i = 0; i < 3; i++) {
-      const item = row(i + (local ? 1 : 2))
+      const item = row(i)
       for (const action of ['RESTORE', 'RESTORE_AND_LAUNCH']) {
         await item.hover()
         await click(item.locator(action === 'RESTORE' ? '.bp-save-main' : '.bp-save-secondary:not(.danger)'))
@@ -164,25 +184,39 @@ try {
         assert.equal(await submit.isDisabled(), true)
         await click(toggle)
         assert.equal(await submit.isEnabled(), true)
+        if (i === 0 && action === 'RESTORE') {
+          const before = (await calls('list_cloud_snapshots')).length
+          await page.evaluate(() => window.cooldown(9000))
+          assert.equal(await submit.isDisabled(), !local)
+          assert.equal(await cancel.isEnabled(), true)
+          await page.evaluate(() => window.cooldown(0))
+          assert.equal(await submit.isEnabled(), true)
+          assert.equal((await calls('list_cloud_snapshots')).length, before)
+        }
         await click(toggle)
         assert.equal(await submit.isDisabled(), true)
         await click(cancel)
       }
       if (!local) {
         await item.hover()
-        await click(item.locator('.danger'))
+        await click('.bp-tools-toggle')
+        await click(main('删除此云端版本'))
         await click('.bp-delete-actions button:not(.is-danger)')
+        await click('.bp-tools-toggle')
         assert.equal((await calls('delete_cloud_snapshot')).length, 0)
       }
     }
   }
   await click(tab('云端'))
-  await row(3).hover()
-  await click(row(3).locator('.danger'))
+  await row(1).hover()
+  await click('.bp-tools-toggle')
+  await click(main('删除此云端版本'))
   await click('.bp-delete-actions .is-danger')
   assert.deepEqual(await calls('delete_cloud_snapshot'), [{ gameId: 'g0', bindingId: 'b1', snapshotId: 'snap-manual-1' }])
   assert.equal((await calls('plan_action')).length, 12)
-  assert.equal(await el('.bp-save-row').count(), 4)
+  await row(1).waitFor()
+  assert.equal(await el('.bp-save-row').count(), 2)
+  assert.equal(await row(1).evaluate(element => element.classList.contains('is-focused')), true)
   await click('.bp-close-page')
   console.log('Each snapshot, restore vs restore-and-launch, confirmation gating, delete and cancel OK', clicks)
   for (const [local, name, action] of [
@@ -191,12 +225,16 @@ try {
     [true, '恢复并启动', 'RESTORE_AND_LAUNCH'], [false, '恢复并启动', 'RESTORE_AND_LAUNCH'],
   ]) {
     await click(cloud)
-    if (local) await click(tab('本地'))
+    await click(tab(local ? '本地' : '云端'))
     if (action === 'RESTORE_AND_LAUNCH') {
-      const item = row(local ? 1 : 2)
+      const item = row(0)
       await item.hover()
       await click(item.locator('.bp-save-secondary:not(.danger)'))
-    } else await click(main(name).first())
+    } else if (action === 'RESTORE') await click(row(0).locator('.bp-save-main'))
+    else {
+      await click('.bp-tools-toggle')
+      await click(main(name).first())
+    }
     await el('.bp-confirm').waitFor()
     const plan = await last('plan_action')
     assert.equal(plan.action, action)
@@ -204,6 +242,7 @@ try {
     if (action === 'BACKUP') {
       await page.evaluate(() => { window.expire = true })
       await click(submit)
+      assert.equal(await submit.isDisabled(), true)
       await click(text('.bp-confirm-choice', '重新预检'))
       await el('.bp-confirm-error').waitFor({ state: 'detached' })
       assert.deepEqual(await last('plan_action'), plan)
@@ -213,13 +252,45 @@ try {
     await el('.bp-home').waitFor()
     assert.deepEqual((await last('start_action')).confirmations, action.startsWith('RESTORE') ? ['REPLACE_LOCAL'] : action === 'CLEAR_LOCAL' ? ['CLEAR_LOCAL'] : [])
   }
+  await click(card(2))
   await click(hint('退出大屏'))
+  await click(option('返回桌面模式'))
   await el('.big-picture').waitFor({ state: 'detached' })
+  assert.equal((await el('.game-detail h1').innerText()).trim(), '游戏 2')
+  await click('.desktop-saves')
+  await click(el('.version-option').nth(1))
+  await page.evaluate(() => { window.delayPlan = true })
+  await click('[data-testid=cloud-restore]')
+  assert.equal(await el('.version-option').first().isDisabled(), true)
+  assert.equal(await el('.desktop-tabs').evaluate(node => node.inert), true)
+  await page.keyboard.press('Escape')
+  await el('.local-saves-dialog').waitFor({ state: 'detached' })
+  await page.evaluate(() => { window.delayPlan = false; window.releasePlan() })
+  await click(el('.recent-line button').nth(2))
+  await el('.action-confirm').waitFor()
+  assert.equal((await last('plan_action')).snapshotId, 'snap-manual-2')
+  assert.equal(await el('.version-option[aria-pressed=true]').getAttribute('title'), 'snap-manual-2')
+  await click('.confirm-check input')
+  await page.evaluate(() => window.cooldown(9000))
+  assert.equal(await el('[data-testid=confirm-action]').isDisabled(), true)
+  assert.match(await el('.action-confirm-error').innerText(), /网盘限流/)
+  await click(text('.action-dialog-actions button', '取消'))
+  await click(text('.desktop-tabs button', '本地快照'))
+  await click('[data-testid=local-backup]')
+  assert.equal(await el('[data-testid=confirm-action]').isEnabled(), true)
+  await click('[data-testid=confirm-action]')
+  await page.evaluate(() => window.cooldown(0))
+  await el('.local-saves-dialog').waitFor({ state: 'detached' })
+  assert.deepEqual(await last('plan_action'), { gameId: 'g2', action: 'BACKUP' })
+  await click('[data-testid=open-big-picture]')
+  await click(cloud)
+  assert.equal(await el('.bp-save-row.is-focused').getAttribute('data-bp-save-action'), '2')
   console.log('All save actions, submit, replan, exit OK', clicks)
-  for (const [name, command] of [['继续核对', 'resume_task'], ['取消任务', 'cancel_task']]) {
-    await open('waiting')
+  for (const [name, command] of [['继续核对', 'resume_task'], ['尝试取消', 'cancel_task']]) {
+    await open(command === 'cancel_task' ? 'checking' : 'waiting')
     assert.equal(await el('.bp-action').isDisabled(), true)
-    await click('.bp-more')
+    await click('.bp-task-link')
+    if (command === 'resume_task') assert.equal(await option('尝试取消').count(), 0)
     await click(option(name))
     assert.deepEqual(await last(command), { taskId: 'waiting' })
   }
@@ -264,12 +335,15 @@ try {
     await click(chart)
     await click('.bp-return')
     await click(cloud)
+    await row(0).hover()
     await page.keyboard.press('ArrowUp')
     const focused = el('.bp-save-row.is-focused')
-    assert.equal(await focused.getAttribute('data-bp-save-action'), '26')
+    assert.equal(await focused.getAttribute('data-bp-save-action'), '24')
     assert.equal(await el('.bp-save-actions').evaluate(e => e.scrollWidth <= e.clientWidth), true)
-    await click(focused.locator('.danger'))
+    await click('.bp-tools-toggle')
+    await click(main('删除此云端版本'))
     await click('.bp-delete-actions button:not(.is-danger)')
+    await click('.bp-tools-toggle')
     await click('.bp-close-page')
   }
   assert.deepEqual(errors, [])

@@ -937,12 +937,12 @@ fn analyze(
     }
     let mut warnings = vec![DeleteIssue::new(
         WARN_BACKUPS_RETAINED,
-        "本地快照、清空恢复包与云端快照/索引不在删除范围，会原样保留",
+        "保留云端备份、本地快照和清空前副本",
     )];
     if !has_cloud {
         warnings.push(DeleteIssue::new(
             WARN_NO_CLOUD_BACKUP,
-            "没有可确认的云备份；删除后无法从网盘找回，需要额外确认 DELETE_WITHOUT_CLOUD_BACKUP",
+            "未确认云端备份。若没有其他备份，删除后将无法找回存档。",
         ));
     }
 
@@ -1087,7 +1087,7 @@ fn analyze(
             let (total_files, total_bytes) = summarize_candidates(&install_info, &save_files);
             warnings.push(DeleteIssue::new(
                 WARN_OFFICIAL_OWNS_INSTALL,
-                "安装目录内的文件由官方卸载器处理（GameHub 不会自行删除它们，也不会隐藏卸载器窗口）；卸载器成功退出且游戏程序确实消失后，GameHub 只清理登记的本地存档并移除卡片",
+                "官方卸载器负责删除游戏。确认卸载成功后，GameHub 才会清理已登记的本地存档并移除游戏卡片。",
             ));
             if skipped_links {
                 warnings.push(DeleteIssue::new(

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { GameDetail, PlanActionResult, TaskView } from '../ipc/contracts'
 import * as ipc from '../ipc/client'
+import { submitPlan, pendingReceipts } from '../state/submission'
 import { actionErrorInfo, confirmationEntries, confirmationsMatch, shouldReplanAfterError } from '../state/actions'
 import { formatBytes } from '../utils/format'
 
@@ -13,6 +14,9 @@ const installDirectory = ref('')
 const uninstallerPath = ref('')
 const plan = ref<PlanActionResult | null>(null)
 const preview = computed(() => plan.value?.deletePreview ?? null)
+const extraWarnings = computed(() => preview.value?.warnings.filter(warning =>
+  !['NO_CONFIRMED_CLOUD_BACKUP', 'LOCAL_BACKUPS_AND_CLOUD_INDEX_RETAINED', 'OFFICIAL_UNINSTALLER_HANDLES_INSTALL_FILES'].includes(warning.code),
+) ?? [])
 const checked = ref<string[]>([])
 const picking = ref(false)
 const planning = ref(false)
@@ -90,14 +94,14 @@ async function confirmDelete(): Promise<void> {
   starting.value = true
   error.value = null
   try {
-    const result = await ipc.startAction({
-      planId: current.planId,
-      requestId: ipc.createRequestId(),
-      confirmations: [...current.requiredConfirmations],
-    })
-    emit('started', result.task)
+    const task = await submitPlan(props.game.gameId, current.planId, [...current.requiredConfirmations])
+    emit('started', task)
     emit('close')
   } catch (cause) {
+    if (pendingReceipts().some(receipt => receipt.gameId === props.game.gameId)) {
+      emit('close')
+      return
+    }
     const info = actionErrorInfo(cause)
     error.value = info.message
     if (shouldReplanAfterError(info)) {
@@ -137,7 +141,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
         <div class="delete-game-scroll">
           <p class="delete-game-lead">将删除<strong>游戏本体、本地登记的存档文件、游戏卡片及其配图。</strong></p>
-          <p class="delete-game-keep">云端备份、本地快照和清空恢复包将保留。若只想隐藏这款游戏，请使用“移出列表”。</p>
+          <p class="delete-game-keep">保留云端备份、本地快照和清空前副本。只想隐藏游戏？请用“移出列表”。</p>
 
           <fieldset class="delete-mode-picker" :disabled="busy">
             <legend>选择删除方式</legend>
@@ -145,14 +149,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <input type="radio" name="delete-game-mode" value="PORTABLE" :checked="mode === 'PORTABLE'" data-testid="delete-mode-portable" @change="setMode('PORTABLE')" />
               <span>
                 <strong>免安装游戏</strong>
-                <small>仅选择这款游戏的专属目录，预览清单后再确认删除。</small>
+                <small>只选这款游戏的专属目录，勿选共享目录。</small>
               </span>
             </label>
             <label class="delete-mode-option" :class="{ selected: mode === 'OFFICIAL' }">
               <input type="radio" name="delete-game-mode" value="OFFICIAL" :checked="mode === 'OFFICIAL'" data-testid="delete-mode-official" @change="setMode('OFFICIAL')" />
               <span>
                 <strong>使用官方卸载程序</strong>
-                <small>按游戏卸载程序的提示操作。完成后，GameHub 会清理已登记的存档。</small>
+                <small>确认卸载成功后，GameHub 再清理已登记的存档。</small>
               </span>
             </label>
           </fieldset>
@@ -178,9 +182,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
           <div class="delete-plan-action">
             <button class="btn btn-secondary" type="button" :disabled="!canGenerate" data-testid="delete-generate-preview" @click="generatePreview">
-              {{ planning ? '正在只读扫描候选文件…' : plan ? '刷新删除清单' : '预览删除清单' }}
+              {{ planning ? '正在扫描…' : plan ? '刷新删除清单' : '预览删除清单' }}
             </button>
-            <span class="rule-note">生成清单不会删除或改动任何文件。</span>
+            <span class="rule-note">预览不会改动文件。</span>
           </div>
 
           <div v-if="error" class="form-error delete-game-error" role="alert">
@@ -188,23 +192,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           </div>
 
           <section v-if="preview" class="delete-preview" data-testid="delete-preview" aria-labelledby="delete-preview-title">
-            <h3 id="delete-preview-title">只读候选清单与影响</h3>
+            <h3 id="delete-preview-title">删除范围</h3>
             <div class="delete-summary-grid">
-              <div><span>删除方式</span><strong>{{ preview.mode === 'OFFICIAL' ? '官方卸载程序' : '绿色版本机文件删除' }}</strong></div>
               <div><span>将删除的文件</span><strong>{{ preview.totalFiles }} 个 · {{ formatBytes(preview.totalBytes) }}</strong></div>
-              <div><span>云端备份</span><strong :class="{ 'delete-no-backup-text': !preview.hasCloudBackup }">{{ preview.hasCloudBackup ? `有 ${preview.cloudBackupSnapshotCount} 个可用云端快照` : '没有已确认的云端备份' }}</strong></div>
-              <div><span>安装文件处理</span><strong>{{ preview.installHandledBy === 'OFFICIAL_UNINSTALLER' ? '由官方卸载程序处理' : 'GameHub 删除候选文件' }}</strong></div>
+              <div><span>云端备份记录</span><strong :class="{ 'delete-no-backup-text': !preview.hasCloudBackup }">{{ preview.hasCloudBackup ? `${preview.cloudBackupSnapshotCount} 份` : '未确认' }}</strong></div>
+              <div><span>安装文件</span><strong>{{ preview.installHandledBy === 'OFFICIAL_UNINSTALLER' ? '由官方卸载程序处理' : '由 GameHub 删除' }}</strong></div>
             </div>
             <p class="delete-program-path">游戏程序：<code>{{ preview.programPath }}</code></p>
-            <p v-if="preview.mode === 'OFFICIAL'" class="delete-official-note">官方卸载程序：<code>{{ preview.uninstallerPath }}</code>。安装文件由它处理；GameHub 随后删除上面登记的本地存档根并核对结果。</p>
+            <p v-if="preview.mode === 'OFFICIAL'" class="delete-official-note">卸载程序：<code>{{ preview.uninstallerPath }}</code></p>
             <p v-if="!preview.hasCloudBackup" class="delete-warning-block" data-testid="delete-no-cloud-warning">
-              <strong>此游戏没有已确认的云端备份。</strong>删除后本地存档会永久消失，未来没有可恢复副本，只能重新开始。
+              本地存档将永久删除。若没有其他备份，进度将无法找回。
             </p>
-            <ul v-if="preview.warnings.length" class="delete-warning-list">
-              <li v-for="warning in preview.warnings" :key="warning.code">{{ warning.message }}</li>
+            <ul v-if="extraWarnings.length" class="delete-warning-list">
+              <li v-for="warning in extraWarnings" :key="warning.code">{{ warning.message }}</li>
             </ul>
-            <h4>候选文件（只读）</h4>
-            <p v-if="!preview.installCandidates.length && !preview.saveCandidates.length" class="delete-no-candidates">没有可删除的候选文件。</p>
+            <p v-if="!preview.installCandidates.length && !preview.saveCandidates.length" class="delete-no-candidates">未找到可删除的文件。</p>
             <div v-if="preview.installCandidates.length" class="delete-candidate-block">
               <strong>游戏安装文件 · {{ preview.installCandidates.length }} 个</strong>
               <ul class="delete-candidate-list" data-testid="delete-install-candidates">
@@ -224,10 +226,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <p class="rule-note">文件或路径变动后需要重新预览。删除失败时将保留游戏卡片。</p>
 
             <fieldset class="confirm-checks">
-              <legend>需要你逐项确认</legend>
+              <legend>确认删除</legend>
               <label v-for="entry in entries" :key="entry.key" class="confirm-check">
                 <input v-model="checked" type="checkbox" :value="entry.key" :data-confirmation="entry.key" />
-                <span><strong>{{ entry.label }}</strong><small>{{ entry.hint }}</small></span>
+                <strong>{{ entry.label }}</strong>
               </label>
             </fieldset>
           </section>

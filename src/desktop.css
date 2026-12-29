@@ -144,7 +144,7 @@ html[data-theme] :is(.picked-value,.text-input,.artwork-card,.roots-empty,.delet
 html[data-theme] .text-input:focus { border-color: var(--green); box-shadow: 0 0 0 3px var(--mint-soft); }
 html[data-theme] .root-draft-row, html[data-theme] .storage-status-card.is-connected { background: var(--mint-soft); }
 html[data-theme] .form-error { border-radius: 8px; }
-html[data-theme] :is(.storage-copy,.local-saves-copy,.rule-note,.field-hint,.picked-copy span,.roots-empty span,.snapshot-meta,.plan-note,.delete-game-keep) { font-size: 12.5px; line-height: 1.65; color: var(--muted); }
+html[data-theme] :is(.storage-copy,.local-saves-copy,.rule-note,.field-hint,.picked-copy span,.roots-empty span,.snapshot-meta,.delete-game-keep) { font-size: 12.5px; line-height: 1.65; color: var(--muted); }
 html[data-theme] .more-menu button, html[data-theme] .context-menu button { font-size: var(--copy); padding: .7em .9em; }
 html[data-theme] .more-menu .danger-item { color: var(--red); }
 @media (max-width: 980px) {

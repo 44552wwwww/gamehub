@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, TeleportStub } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import * as ipc from '../ipc/client'
@@ -13,9 +13,10 @@ vi.mock('@tauri-apps/api/event', () => ({
     return () => {}
   },
 }))
-vi.mock('../ipc/client', () => ({ getGameMedia: vi.fn(), currentGamepad: vi.fn(async () => '') }))
+vi.mock('../ipc/client', () => ({ getGameMedia: vi.fn(), currentGamepad: vi.fn(async () => ''),
+  getAutoBackup: vi.fn(async () => ({ enabled: false, lastSuccessAt: null })) }))
 enableAutoUnmount(afterEach)
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 function game(id: number): BigPictureGame {
   return {
@@ -34,7 +35,7 @@ function scene(games: BigPictureGame[], initialGameId = games[0]?.gameId) {
   return mount(BigPicture, {
     attachTo: document.body,
     props: { games, initialGameId, cloudConnected: true },
-    global: { stubs: { Teleport: true } },
+    global: { stubs: { Teleport: TeleportStub } },
   })
 }
 async function key(key: string) {
@@ -43,6 +44,7 @@ async function key(key: string) {
 }
 const decode = vi.fn<(src: string) => Promise<void>>()
 beforeEach(() => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.mocked(ipc.getGameMedia).mockReset().mockImplementation(async ({ gameId }) => media(gameId))
   decode.mockReset().mockResolvedValue(undefined)
   vi.stubGlobal('Image', class {
@@ -52,13 +54,73 @@ beforeEach(() => {
 })
 
 describe('大屏影院主页', () => {
+  it('顶部只显示设备状态和任务入口，角标只统计未完成任务和待核对请求', async () => {
+    const view = scene([game(0)])
+    await flushPromises()
+    expect(view.find('.bp-tools img').exists()).toBe(false)
+    expect(decode).not.toHaveBeenCalledWith('icon-0')
+    expect(view.get('.bp-task-link').text()).toContain('☰')
+    expect(view.get('.bp-task-link').text()).toContain('后台任务')
+    expect(view.find('.bp-task-link strong').exists()).toBe(false)
+    await view.setProps({ unresolved: [{ gameId: '0', name: '游戏 0' }] })
+    expect(view.get('.bp-task-link strong').text()).toBe('1')
+    await key('t')
+    expect(view.get('.bp-panel button').text()).toContain('核对结果')
+    await key('Enter')
+    expect(view.emitted('reconcile')).toEqual([['0']])
+    await key('Escape')
+    await view.setProps({ unresolved: [] })
+    expect(view.find('.bp-task-link strong').exists()).toBe(false)
+  })
+  it('失焦时忽略输入，恢复后肩键切换一级页面，任务关闭后返回原页面', async () => {
+    const current = { ...game(0), allowedActions: ['BACKUP' as const] }
+    const view = scene([current, { ...game(1), processState: 'UNKNOWN' }])
+    await view.setProps({ localSavesGame: current, cloudWait: '限流', localSavesView: {
+      snapshots: [], recoveryItems: [], loading: false, loaded: true, error: null,
+      cloudSnapshots: [], cloudLoading: false, cloudLoaded: true, cloudError: null,
+    } })
+    await flushPromises()
+    const send = async (action: string) => { controller.send(action); await flushPromises() }
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    await send('right')
+    await send('activate')
+    expect(view.emitted('launch')).toBeUndefined()
+    expect(view.get('.is-active').attributes('title')).toBe('游戏 0')
+    vi.mocked(document.hasFocus).mockReturnValue(true)
+    await send('tab-next')
+    expect(view.get('.bp-chart').text()).toContain('游戏记录')
+    await send('down')
+    expect(document.activeElement?.textContent).toContain('游戏 1')
+    await send('start')
+    expect(view.get('.bp-panel').text()).toContain('后台任务')
+    await send('back')
+    expect(view.find('.bp-chart').exists()).toBe(true)
+    expect(document.activeElement?.textContent).toContain('游戏 1')
+    await send('tab-next')
+    expect(view.findAll('.bp-nav button')).toHaveLength(3)
+    expect(view.get('.bp-nav [aria-current]').text()).toBe('存档管理')
+    expect(view.emitted('loadCloud')).toBeUndefined()
+    await view.setProps({ locked: true, operation: '检查中' })
+    await send('left')
+    await send('tab-prev')
+    expect(view.get('.bp-page-tabs [aria-pressed=true]').text()).toContain('云端')
+    await view.setProps({ locked: false, operation: '' })
+    await send('left')
+    await send('activate')
+    expect(view.emitted('backupLocal')).toHaveLength(1)
+    await send('back')
+    await send('back')
+    await send('activate')
+    expect(view.emitted('close')).toBeUndefined()
+  })
+
   it('preloads the selected neighborhood beyond the first twelve and wraps without losing selection', async () => {
     const view = scene(Array.from({ length: 18 }, (_, i) => game(i)), '17')
     await flushPromises()
     expect(view.findAll('.bp-game-card')).toHaveLength(5)
     expect(view.get('.is-active img').attributes('src')).toBe('cover-17')
     expect(view.get('.bp-logo').attributes('src')).toBe('logo-17')
-    expect(view.get('.bp-icon').attributes('src')).toBe('icon-17')
+    expect(view.find('.bp-tools img').exists()).toBe(false)
     expect(view.get('.bp-subtitle').text()).toContain('86 小时 42 分钟')
     expect(view.get('.bp-subtitle').text()).toContain('有云备份')
     expect(decode).toHaveBeenCalledWith('bg-0')
@@ -109,10 +171,11 @@ describe('大屏影院主页', () => {
     expect(view.find('.bp-nav').text()).toContain('游戏记录')
     expect(view.get('.bp-rail-head h2').text()).toBe('游戏库')
     expect(view.text()).not.toContain('已同步')
-    expect(view.get('.bp-action').attributes('disabled')).toBeDefined()
+    expect(view.get('.bp-action').text()).toContain('返回桌面检查路径')
     await key('Enter')
+    expect(view.emitted('close')).toEqual([['1', 'edit']])
     await view.setProps({ games: [{ ...base, allowedActions: [] }], cloudConnected: false })
-    expect(view.get('.bp-subtitle').text()).toContain('云盘未连接')
+    expect(view.get('.bp-subtitle').text()).toContain('网盘未连接')
     await key('Enter')
     await view.setProps({ games: [{ ...base, primaryAction: 'RESTORE_AND_LAUNCH', allowedActions: ['RESTORE_AND_LAUNCH'] }], cloudConnected: true })
     await key('Enter')
@@ -166,20 +229,54 @@ describe('大屏影院主页', () => {
   })
   it('compares actual playtime and returns to the selected game without launching it', async () => {
     const view = scene([{ ...game(1), playtimeSeconds: 900 }, { ...game(2), playtimeSeconds: 3600 }, { ...game(3), playtimeSeconds: 0 }])
-    await view.get('.bp-nav button').trigger('click')
+    await view.findAll('.bp-nav button')[1]!.trigger('click')
     expect(view.get('.bp-panel-head').text()).toContain('1 小时 15 分钟')
     expect(view.findAll('.bp-bar i').map(bar => bar.attributes('style'))).toEqual(['transform: scaleX(1);', 'transform: scaleX(0.25);'])
     await key('Escape')
     expect(view.get('.is-active').attributes('aria-label')).toBe('选择 游戏 1')
     expect(view.emitted('launch')).toBeUndefined()
   })
+  it('Xbox 无线手柄显示菜单键和 LB/RB，不误判为 PlayStation', async () => {
+    vi.mocked(ipc.currentGamepad).mockResolvedValueOnce('Xbox Wireless Controller')
+    const view = scene([game(0)])
+    await flushPromises()
+    expect(view.get('.bp-task-link').text()).toContain('☰')
+    expect(view.get('.bp-nav').text()).toContain('LB')
+    expect(view.get('.bp-nav').text()).toContain('RB')
+  })
+
+  it('云端读取出错后，限流期间显示倒计时，不重复发起请求', async () => {
+    const current = game(0)
+    const view = scene([current])
+    await flushPromises()
+    await view.setProps({ localSavesGame: current, cloudWait: '网盘限流，9 秒后重试', localSavesView: {
+      snapshots: [], recoveryItems: [], loading: false, loaded: true, error: null,
+      cloudSnapshots: [], cloudLoading: false, cloudLoaded: false, cloudError: '旧的读取错误',
+    } })
+    await key('x')
+    await flushPromises()
+    expect(view.get('.bp-save-info').text()).toContain('9 秒后重试')
+    expect(view.emitted('loadCloud')).toBeUndefined()
+    const saves = view.get('.bp-saves').element
+    await view.setProps({ cloudWait: '网盘限流，8 秒后重试' })
+    expect(view.get('.bp-saves').element === saves).toBe(true)
+    await view.setProps({ cloudWait: '' })
+    expect(view.get('.bp-save-info').text()).toContain('旧的读取错误')
+    expect(view.emitted('loadCloud')).toBeUndefined()
+  })
+
   it('uses connected PlayStation glyphs before input and exposes verification recovery', async () => {
     vi.mocked(ipc.currentGamepad).mockResolvedValueOnce('PlayStation · DualSense')
     const view = scene([game(3)])
     await flushPromises()
     expect(view.get('.bp-hints').text()).toContain('□')
+    expect(view.get('.bp-task-link').text()).toContain('Options')
+    expect(view.get('.bp-nav').text()).toContain('L1')
     await view.setProps({tasks:[{taskId:'pending',requestId:'req',gameId:'3',bindingId:'account',snapshotId:'s',action:'CLOUD_BACKUP',state:'WAITING_USER',seq:1,progress:null,error:null,result:null}]})
-    controller.send('edit')
+    expect(view.get('.bp-task-link strong').text()).toBe('1')
+    expect(view.get('.bp-taskbar').text()).toContain('Options')
+    expect(view.get('.bp-subtitle').text()).not.toContain('云备份中')
+    controller.send('start')
     await flushPromises()
     expect(view.get('.bp-panel button').text()).toContain('继续核对')
     controller.send('activate')

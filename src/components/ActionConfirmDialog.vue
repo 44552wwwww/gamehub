@@ -17,6 +17,7 @@ const props = defineProps<{
   plan: PlanActionResult
   gameName: string
   busy: boolean
+  waiting?: boolean
   error: string | null
   canReplan: boolean
 }>()
@@ -35,7 +36,7 @@ watch(
   },
 )
 
-const label = computed(() => actionLabel(props.plan.action, props.plan.bindingId))
+const label = computed(() => actionLabel(props.plan.action))
 const danger = computed(() => isDangerAction(props.plan.action))
 const entries = computed(() => confirmationEntries(props.plan.requiredConfirmations))
 const satisfied = computed(() => confirmationsMatch(props.plan.requiredConfirmations, checked.value))
@@ -43,7 +44,7 @@ const preview = computed(() => props.plan.restorePreview)
 const submitText = computed(() => (props.busy ? '正在提交…' : submitLabel(props.plan.action)))
 
 function submit(): void {
-  if (props.busy || !satisfied.value) return
+  if (props.busy || props.waiting || props.canReplan || !satisfied.value) return
   emit('confirm', [...props.plan.requiredConfirmations])
 }
 
@@ -75,31 +76,25 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         </header>
 
         <div class="action-confirm-scroll">
-          <p id="plan-confirm-desc" class="action-confirm-message">{{ plan.message }}</p>
-
-          <p v-if="plan.action === 'CLEAR_LOCAL'" class="danger-callout" data-testid="clear-callout">
-            <strong>会清空本地存档</strong>：清空的是已登记的本地存档文件。清空前会先生成并校验恢复副本，之后可用“撤销清空”找回；不会删除游戏程序或配图。
+          <p v-if="plan.snapshot" class="plan-fact">
+            {{ plan.bindingId ? '云端备份' : '本地快照' }} · {{ formatDateTime(plan.snapshot.createdAt) }} · {{ formatBytes(plan.snapshot.totalBytes) }} · {{ plan.snapshot.fileCount }} 个文件
           </p>
-          <p v-if="plan.action === 'UNDO_CLEAR'" class="plan-note">
-            将本机进度还原至清空前的状态。
+          <p v-if="plan.recovery" class="plan-fact">
+            清空前副本 · {{ formatDateTime(plan.recovery.createdAt) }} · {{ formatBytes(plan.recovery.totalBytes) }} · {{ plan.recovery.fileCount }} 个文件
           </p>
-          <p v-if="plan.action === 'BACKUP'" class="plan-note">
-            本地快照仅保存在这台电脑上。
-          </p>
-          <p v-if="plan.action === 'CLOUD_BACKUP'" class="plan-note">
-            上传完成后会重新下载并验证备份。<strong>本地存档将保留。</strong>
-          </p>
+          <p id="plan-confirm-desc" :class="danger ? 'danger-callout' : 'action-confirm-message'"
+            :data-testid="danger ? 'clear-callout' : undefined">{{ plan.message }}</p>
 
           <div v-if="preview" class="restore-preview" data-testid="restore-preview">
             <h3>本地文件变化</h3>
             <div class="restore-stats">
               <span class="restore-stat is-create">新建 <strong>{{ preview.createFiles }}</strong></span>
               <span class="restore-stat is-replace">替换 <strong>{{ preview.replaceFiles }}</strong></span>
-              <span class="restore-stat is-delete">仅删除 <strong>{{ preview.deleteFiles }}</strong></span>
+              <span class="restore-stat is-delete">删除 <strong>{{ preview.deleteFiles }}</strong></span>
               <span class="restore-stat">相同 <strong>{{ preview.unchangedFiles }}</strong></span>
             </div>
             <p class="restore-bytes">
-              将写入 {{ formatBytes(preview.restoreBytes) }} · 将删除 {{ formatBytes(preview.deleteBytes) }} · 相同文件 {{ formatBytes(preview.unchangedBytes) }}
+              写入 {{ formatBytes(preview.restoreBytes) }} · 删除 {{ formatBytes(preview.deleteBytes) }}
             </p>
             <p class="restore-strategy">{{ strategyText(preview.defaultStrategy) }}</p>
             <ul v-if="preview.items.length" class="restore-items">
@@ -118,25 +113,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 </div>
               </li>
             </ul>
-            <p v-else class="muted">快照与当前本地内容没有差异项。</p>
-            <p class="restore-footnote">未出现在差异预览中的文件不会被删除；目录根按合并策略保留快照外的文件。</p>
+            <p v-else-if="!preview.createFiles && !preview.replaceFiles && !preview.deleteFiles" class="muted">本地存档与此版本相同</p>
           </div>
 
-          <p v-if="plan.snapshot" class="plan-fact">
-            所选快照：{{ formatDateTime(plan.snapshot.createdAt) }} · {{ formatBytes(plan.snapshot.totalBytes) }} · {{ plan.snapshot.fileCount }} 个文件
-          </p>
-          <p v-if="plan.recovery" class="plan-fact">
-            恢复项：{{ formatDateTime(plan.recovery.createdAt) }} · {{ formatBytes(plan.recovery.totalBytes) }} · {{ plan.recovery.fileCount }} 个文件
-          </p>
-
           <fieldset v-if="entries.length" class="confirm-checks">
-            <legend>需要你逐项确认</legend>
             <label v-for="entry in entries" :key="entry.key" class="confirm-check">
               <input v-model="checked" type="checkbox" :value="entry.key" :data-confirmation="entry.key" />
-              <span>
-                <strong>{{ entry.label }}</strong>
-                <small>{{ entry.hint }}</small>
-              </span>
+              <strong>{{ entry.label }}</strong>
             </label>
           </fieldset>
 
@@ -147,7 +130,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         </div>
 
         <div class="action-dialog-actions">
-          <button v-if="canReplan" class="btn btn-quiet-bordered" type="button" :disabled="busy" @click="emit('replan')">
+          <button v-if="canReplan" class="btn btn-quiet-bordered" type="button" :disabled="busy || waiting" @click="emit('replan')">
             重新预检
           </button>
           <button class="btn btn-quiet-bordered" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
@@ -155,7 +138,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             class="btn"
             :class="danger ? 'btn-danger' : 'btn-primary'"
             type="button"
-            :disabled="busy || !satisfied"
+            :disabled="busy || waiting || canReplan || !satisfied"
             :title="satisfied ? '' : '请先勾选全部确认项'"
             data-testid="confirm-action"
             @click="submit"
