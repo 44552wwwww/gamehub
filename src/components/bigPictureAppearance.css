@@ -111,6 +111,9 @@
 .big-picture[data-skin="paper"] .bp-subtitle span:last-child svg { color: inherit; }
 .big-picture[data-skin="paper"][data-layout="cards"]:not(.is-saves) :is(.bp-header,.bp-header kbd,.bp-nav,.bp-brand svg) { color: var(--ink); text-shadow: none; border-color: #2227; }
 .big-picture[data-skin="paper"][data-layout="cards"]:not(.is-saves) .bp-nav button[aria-current] { background: var(--ink); color: white; }
+.big-picture[data-skin="paper"] .bp-header button:hover:not([aria-current]),
+.big-picture[data-skin="paper"] .bp-header button:focus-visible:not([aria-current]),
+.big-picture[data-skin="paper"] .bp-home button:hover:not(:disabled):not(.bp-all) { color: var(--ink); }
 .big-picture[data-skin="paper"][data-layout="cards"] .bp-games .bp-game-card { outline-color: var(--ink); }
 .big-picture:not([data-skin="dark"])[data-layout="cards"]:not(.is-saves) .bp-vignette { background: var(--surface); }
 .big-picture:not([data-skin="dark"])[data-layout="cards"] .bp-home { color: var(--ink); text-shadow: none; }

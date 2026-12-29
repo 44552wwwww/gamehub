@@ -20,6 +20,7 @@ import TaskStrip from './TaskStrip.vue'
 import { useBigPictureArt, type BigPictureGame } from './useBigPictureArt'
 import { layouts, themes, type ScreenLayout, type AppTheme } from '../state/theme'
 import PaperDoodles from './PaperDoodles.vue'
+import UiSoundSettingsDialog from './UiSoundSettingsDialog.vue'
 import { useTitleMotion } from './useMotion'
 
 const theme = defineModel<AppTheme>('theme', { default: 'dark' })
@@ -129,6 +130,7 @@ const gameRunning = computed(() => props.games.some((game) => game.processState 
 const now = ref(new Date())
 const gamepadName = ref('')
 const muted = ref(false)
+const soundSettingsOpen = ref(false)
 const pages = ['游戏', '游戏记录', '存档管理'] as const
 const page = ref<'home' | 'saves'>('home')
 const rememberedTabs = new Map<string, 'local' | 'cloud'>()
@@ -146,7 +148,7 @@ const { layers, cover, logo } = useBigPictureArt(nearby, selected, scene)
 let appearanceFromMore = false
 watch(layout, () => { actionIndex.value = -1 })
 const currentPage = computed(() => page.value === 'saves' ? 2 : panel.value === '游戏记录' ? 1 : 0)
-const modalOpen = computed(() => Boolean((panel.value && panel.value !== '游戏记录') || props.pendingConfirm || savesRef.value?.modal))
+const modalOpen = computed(() => Boolean(soundSettingsOpen.value || (panel.value && panel.value !== '游戏记录') || props.pendingConfirm || savesRef.value?.modal))
 let returnToRecords = false
 let focusedRecord: string | null = null
 const panelBody = ref<HTMLElement | null>(null)
@@ -257,6 +259,21 @@ async function preloadSamples(): Promise<void> {
       }
     }),
   )
+}
+
+function refreshUiSoundSelection(): void {
+  const selection = loadUiSoundSelection()
+  for (const action of UI_SOUND_ACTIONS) {
+    sampleUrls[action.kind] = uiSoundUrlForAction(action.kind, selection)
+  }
+  for (const kind of Object.keys(sampleBuffers) as SoundKind[]) delete sampleBuffers[kind]
+  samplesRequested = false
+  void preloadSamples()
+}
+
+function closeSoundSettings(): void {
+  soundSettingsOpen.value = false
+  refreshUiSoundSelection()
 }
 
 function playSample(kind: SoundKind, volume: number): boolean {
@@ -514,7 +531,7 @@ function close(target?: 'edit' | 'storage'): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (props.blocked) return
+  if (props.blocked || soundSettingsOpen.value) return
   if (props.pendingConfirm) {
     if (event.key === 'Tab') { event.preventDefault(); confirmRef.value?.handleAction(event.shiftKey ? 'up' : 'down'); return }
     if (event.repeat && !event.key.startsWith('Arrow')) { event.preventDefault(); return }
@@ -854,6 +871,10 @@ function taskStatus(task: TaskView): string {
               :data-theme-option="choice.id" @click="theme = choice.id">
               <i class="bp-swatch"></i>{{ choice.label }}<span>{{ theme === choice.id ? '✓' : '' }}</span>
             </button>
+            <h3>界面音效</h3>
+            <button type="button" data-sound-settings @click="soundSettingsOpen = true">
+              <UiIcon name="sound" />界面音效设置<span>修改四个动作 →</span>
+            </button>
           </template>
           <template v-else-if="panel === '后台任务'">
             <p v-if="!tasks?.length && !unresolved?.length">暂无任务</p>
@@ -970,6 +991,7 @@ function taskStatus(task: TaskView): string {
         @cancel="emit('cancelConfirm')"
         @replan="emit('replan')"
       />
+      <UiSoundSettingsDialog v-if="soundSettingsOpen" @close="closeSoundSettings" />
     </div>
   </Teleport>
 </template>

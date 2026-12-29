@@ -81,6 +81,10 @@ function extendMock(arg) {
         return { ok: true, data: { selected: null, candidates: [] } }
       case 'get_game_media':
         return { ok: true, data: { steamId: null, fetchedAt: null, backdropUrl: null, coverUrl: null, logoUrl: null, posterUrl: null } }
+      case 'current_gamepad':
+        return { ok: true, data: '' }
+      case 'fetch_latest_release':
+        return { ok: true, data: { tag_name: 'v1.0.0', name: 'GameHub 1.0.0', body: '', html_url: 'https://example.invalid/releases/v1.0.0', published_at: '2026-12-29T00:00:00Z', draft: false, prerelease: false, assets: [] } }
       default:
         return original(command, args)
     }
@@ -121,6 +125,10 @@ try {
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   await page.addInitScript(createMockBackend, { seed, assets })
   await page.addInitScript(extendMock)
+  await page.addInitScript(() => {
+    localStorage.setItem('gamehub.bigPicture.theme', 'paper')
+    localStorage.setItem('gamehub.bigPicture.layout', 'cards')
+  })
   await page.goto(baseUrl, { waitUntil: 'load' })
   await page.locator('.game-detail h1').waitFor({ state: 'visible' })
 
@@ -189,7 +197,47 @@ try {
   await localDialog.locator('.icon-button').click()
   await localDialog.waitFor({ state: 'detached' })
 
+  // Paper skin hover regression: the generic hover rule uses --mint, which is
+  // white in this skin. Hovering must not turn buttons white-on-paper.
+  await page.locator('[data-testid="open-big-picture"]').click()
+  const big = page.locator('.big-picture')
+  await big.waitFor({ state: 'visible' })
+  check((await big.getAttribute('data-skin')) === 'paper', 'big picture opened with paper skin')
+  const headerHover = big.locator('.bp-tools button').first()
+  const headerBefore = await headerHover.evaluate((el) => getComputedStyle(el).color)
+  await headerHover.hover()
+  await page.waitForTimeout(220)
+  const headerAfter = await headerHover.evaluate((el) => getComputedStyle(el).color)
+  check(headerAfter === headerBefore && headerAfter !== 'rgb(255, 255, 255)', 'paper topbar hover stays dark and visible')
+  const navHover = big.locator('.bp-nav button:not([aria-current])').first()
+  const navBefore = await navHover.evaluate((el) => getComputedStyle(el).color)
+  await navHover.hover()
+  await page.waitForTimeout(220)
+  check((await navHover.evaluate((el) => getComputedStyle(el).color)) === navBefore, 'paper nav hover stays visible')
+  const quickHover = big.locator('.bp-quick button').first()
+  const quickBefore = await quickHover.evaluate((el) => getComputedStyle(el).color)
+  await quickHover.hover()
+  await page.waitForTimeout(220)
+  check((await quickHover.evaluate((el) => getComputedStyle(el).color)) === quickBefore, 'paper quick action hover stays visible')
+
+  // The sound settings entry lives inside the big-picture "大屏外观" palette panel.
+  await big.locator('.bp-quick button').filter({ hasText: '大屏外观' }).click()
+  const appearance = big.locator('.bp-panel')
+  await appearance.waitFor({ state: 'visible' })
+  check((await appearance.innerText()).includes('大屏外观'), 'paper palette opens 大屏外观')
+  check(await appearance.locator('[data-sound-settings]').isVisible(), '界面音效设置 entry is inside 大屏外观')
+  await shot(page, '04-big-picture-appearance.png')
+  await appearance.locator('[data-sound-settings]').click()
+  const bigSound = page.locator('.ui-sound-dialog')
+  await bigSound.waitFor({ state: 'visible' })
+  check((await bigSound.locator('.ui-sound-row').count()) === 4, 'big-picture sound entry opens the four-action dialog')
+  await shot(page, '05-big-picture-sound-settings.png')
+  await bigSound.getByRole('button', { name: '完成' }).click()
+  await bigSound.waitFor({ state: 'detached' })
+  check(await big.isVisible(), 'closing sound settings returns to the same big-picture session')
+
   const unexpected = await page.evaluate(() => window.__GAMEHUB_MOCK__.snapshot().unexpectedErrors)
+  if (unexpected.length) console.error('unexpected IPC errors:', unexpected)
   check(unexpected.length === 0, 'no unexpected IPC errors in browser run')
   check(pageErrors.length === 0, 'no page errors in browser run')
   const report = { baseUrl, passed: checks.length, checks, screenshots: fs.readdirSync(EVIDENCE).filter((name) => name.endsWith('.png')).sort(), pageErrors, unexpected }

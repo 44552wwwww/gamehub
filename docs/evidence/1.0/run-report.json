@@ -1,6 +1,6 @@
 {
   "baseUrl": "http://127.0.0.1:4173/",
-  "passed": 19,
+  "passed": 29,
   "checks": [
     "settings shows v1.0.0",
     "settings exposes UI sound configuration",
@@ -19,13 +19,25 @@
     "permanent keep checkbox toggles on",
     "snapshot detail shows permanent retention",
     "screenshot 03-local-snapshot-note-keep.png",
+    "big picture opened with paper skin",
+    "paper topbar hover stays dark and visible",
+    "paper nav hover stays visible",
+    "paper quick action hover stays visible",
+    "paper palette opens 大屏外观",
+    "界面音效设置 entry is inside 大屏外观",
+    "screenshot 04-big-picture-appearance.png",
+    "big-picture sound entry opens the four-action dialog",
+    "screenshot 05-big-picture-sound-settings.png",
+    "closing sound settings returns to the same big-picture session",
     "no unexpected IPC errors in browser run",
     "no page errors in browser run"
   ],
   "screenshots": [
     "01-ui-sound-settings.png",
     "02-quark-connect-first-use.png",
-    "03-local-snapshot-note-keep.png"
+    "03-local-snapshot-note-keep.png",
+    "04-big-picture-appearance.png",
+    "05-big-picture-sound-settings.png"
   ],
   "pageErrors": [],
   "unexpected": []
