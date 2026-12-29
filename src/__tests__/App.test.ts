@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.vue'
 import GameEditor from '../components/GameEditor.vue'
 import type { Bootstrap, GameDetail, GameSummary, StorageStatus, TaskView } from '../ipc/contracts'
+import { formatDateTime } from '../utils/format'
 
 vi.mock('../ipc/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ipc/client')>()
@@ -334,7 +335,8 @@ describe('详情状态卡与上传反馈', () => {
     })
     const wrapper = mount(App, { attachTo: document.body })
     await settle()
-    expect(wrapper.find('[data-testid="backup-time"]').text()).toBe('2026-12-25 23:11')
+    // Compare against the same formatter so the assertion does not depend on the host time zone.
+    expect(wrapper.find('[data-testid="backup-time"]').text()).toBe(formatDateTime('2026-12-25T23:11:17+08:00'))
     expect(wrapper.find('[data-testid="backup-time"]').element.parentElement?.textContent).toContain('最近已校验')
     expect(wrapper.get('.task-strip .task-status').text()).toBe('上传中')
     expect(wrapper.text().match(/上传中/g)).toHaveLength(1)
