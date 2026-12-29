@@ -1,6 +1,6 @@
 //! Per-game exit-time cloud-backup preference and content fingerprint. Kept separate
 //! from library.json so old libraries remain readable and settings survive edits.
-use crate::error::AppResult;
+use crate::error::{ApiError, AppResult};
 use crate::models::{SaveRoot, StoredGame};
 use crate::saves::scan::scan_roots;
 use crate::saves::util::{sha256_bytes, SaveLimits};
@@ -44,12 +44,11 @@ pub struct AutoBackupEntry {
     pub last_success_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AutoBackupFile {
     #[serde(default = "schema")]
     schema_version: u32,
-    #[serde(default)]
     games: BTreeMap<String, AutoBackupEntry>,
 }
 
@@ -77,38 +76,56 @@ fn settings_path(data_dir: &Path) -> PathBuf {
     data_dir.join("storage").join(SETTINGS_FILE)
 }
 
-fn read_file(data_dir: &Path) -> AutoBackupFile {
-    fs::read_to_string(settings_path(data_dir))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+fn read_file(data_dir: &Path) -> AppResult<AutoBackupFile> {
+    let bytes = match fs::read(settings_path(data_dir)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AutoBackupFile {
+                schema_version: schema(),
+                games: BTreeMap::new(),
+            });
+        }
+        Err(_) => {
+            return Err(ApiError::new(
+                "AUTO_BACKUP_SETTINGS",
+                "无法读取自动备份设置，请检查文件权限后重试",
+                "RETRY",
+            ));
+        }
+    };
+    serde_json::from_slice(&bytes).map_err(|_| {
+        ApiError::new(
+            "AUTO_BACKUP_SETTINGS",
+            "自动备份设置文件格式错误，请检查 auto-backup.json 后重试",
+            "RETRY",
+        )
+    })
 }
 
 fn write_file(data_dir: &Path, file: &AutoBackupFile) -> AppResult<()> {
     let path = settings_path(data_dir);
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent).map_err(|_| {
+            ApiError::new("AUTO_BACKUP_SETTINGS", "无法创建自动备份设置目录", "RETRY")
+        })?;
     }
     let temp = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(file).map_err(|_| {
-        crate::error::ApiError::new("AUTO_BACKUP_SETTINGS", "自动备份设置无法保存", "RETRY")
-    })?;
-    fs::write(&temp, bytes).map_err(|_| {
-        crate::error::ApiError::new("AUTO_BACKUP_SETTINGS", "自动备份设置无法保存", "RETRY")
-    })?;
-    fs::rename(&temp, &path).map_err(|_| {
-        crate::error::ApiError::new("AUTO_BACKUP_SETTINGS", "自动备份设置无法保存", "RETRY")
-    })?;
+    let bytes = serde_json::to_vec_pretty(file)
+        .map_err(|_| ApiError::new("AUTO_BACKUP_SETTINGS", "自动备份设置无法保存", "RETRY"))?;
+    fs::write(&temp, bytes)
+        .map_err(|_| ApiError::new("AUTO_BACKUP_SETTINGS", "自动备份设置无法保存", "RETRY"))?;
+    fs::rename(&temp, &path)
+        .map_err(|_| ApiError::new("AUTO_BACKUP_SETTINGS", "自动备份设置无法保存", "RETRY"))?;
     Ok(())
 }
 
-pub fn get_setting(data_dir: &Path, game_id: &str) -> AutoBackupSettingView {
-    let file = read_file(data_dir);
+pub fn get_setting(data_dir: &Path, game_id: &str) -> AppResult<AutoBackupSettingView> {
+    let file = read_file(data_dir)?;
     let entry = file.games.get(game_id).cloned().unwrap_or_default();
-    AutoBackupSettingView {
+    Ok(AutoBackupSettingView {
         enabled: entry.enabled,
         last_success_at: entry.last_success_at,
-    }
+    })
 }
 
 pub fn set_enabled(
@@ -116,7 +133,7 @@ pub fn set_enabled(
     game_id: &str,
     enabled: bool,
 ) -> AppResult<AutoBackupSettingView> {
-    let mut file = read_file(data_dir);
+    let mut file = read_file(data_dir)?;
     let entry = file.games.entry(game_id.to_owned()).or_default();
     entry.enabled = enabled;
     let view = AutoBackupSettingView {
@@ -153,7 +170,7 @@ pub fn record_upload(
     snapshot: &crate::cloud::CloudSnapshotInfo,
     automatic: bool,
 ) -> AppResult<()> {
-    let mut file = read_file(data_dir);
+    let mut file = read_file(data_dir)?;
     let entry = file.games.entry(manifest.game_id.clone()).or_default();
     let receipt = Receipt {
         binding_id: snapshot.binding_id.clone(),
@@ -198,7 +215,7 @@ pub fn prune_verified_automatic(
     data_dir: &Path,
     current: &crate::cloud::CloudSnapshotInfo,
 ) -> AppResult<()> {
-    let file = read_file(data_dir);
+    let file = read_file(data_dir)?;
     let Some(entry) = file.games.get(&current.game_id) else {
         return Ok(());
     };
@@ -245,7 +262,7 @@ pub fn fingerprint_roots(roots: &[SaveRoot]) -> AppResult<String> {
 }
 
 pub fn evaluate(data_dir: &Path, stored: &StoredGame) -> AppResult<AutoBackupState> {
-    let file = read_file(data_dir);
+    let file = read_file(data_dir)?;
     let entry = file.games.get(&stored.game_id).cloned().unwrap_or_default();
     if !entry.enabled {
         return Ok(AutoBackupState {

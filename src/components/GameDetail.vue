@@ -301,7 +301,7 @@ function pick(action: 'edit' | 'location' | 'unlink' | 'delete'): void {
           <span :title="playtimeHint"><UiIcon name="clock" /><b data-testid="playtime-total">{{ playtimeText }}</b></span>
           <span v-if="game.lastPlayedAt"><UiIcon name="history" />上次游玩 {{ formatDateTime(game.lastPlayedAt) }}</span>
         </div>
-        <div v-if="game.roots" class="hero-actions">
+        <div class="hero-actions" :inert="!game.roots">
           <button
             class="btn btn-primary btn-launch"
             :class="{ 'is-disabled': primaryDisabled }"

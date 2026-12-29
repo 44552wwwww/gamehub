@@ -31,6 +31,7 @@ export interface LibraryState {
   gameOrder: string[]
   gamesById: Record<string, GameSummary>
   detailsById: Record<string, GameDetail>
+  detailErrorByGame: Record<string, string>
   snapshotsByScope: Record<string, unknown[]>
   snapshotsByGame: Record<string, SnapshotInfo[]>
   recoveryByGame: Record<string, RecoveryItem[]>
@@ -70,6 +71,7 @@ function emptyState(): LibraryState {
     gameOrder: [],
     gamesById: {},
     detailsById: {},
+    detailErrorByGame: {},
     snapshotsByScope: {},
     snapshotsByGame: {},
     recoveryByGame: {},
@@ -109,6 +111,7 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
   let libraryRequest = 0
 
   function storeDetail(game: GameDetail): void {
+    delete state.detailErrorByGame[game.gameId]
     state.gamesById[game.gameId] = game
     state.detailsById[game.gameId] = game
     if (!state.gameOrder.includes(game.gameId)) state.gameOrder.push(game.gameId)
@@ -125,6 +128,20 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     }
   }
 
+  async function readInitialDetail(gameId: string): Promise<GetGameResult> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        deps.getGame({ gameId }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('读取游戏详情超时')), 15_000)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   async function loadDetail(gameId: string, force = false): Promise<GameDetail | null> {
     if (!state.gamesById[gameId]) return null
     const cached = state.detailsById[gameId]
@@ -133,14 +150,22 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     const pending = detailRequests.get(gameId)
     if (!force && pending) return pending
 
-    const request: Promise<GameDetail | null> = deps.getGame({ gameId }).then(({ game }) => {
+    delete state.detailErrorByGame[gameId]
+    const reading = cached ? deps.getGame({ gameId }) : readInitialDetail(gameId)
+    const request: Promise<GameDetail | null> = reading.then(({ game }) => {
       const summary = state.gamesById[gameId]
-      if (detailRequests.get(gameId) !== request || !summary || game.gameId !== gameId || game.revision < summary.revision) return null
+      if (detailRequests.get(gameId) !== request || !summary) return null
+      if (game.gameId !== gameId || game.revision < summary.revision) {
+        state.detailErrorByGame[gameId] = '游戏详情已变更，请重新读取'
+        return null
+      }
       storeDetail(game)
       return game
     }).catch(error => {
       if (detailRequests.get(gameId) === request) {
-        state.notice = `读取“${state.gamesById[gameId]?.name ?? '游戏'}”详情失败：${failure(error).message}`
+        const message = `读取“${state.gamesById[gameId]?.name ?? '游戏'}”详情失败：${failure(error).message}`
+        if (cached) state.notice = message
+        else state.detailErrorByGame[gameId] = message
       }
       return null
     }).finally(() => {
@@ -367,6 +392,7 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
 
   function forgetGame(gameId: string): void {
     detailRequests.delete(gameId)
+    delete state.detailErrorByGame[gameId]
     if (state.detailLoadingId === gameId) state.detailLoadingId = null
     delete state.gamesById[gameId]
     delete state.detailsById[gameId]

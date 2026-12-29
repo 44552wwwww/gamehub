@@ -48,6 +48,7 @@ const props = defineProps<{
   exitPrompt?: boolean
   tasks?: TaskView[]
   localSavesGame?: BigPictureGame | null
+  detailError?: string
   localSavesView?: SavesView | null
   localActionError?: string | null
   pendingConfirm?: { plan: PlanActionResult; request: { gameName: string; gameId: string; action: string } } | null
@@ -495,6 +496,10 @@ function handleHome(action: string): void {
   else if (action === 'right') move(1)
 }
 
+function retryDetail(): void {
+  if (props.detailError && selected.value) emit('requestDetail', selected.value.gameId)
+}
+
 function closeSaves(restoreDetail = true): void {
   if (props.deleting) return
   sound('back')
@@ -531,9 +536,12 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (page.value === 'saves' && !panel.value) {
     if (event.key === 'Tab') { event.preventDefault(); savesRef.value?.handleAction(event.shiftKey ? 'up' : 'down'); return }
-    if (!savesRef.value && event.key === 'Escape') {
+    if (!savesRef.value && (shortcutAction === 'back' || shortcutAction === 'activate')) {
       event.preventDefault()
-      closeSaves()
+      if (!event.repeat) {
+        if (shortcutAction === 'back') closeSaves()
+        else retryDetail()
+      }
       return
     }
     if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'enter', ' ', 'escape', 'backspace', 'x', 'y', 'a', 'd', 'w', 's'].includes(event.key.toLowerCase())) {
@@ -592,6 +600,7 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
   if (shortcut(action)) return
   if (page.value === 'saves' && !panel.value) {
     if (!savesRef.value && action === 'back') closeSaves()
+    else if (!savesRef.value && action === 'activate') retryDetail()
     else savesRef.value?.handleAction(action)
     return
   }
@@ -943,8 +952,10 @@ function taskStatus(task: TaskView): string {
         @restore-cloud-launch="(snapshotId) => emit('restoreCloudLaunch', snapshotId)"
         @delete-cloud="(id) => emit('deleteCloud', id)"
       />
-      <div v-else-if="page === 'saves'" class="bp-saves-loading">
-        正在准备存档列表… <button type="button" @click="closeSaves()">返回</button>
+      <div v-else-if="page === 'saves'" class="bp-saves-loading" :inert="Boolean(panel || pendingConfirm)">
+        <span role="status">{{ detailError || '正在准备存档列表…' }}</span>
+        <button v-if="detailError" type="button" @click="retryDetail"><i class="bp-key">{{ glyphs.a }}</i>重试</button>
+        <button type="button" @click="closeSaves()"><i class="bp-key">{{ glyphs.b }}</i>返回</button>
       </div>
 
       <BigPictureConfirm
@@ -1101,7 +1112,8 @@ function taskStatus(task: TaskView): string {
 .bp-home { isolation: isolate; }
 .bp-overlay, .bp-saves-loading { z-index: 2; display: flex; align-items: center; justify-content: flex-end; padding-right: 3vw; background: #03070c73; }
 .bp-saves-loading { justify-content: center; gap: 1em; background: #071017df; font-size: calc(24 * var(--u)); }
-.bp-saves-loading button { border: 0; background: transparent; color: var(--mint); cursor: pointer; }
+.bp-saves-loading span { max-width: 60vw; overflow-wrap: anywhere; }
+.bp-saves-loading button { display: flex; align-items: center; gap: .4em; border: 0; background: transparent; color: var(--mint); cursor: pointer; }
 .bp-panel { display: flex; flex-direction: column; width: min(84vw, calc(640 * var(--u))); max-height: 84vh; overflow: hidden; scrollbar-width: thin; scrollbar-color: #ffffff42 transparent; padding: 1.25em; background: #0b141ff2; border: 1px solid #ffffff21; border-radius: 1em; backdrop-filter: blur(24px); box-shadow: 0 16px 64px #0007; animation: bp-reveal 190ms ease-out; }
 .bp-panel-head { display: flex; align-items: center; justify-content: space-between; padding: .15em .3em 1em; border-bottom: 1px solid #ffffff1a; }
 .bp-panel h2 { font-size: 1.33em; }

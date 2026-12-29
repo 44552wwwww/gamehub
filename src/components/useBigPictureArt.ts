@@ -8,8 +8,18 @@ export type BigPictureGame = Pick<GameSummary,
   'cloudLatestBackupAt' | 'primaryAction' | 'allowedActions' | 'playtimeSeconds' | 'lastPlayedAt'
 > & Partial<Pick<GameDetail, 'programPath' | 'posterUrl' | 'posterFocus' | 'revision'>>
 
+type ArtSlot = Ref<GameMediaView | null | undefined>
+
 function createArtCache() {
-  const entries = new Map<string, { revision?: number; result: Promise<GameMediaView | null> }>()
+  const entries = new Map<string, { revision?: number; result: ArtSlot }>()
+  const views = new Set<Map<string, ArtSlot>>()
+  function createView() {
+    const view = shallowReactive(new Map<string, ArtSlot>())
+    views.add(view)
+    onScopeDispose(() => views.delete(view))
+    return view
+  }
+
   function read({ gameId, revision }: BigPictureGame) {
     const cached = entries.get(gameId)
     if (cached && cached.revision === revision) {
@@ -17,15 +27,24 @@ function createArtCache() {
       entries.set(gameId, cached)
       return cached.result
     }
-    const result = ipc.getGameMedia({ gameId }).catch(() => {
-      if (entries.get(gameId)?.result === result) entries.delete(gameId)
-      return null
-    })
+    const result = shallowRef<GameMediaView | null>()
     entries.set(gameId, { revision, result })
-    if (entries.size > 8) entries.delete(entries.keys().next().value!)
+    void ipc.getGameMedia({ gameId }).then(art => {
+      result.value = art
+    }).catch(() => {
+      if (entries.get(gameId)?.result === result) entries.delete(gameId)
+      result.value = null
+    })
+    if (entries.size > 8) {
+      for (const id of entries.keys()) {
+        if ([...views].some(view => view.has(id))) continue
+        entries.delete(id)
+        break
+      }
+    }
     return result
   }
-  return { read, invalidate: (gameId: string) => entries.delete(gameId) }
+  return { createView, read, invalidate: (gameId: string) => entries.delete(gameId) }
 }
 
 const artCacheKey = Symbol('game-art')
@@ -38,9 +57,8 @@ export function provideArtCache() {
 export function useBigPictureArt(
   nearby: Ref<BigPictureGame[]>, selected: Ref<BigPictureGame | null>, scene?: Ref<'home' | 'saves' | 'hidden'>,
 ) {
-  const media = shallowReactive(new Map<string, GameMediaView | null>())
   const cache = inject(artCacheKey, createArtCache, true)
-  const requests = new Map<string, Promise<GameMediaView | null>>()
+  const media = cache.createView()
   const attempted = new Set<string>()
   const decoded = shallowReactive(new Map<string, HTMLImageElement | null>())
   const pending = new Set<string>()
@@ -49,40 +67,28 @@ export function useBigPictureArt(
 
   watch(nearby, (games) => {
     const ids = new Set(games.map(game => game.gameId))
-    for (const id of requests.keys()) {
-      if (ids.has(id)) continue
-      requests.delete(id)
-      media.delete(id)
-    }
-    for (const game of games) {
-      const { gameId } = game
-      const request = cache.read(game)
-      if (requests.get(gameId) === request) continue
-      requests.set(gameId, request)
-      void request.then(result => {
-        if (!disposed && requests.get(gameId) === request) media.set(gameId, result)
-      })
-    }
+    for (const id of media.keys()) if (!ids.has(id)) media.delete(id)
+    for (const game of games) media.set(game.gameId, cache.read(game))
   }, { immediate: true })
 
   // Give local reads priority. Remote discovery runs only after the user settles on a game.
   watchEffect((onCleanup) => {
     const { gameId, programPath } = selected.value ?? {}
     if (!scene || !gameId || !programPath || attempted.has(gameId)) return
-    const art = media.get(gameId)
-    if (!art || art.backdropUrl || art.coverUrl || art.posterUrl || art.logoUrl) return
+    const slot = media.get(gameId)
+    const art = slot?.value
+    if (!slot || !art || art.backdropUrl || art.coverUrl || art.posterUrl || art.logoUrl) return
     const timer = setTimeout(async () => {
       attempted.add(gameId)
       try {
         const { selected: match } = await ipc.lookupGameRule({ programPath })
         if (disposed || !match?.steamId) return
-        if (selected.value?.gameId !== gameId) {
+        if (selected.value?.gameId !== gameId || media.get(gameId) !== slot) {
           attempted.delete(gameId)
           return
         }
         const result = await ipc.fetchGameMedia({ gameId, steamId: match.steamId })
-        cache.invalidate(gameId)
-        if (!disposed && media.get(gameId) === art) media.set(gameId, result)
+        if (slot.value === art) slot.value = result
       } catch { /* Local posters remain usable offline. */ }
     }, 650)
     onCleanup(() => clearTimeout(timer))
@@ -93,7 +99,7 @@ export function useBigPictureArt(
   const wanted = computed(() => {
     const urls = new Set<string>()
     for (const [index, game] of nearby.value.entries()) {
-      const art = media.get(game.gameId)
+      const art = media.get(game.gameId)?.value
       const covers = [art?.coverUrl, game.posterUrl, art?.posterUrl, art?.backdropUrl]
       const includeFirst = (sources: Array<string | null | undefined>) => {
         for (const url of sources) {
@@ -134,10 +140,10 @@ export function useBigPictureArt(
     return url && decoded.get(url) ? url : undefined
   }
   function cover(game: BigPictureGame) {
-    const art = media.get(game.gameId)
+    const art = media.get(game.gameId)?.value
     return ready(art?.coverUrl) ?? ready(game.posterUrl) ?? ready(art?.posterUrl) ?? ready(art?.backdropUrl)
   }
-  const logo = computed(() => ready(media.get(selected.value?.gameId ?? '')?.logoUrl))
+  const logo = computed(() => ready(media.get(selected.value?.gameId ?? '')?.value?.logoUrl))
   const backdrop = shallowRef({ url: '', position: 'center', id: 0, gameId: '' })
   const previous = shallowRef<typeof backdrop.value>()
   let lastChange = -Infinity
@@ -156,12 +162,12 @@ export function useBigPictureArt(
   watchEffect(() => {
     if (scene?.value === 'hidden' || (scene?.value !== 'saves' && browsing.value)) return
     const game = selected.value
-    const art = game && media.get(game.gameId)
+    const art = game && media.get(game.gameId)?.value
     const backgrounds = scene ? [art?.backdropUrl, game?.posterUrl] : [game?.posterUrl, art?.backdropUrl]
     const url = [...backgrounds, art?.posterUrl, art?.coverUrl]
       .find(src => src && decoded.get(src) !== null)
     if (url && !ready(url)) return
-    if (game && !url && !media.has(game.gameId)) return
+    if (game && !url && art === undefined) return
     const focus = game?.posterFocus
     const position = focus && url === game?.posterUrl ? `${focus.x * 100}% ${focus.y * 100}%` : 'center'
     const next = url || ''

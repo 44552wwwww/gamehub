@@ -1450,7 +1450,7 @@ impl ActionPreflight {
                     None => false,
                     _ => return Err(bad_input("automatic 必须是布尔值")),
                 };
-                if automatic && !crate::auto_backup::get_setting(&self.data_dir, &game_id).enabled {
+                if automatic && !crate::auto_backup::get_setting(&self.data_dir, &game_id)?.enabled {
                     return Err(bad_input("已关闭退出自动云备份"));
                 }
                 if input
@@ -1612,7 +1612,7 @@ impl AppService {
                         crate::cloud::require_operational_binding(&self.data_dir, Some(binding_id))
                             .map_err(|_| changed())?;
                     if plan.options.get("automatic").and_then(Value::as_bool) == Some(true)
-                        && (!crate::auto_backup::get_setting(&self.data_dir, &plan.game_id).enabled
+                        && (!crate::auto_backup::get_setting(&self.data_dir, &plan.game_id)?.enabled
                             || crate::cloud::require_operational_binding(&self.data_dir, None)?
                                 .binding_id
                                 != binding_id)

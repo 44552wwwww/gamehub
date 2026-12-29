@@ -760,7 +760,7 @@ impl AppService {
     ) -> AppResult<crate::auto_backup::AutoBackupSettingView> {
         self.check_ready()?;
         self.stored_game(game_id)?;
-        Ok(crate::auto_backup::get_setting(&self.data_dir, game_id))
+        crate::auto_backup::get_setting(&self.data_dir, game_id)
     }
 
     pub fn set_auto_backup(

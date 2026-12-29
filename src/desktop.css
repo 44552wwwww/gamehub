@@ -104,6 +104,10 @@ html[data-theme="light"] .game-detail .hero-shade { background: linear-gradient(
 .desktop-meta { font-size: calc(13 * var(--step)); color: #ebf3fa; text-shadow: 0 1px 5px #000; gap: 2em; font-variant-numeric: tabular-nums; }
 .desktop-meta b { font-weight: 500; }
 .game-detail .hero-actions { display: flex; gap: calc(10 * var(--step)); margin: .65vh 0 0; flex-wrap: nowrap; align-items: center; }
+.game-detail .hero-actions[inert] { visibility: hidden; opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .game-detail .hero-actions:not([inert]) { transition: opacity 140ms var(--motion-out); }
+}
 .game-detail .hero-actions .btn { min-height: calc(45 * var(--step)); font-size: var(--copy); }
 .game-detail .hero-actions .btn-launch { min-width: calc(145 * var(--step)); padding: 0 1.55em; font-weight: 670; }
 .game-detail .hero-actions .desktop-saves, .game-detail .hero-actions .desktop-more { background: #182537c9; color: #f3f7ff; border-color: #ffffff1a; backdrop-filter: blur(12px); }

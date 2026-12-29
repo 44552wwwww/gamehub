@@ -1228,7 +1228,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           />
         </GameDetail>
         <div v-else-if="selectedGame" class="detail-loading" role="status">
-          <p class="muted">无法读取“{{ selectedGame.name }}”的详情</p>
+          <p class="muted">{{ state.detailErrorByGame[selectedGame.gameId] || `无法读取“${selectedGame.name}”的详情` }}</p>
           <button class="btn btn-secondary" @click="store.ensureDetail(selectedGame.gameId)">重新读取</button>
         </div>
       </section>
@@ -1348,6 +1348,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @retry-launch="onRetryLaunch"
       @dismiss="dismissTask"
       :local-saves-game="localSavesGame"
+      :detail-error="localSavesGameId ? state.detailErrorByGame[localSavesGameId] : undefined"
       :local-saves-view="localSavesGame ? localSavesView : null"
       :local-action-error="localActionError"
       :pending-confirm="pendingConfirm"
