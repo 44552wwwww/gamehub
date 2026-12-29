@@ -1490,15 +1490,10 @@ impl AppService {
         })
     }
 
-    /// Register a game discovered in the bound cloud account on this device. The user must
-    /// have opened a new edit draft and picked a local program plus one local destination
-    /// per remote manifest root. The remote gameId/rootIds are retained so subsequent cloud
-    /// listings and restore plans refer to the same namespaces; no save bytes are written
-    /// here and the new record intentionally starts in OFFLOADED state until RESTORE.
-    pub fn adopt_cloud_game(
+    pub(crate) fn validate_cloud_adoption(
         &mut self,
-        input: crate::cloud::AdoptCloudGameInput,
-    ) -> AppResult<GameDetail> {
+        input: &crate::cloud::AdoptCloudGameInput,
+    ) -> AppResult<String> {
         self.reap_processes();
         self.check_ready()?;
         if let Some(failure) = &self.process_store_error {
@@ -1535,21 +1530,30 @@ impl AppService {
                 "OPEN_LOCAL_SAVES",
             ));
         }
-        let binding =
-            crate::cloud::require_operational_binding(&self.data_dir, input.binding_id.as_deref())?;
-        let manifest = crate::cloud::read_cloud_manifest(
-            &self.data_dir,
-            Some(&binding.binding_id),
-            &game_id,
-            &input.snapshot_id,
-        )?;
-        if manifest.game_id != game_id {
+        let binding = crate::cloud::require_operational_binding(&self.data_dir, None)?;
+        if input.binding_id.as_ref().is_some_and(|id| id != &binding.binding_id) {
+            return Err(error("CLOUD_BINDING_CHANGED", "网盘绑定已变更，请重新选择游戏", "REFRESH"));
+        }
+        Ok(binding.binding_id)
+    }
+
+    pub(crate) fn finish_cloud_adoption(
+        &mut self,
+        input: crate::cloud::AdoptCloudGameInput,
+        binding_id: &str,
+        manifest: crate::saves::manifest::SnapshotManifest,
+    ) -> AppResult<GameDetail> {
+        let game_id = input.game_id.trim().to_owned();
+        if self.validate_cloud_adoption(&input)? != binding_id
+            || manifest.game_id != game_id || manifest.snapshot_id != input.snapshot_id
+        {
             return Err(error(
                 "CLOUD_SNAPSHOT_GAME_MISMATCH",
                 "所选云端快照归属与待找回游戏不一致，未登记任何内容",
                 "REPLAN",
             ));
         }
+        let session = self.sessions.get(&input.edit_id).ok_or_else(Self::draft_expired)?;
         let program_selection = session
             .selections
             .get(&input.program_selection_id)

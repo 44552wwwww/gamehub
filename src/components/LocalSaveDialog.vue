@@ -84,7 +84,10 @@ watch(scope, (key, previous) => {
 }, { immediate: true })
 watch(tab, next => {
   deleting.value = null
-  if (next === 'cloud') emit('loadCloud')
+  if (next === 'cloud' && !props.cloudWait) emit('loadCloud')
+})
+watch(() => Boolean(props.cloudWait), waiting => {
+  if (!waiting && tab.value === 'cloud' && cloudConnected.value && !props.cloudError) emit('loadCloud')
 })
 watch(current, item => {
   deleting.value = null

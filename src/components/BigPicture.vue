@@ -82,6 +82,7 @@ const emit = defineEmits<{
   loadCloud: []
   deleteCloud: [snapshotId: string]
   resume: [taskId: string]
+  refreshTask: [taskId: string]
   cancelTask: [taskId: string]
   refreshCloud: []
   restoreCloud: [snapshotId: string]
@@ -766,6 +767,7 @@ function taskStatus(task: TaskView): string {
               <TaskStrip :tasks="[task]" :action-busy-task-id="actionBusyTaskId" :action-errors="actionErrors"
                 :retry-launch-busy-id="retryLaunchBusyId" :launch-retried-ids="launchRetriedIds"
                 @resume="emit('resume', $event)" @cancel="emit('cancelTask', $event)"
+                @refresh="emit('refreshTask', $event)"
                 @retry-launch="(taskId, gameId) => emit('retryLaunch', taskId, gameId)" @dismiss="emit('dismiss', $event)" />
             </article>
           </template>
@@ -804,7 +806,7 @@ function taskStatus(task: TaskView): string {
               <button type="button" data-open-saves @click="openSaves()">管理存档<UiIcon name="drive" /></button>
             </template>
             <template v-else>
-              <AutoBackupToggle :game-id="selected.gameId" :connected="cloudConnected" controller />
+              <AutoBackupToggle v-if="selected.saveState !== 'NOT_CONFIGURED'" :game-id="selected.gameId" :connected="cloudConnected" controller />
               <button type="button" @click="toggleMuted">{{ muted ? '开启界面音效' : '关闭界面音效' }}<UiIcon :name="muted ? 'muted' : 'sound'" /></button>
               <button v-if="!cloudConnected" type="button" @click="close('storage')">返回桌面连接网盘</button>
               <button v-if="selected.allowedActions.includes('EDIT')" type="button" @click="close('edit')">返回桌面编辑此游戏</button>

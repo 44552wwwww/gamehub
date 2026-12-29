@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import type { CloudGameCandidate, CloudGameInfo } from '../ipc/contracts'
 import * as ipc from '../ipc/client'
 import { formatBytes, formatDateTime } from '../utils/format'
 
 const emit = defineEmits<{
   adopted: [gameId: string]
+  adopting: [busy: boolean]
 }>()
 
 const candidates = ref<CloudGameCandidate[] | null>(null)
@@ -15,10 +16,13 @@ const inspectingId = ref<string | null>(null)
 const busyGameId = ref<string | null>(null)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 
 async function loadCandidates(): Promise<void> {
-  if (loading.value) return
+  if (loading.value || inspectingId.value || busyGameId.value) return
   loading.value = true
+  candidates.value = null
   error.value = null
   notice.value = null
   inspected.value = null
@@ -39,15 +43,17 @@ async function loadCandidates(): Promise<void> {
 
 /** 用户选中后才验证这个游戏；不读取其他游戏目录或 manifest。 */
 async function inspectCandidate(candidate: CloudGameCandidate): Promise<void> {
-  if (inspectingId.value || busyGameId.value) return
+  if (loading.value || inspectingId.value || busyGameId.value) return
   inspectingId.value = candidate.gameId
   error.value = null
   notice.value = null
   try {
-    inspected.value = await ipc.inspectCloudGame({
+    const result = await ipc.inspectCloudGame({
       bindingId: candidate.bindingId,
       gameId: candidate.gameId,
     })
+    if (result.gameId !== candidate.gameId || result.bindingId !== candidate.bindingId) throw new Error('网盘或游戏已变化，请刷新')
+    inspected.value = result
   } catch (cause) {
     inspected.value = null
     error.value = `读取备份失败：${ipc.errorText(cause)}`
@@ -67,6 +73,7 @@ async function recover(): Promise<void> {
   const game = inspected.value
   if (busyGameId.value || !game) return
   busyGameId.value = game.gameId
+  emit('adopting', true)
   error.value = null
   notice.value = null
   let editId: string | null = null
@@ -91,6 +98,7 @@ async function recover(): Promise<void> {
       }
       rootSelections.push({ rootId: root.rootId, selectionId: picked.selection.selectionId })
     }
+    if (disposed) return
     const adopted = await ipc.adoptCloudGame({
       editId,
       bindingId: game.bindingId,
@@ -112,6 +120,7 @@ async function recover(): Promise<void> {
       }
     }
     busyGameId.value = null
+    emit('adopting', false)
   }
 }
 </script>

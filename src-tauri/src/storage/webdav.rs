@@ -584,7 +584,11 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
             Ok(response) => {
                 let status = response.status();
                 match status {
-                    200 | 202 | 204 | 404 => Ok(()),
+                    200 | 204 | 404 => Ok(()),
+                    202 | 207 | 500..=599 => Err(StorageError::unknown_outcome(
+                        "CLOUD_DELETE_OUTCOME_UNKNOWN",
+                        "未确认云端版本已删除，请刷新列表核对",
+                    ).with_status(status)),
                     401 => {
                         self.credentials.invalidate();
                         Err(

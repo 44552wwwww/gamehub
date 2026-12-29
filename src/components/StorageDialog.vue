@@ -15,7 +15,10 @@ const emit = defineEmits<{
   adopted: [gameId: string]
 }>()
 
-const busy = ref(false)
+const working = ref(false)
+const adopting = ref(false)
+const embeddedBusy = ref(false)
+const busy = computed(() => working.value || embeddedBusy.value || adopting.value)
 const error = ref<string | null>(null)
 const view = ref<StorageBindingView | null>(null)
 const label = ref('')
@@ -25,7 +28,6 @@ const username = ref('')
 const password = ref('')
 const embedded = ref<EmbeddedOpenListInfo | null>(null)
 const embeddedError = ref<string | null>(null)
-const embeddedBusy = ref(false)
 
 const connected = computed(() => (view.value ? view.value.connected : props.storage.state === 'CONNECTED'))
 const state = computed(() => {
@@ -75,7 +77,7 @@ async function connect(): Promise<void> {
     error.value = '请填写回环 WebDAV 地址、专用测试前缀、用户名和密码'
     return
   }
-  busy.value = true
+  working.value = true
   const secret = password.value
   try {
     const result = await ipc.connectStorage({
@@ -91,50 +93,52 @@ async function connect(): Promise<void> {
     error.value = friendlyError(cause)
   } finally {
     password.value = ''
-    busy.value = false
+    working.value = false
   }
 }
 
 async function recheck(): Promise<void> {
   if (busy.value) return
-  busy.value = true
+  working.value = true
   error.value = null
   try {
     const result = await ipc.checkStorage({})
     view.value = result
     emit('changed')
   } catch (cause) {
+    view.value = null
     error.value = friendlyError(cause)
     emit('changed')
   } finally {
-    busy.value = false
+    working.value = false
   }
 }
 
 async function disconnect(): Promise<void> {
   if (busy.value) return
-  busy.value = true
+  working.value = true
   error.value = null
   try {
     await ipc.disconnectStorage({})
     view.value = null
     emit('changed')
   } catch (cause) {
+    view.value = null
     error.value = friendlyError(cause)
+    emit('changed')
   } finally {
-    busy.value = false
+    working.value = false
   }
 }
 
 async function startEmbedded(): Promise<void> {
-  if (embeddedBusy.value) return
+  if (busy.value) return
   embeddedBusy.value = true
   embeddedError.value = null
   try {
     const info = await ipc.startEmbeddedOpenList()
     embedded.value = info
-    // Open the bundled OpenList UI immediately so the user only needs to complete
-    // Quark's own authorization there; no manual WebDAV fields are required.
+    // 直接打开内置授权页，无需用户手填 WebDAV 参数。
     const opened = await ipc.openEmbeddedOpenList()
     embedded.value = opened
   } catch (cause) {
@@ -145,7 +149,7 @@ async function startEmbedded(): Promise<void> {
 }
 
 async function reopenEmbedded(): Promise<void> {
-  if (embeddedBusy.value) return
+  if (busy.value) return
   embeddedBusy.value = true
   embeddedError.value = null
   try {
@@ -158,7 +162,7 @@ async function reopenEmbedded(): Promise<void> {
 }
 
 async function finishEmbedded(): Promise<void> {
-  if (embeddedBusy.value) return
+  if (busy.value) return
   embeddedBusy.value = true
   embeddedError.value = null
   try {
@@ -202,7 +206,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
           <template v-if="connected">
             <p class="storage-copy">当前连接：<strong>{{ activeLabel }}</strong></p>
-            <CloudRecoveryPanel @adopted="(gameId) => emit('adopted', gameId)" />
+            <CloudRecoveryPanel v-if="!working && !embeddedBusy" :key="view?.bindingId ?? storage.connectedAt ?? 'current'"
+              @adopting="adopting = $event" @adopted="(gameId) => { adopting = false; emit('adopted', gameId) }" />
           </template>
 
           <template v-if="!connected">
@@ -211,7 +216,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <p v-if="!embedded" class="storage-copy">
                 在 OpenList 中添加夸克网盘，再回到这里连接。
               </p>
-              <button v-if="!embedded" class="btn btn-primary" type="button" :disabled="embeddedBusy" data-testid="embedded-start" @click="startEmbedded">
+              <button v-if="!embedded" class="btn btn-primary" type="button" :disabled="busy" data-testid="embedded-start" @click="startEmbedded">
                 {{ embeddedBusy ? '正在启动 OpenList…' : '打开授权页' }}
               </button>
               <details class="rule-note"><summary>开源组件与许可</summary>内置 OpenList v4.2.10（未经修改，AGPL-3.0）；许可与对应源码获取方式见安装包内 openlist/LICENSE、THIRD_PARTY_NOTICES.md 和 https://github.com/OpenListTeam/OpenList 。</details>
@@ -227,8 +232,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                   <small>仅用于本机 OpenList，密码在本机加密保存。</small>
                 </p>
                 <div v-if="embedded.phase !== 'CONNECTED'" class="embedded-actions">
-                  <button class="btn btn-secondary btn-small" type="button" :disabled="embeddedBusy" data-testid="embedded-reopen" @click="reopenEmbedded">重新打开授权页</button>
-                  <button class="btn btn-primary btn-small" type="button" :disabled="embeddedBusy" data-testid="embedded-finish" @click="finishEmbedded">
+                  <button class="btn btn-secondary btn-small" type="button" :disabled="busy" data-testid="embedded-reopen" @click="reopenEmbedded">重新打开授权页</button>
+                  <button class="btn btn-primary btn-small" type="button" :disabled="busy" data-testid="embedded-finish" @click="finishEmbedded">
                     {{ embeddedBusy ? '正在连接…' : '连接网盘' }}
                   </button>
                 </div>
@@ -256,7 +261,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <input id="storage-password" v-model="password" class="text-input" type="password" autocomplete="new-password" required />
 
             <button class="btn btn-primary" type="submit" :disabled="busy" data-testid="storage-connect">
-              {{ busy ? '正在验证…' : '连接并验证' }}
+              {{ working ? '正在验证…' : '连接并验证' }}
             </button>
             <p class="rule-note">验证时仅读取目录，不上传存档。</p>
           </form>

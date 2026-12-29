@@ -27,6 +27,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   resume: [taskId: string]
+  refresh: [taskId: string]
   cancel: [taskId: string]
   retryLaunch: [taskId: string, gameId: string]
   dismiss: [taskId: string]
@@ -274,7 +275,9 @@ const rows = computed(() =>
           </div>
         </div>
       </div>
-      <div v-if="row.canResume || row.needsRetryLaunch" class="task-strip-actions">
+      <div v-if="!row.outcome || row.needsRetryLaunch" class="task-strip-actions">
+        <button v-if="!row.outcome && !row.canResume" class="btn btn-quiet-bordered btn-small" type="button"
+          @click="emit('refresh', row.task.taskId)">刷新状态</button>
         <template v-if="row.canResume">
           <button
             class="btn btn-quiet-bordered btn-small"

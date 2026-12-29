@@ -195,13 +195,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <h3 id="delete-preview-title">删除范围</h3>
             <div class="delete-summary-grid">
               <div><span>将删除的文件</span><strong>{{ preview.totalFiles }} 个 · {{ formatBytes(preview.totalBytes) }}</strong></div>
-              <div><span>云端备份记录</span><strong :class="{ 'delete-no-backup-text': !preview.hasCloudBackup }">{{ preview.hasCloudBackup ? `${preview.cloudBackupSnapshotCount} 份` : '未确认' }}</strong></div>
+              <div><span>当前网盘历史记录</span><strong :class="{ 'delete-no-backup-text': !preview.hasCloudBackup }">{{ preview.cloudBackupSnapshotCount ? `${preview.cloudBackupSnapshotCount} 份` : '未确认' }}</strong></div>
               <div><span>安装文件</span><strong>{{ preview.installHandledBy === 'OFFICIAL_UNINSTALLER' ? '由官方卸载程序处理' : '由 GameHub 删除' }}</strong></div>
             </div>
             <p class="delete-program-path">游戏程序：<code>{{ preview.programPath }}</code></p>
             <p v-if="preview.mode === 'OFFICIAL'" class="delete-official-note">卸载程序：<code>{{ preview.uninstallerPath }}</code></p>
             <p v-if="!preview.hasCloudBackup" class="delete-warning-block" data-testid="delete-no-cloud-warning">
-              本地存档将永久删除。若没有其他备份，进度将无法找回。
+              未确认云端版本仍可恢复。本地存档将永久删除，若没有其他备份，进度将无法找回。
             </p>
             <ul v-if="extraWarnings.length" class="delete-warning-list">
               <li v-for="warning in extraWarnings" :key="warning.code">{{ warning.message }}</li>

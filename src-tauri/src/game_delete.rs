@@ -413,19 +413,9 @@ fn roots_digest(roots: &[SaveRoot]) -> String {
     sha256_bytes(lines.join("\n").as_bytes())
 }
 
-/// 从 cloud index 缓存中确认该游戏的云快照数量。只读、不联网、不写 index。
-/// 任一已知绑定下存在结构完整的已缓存快照才算“确认有云备份”；否则一律按没有处理。
-pub fn confirmed_cloud_backup_count(data_dir: &Path, game_id: &str) -> usize {
-    let Ok(bindings) = crate::cloud::load_bindings(data_dir) else {
-        return 0;
-    };
-    bindings
-        .bindings
-        .iter()
-        .map(|binding| {
-            crate::cloud::cached_cloud_snapshots(data_dir, game_id, Some(&binding.binding_id)).len()
-        })
-        .sum()
+/// 仅展示当前绑定的历史记录，不以离线索引证明远端仍可恢复。
+pub fn cached_cloud_backup_count(data_dir: &Path, game_id: &str) -> usize {
+    crate::cloud::cached_cloud_snapshots(data_dir, game_id, None).len()
 }
 
 /// 把用户指定的目录规范化；不存在/是文件返回 FORBIDDEN，经过重解析点返回 LINK。
@@ -930,21 +920,17 @@ fn analyze(
             )
         }
     })?;
-    let has_cloud = cloud_backup_count > 0;
-    let mut required_confirmations = vec![CONFIRM_DELETE_GAME.to_owned()];
-    if !has_cloud {
-        required_confirmations.push(CONFIRM_WITHOUT_CLOUD_BACKUP.to_owned());
-    }
-    let mut warnings = vec![DeleteIssue::new(
-        WARN_BACKUPS_RETAINED,
-        "保留云端备份、本地快照和清空前副本",
-    )];
-    if !has_cloud {
-        warnings.push(DeleteIssue::new(
+    let required_confirmations = vec![
+        CONFIRM_DELETE_GAME.to_owned(),
+        CONFIRM_WITHOUT_CLOUD_BACKUP.to_owned(),
+    ];
+    let mut warnings = vec![
+        DeleteIssue::new(WARN_BACKUPS_RETAINED, "保留云端备份、本地快照和清空前副本"),
+        DeleteIssue::new(
             WARN_NO_CLOUD_BACKUP,
             "未确认云端备份。若没有其他备份，删除后将无法找回存档。",
-        ));
-    }
+        ),
+    ];
 
     match request.mode {
         DeleteMode::Portable => {
@@ -998,7 +984,7 @@ fn analyze(
                 save_candidates: save_files,
                 total_files,
                 total_bytes,
-                has_cloud_backup: has_cloud,
+                has_cloud_backup: false,
                 cloud_backup_snapshot_count: cloud_backup_count,
                 required_confirmations,
                 blockers: Vec::new(),
@@ -1105,7 +1091,7 @@ fn analyze(
                 save_candidates: save_files.clone(),
                 total_files,
                 total_bytes,
-                has_cloud_backup: has_cloud,
+                has_cloud_backup: false,
                 cloud_backup_snapshot_count: cloud_backup_count,
                 required_confirmations,
                 blockers: Vec::new(),
@@ -1178,7 +1164,7 @@ pub fn verify_delete_plan(
     plan_options: &Value,
 ) -> AppResult<DeleteAnalysis> {
     let request = parse_request(plan_options, false)?;
-    let cloud_backup_count = confirmed_cloud_backup_count(data_dir, &stored.game_id);
+    let cloud_backup_count = cached_cloud_backup_count(data_dir, &stored.game_id);
     let analysis = analyze(data_dir, stored, others, &request, cloud_backup_count)?;
     let stored_text = |key: &str| {
         plan_options

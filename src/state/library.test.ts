@@ -383,4 +383,26 @@ describe('本地快照与恢复项缓存（按 gameId）', () => {
     expect(store.state.snapshotsByGame.g1).toBeUndefined()
     expect(store.state.recoveryByGame.g1).toBeUndefined()
   })
+
+  it('并发 load 只让最后一次请求落地，先发后到的旧结果被丢弃', async () => {
+    let resolveFirst!: (value: Bootstrap) => void
+    const first = new Promise<Bootstrap>((resolve) => {
+      resolveFirst = resolve
+    })
+    const getBootstrap = vi.fn()
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce(bootstrap([summary('g2', '新版')]))
+    const store = createLibraryStore({ getBootstrap, getGame: async () => ({ game: detail('g2', '新版') }) })
+
+    const slow = store.load()
+    const fast = store.load()
+    await fast
+    expect(Object.keys(store.state.gamesById)).toEqual(['g2'])
+    expect(store.state.loading).toBe(false)
+
+    resolveFirst(bootstrap([summary('g1', '旧版')]))
+    expect(await slow).toBeNull()
+    expect(Object.keys(store.state.gamesById)).toEqual(['g2'])
+    expect(store.state.loading).toBe(false)
+  })
 })

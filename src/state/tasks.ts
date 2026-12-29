@@ -162,14 +162,10 @@ export function createTaskStore(dependencies: TaskStoreDependencies) {
     return true
   }
 
-  /**
-   * 处理失败/不可用的重新查询：只有确实还有缺号未补齐时才标记待重试。
-   * 返回是否应在有后续缺号的情况下立即补查一次。
-   */
   function handleFetchFailure(taskId: string): boolean {
     const wantsFollowUp = followUp.delete(taskId)
     const unresolved = hasUnresolvedGap(taskId)
-    if (unresolved) markPending(taskId)
+    if (unresolved || state.tasksById[taskId]?.state !== 'FINISHED') markPending(taskId)
     else clearPending(taskId)
     return wantsFollowUp && unresolved
   }
@@ -283,6 +279,18 @@ export function createTaskStore(dependencies: TaskStoreDependencies) {
     await Promise.all(taskIds.map((taskId) => ensureResync(taskId)))
   }
 
+  function refreshTask(taskId: string): Promise<void> {
+    return inFlight.get(taskId) ?? ensureResync(taskId)
+  }
+
+  async function refreshActive(): Promise<void> {
+    const ids = new Set(Object.keys(state.pendingRetryById))
+    for (const task of Object.values(state.tasksById)) {
+      if (task.state !== 'FINISHED') ids.add(task.taskId)
+    }
+    await Promise.all([...ids].map(refreshTask))
+  }
+
   /** 清空所有任务与待重试标记；旧的在途查询即使迟到也不会写回。 */
   function reset(): void {
     epoch += 1
@@ -300,6 +308,8 @@ export function createTaskStore(dependencies: TaskStoreDependencies) {
     replaceTask,
     getTask,
     retryPending,
+    refreshTask,
+    refreshActive,
     reset,
   }
 }

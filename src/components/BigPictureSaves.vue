@@ -74,6 +74,9 @@ let versionIndex = 0
 const deleteFocus = ref<'cancel' | 'delete'>('cancel')
 
 watch(() => props.view.cloudSnapshots, () => { deleteCandidate.value = null })
+watch(() => Boolean(props.cloudWait), waiting => {
+  if (!waiting && tab.value === 'cloud' && props.cloudConnected && !props.view.cloudError) emit('loadCloud')
+})
 
 const available = computed<Action[]>(() => {
   const { allowedActions, processState, installState } = props.game
@@ -196,7 +199,7 @@ const statusText = computed(() => {
     if (game.installState !== 'INSTALLED') return '请在桌面模式重新关联游戏'
     return '请检查存档位置'
   }
-  if (tab.value === 'cloud' && view.cloudLoaded && !view.cloudSnapshots.length) return '还没有云端存档'
+  if (tab.value === 'cloud' && !pageError.value && view.cloudLoaded && !view.cloudSnapshots.length) return '还没有云端存档'
   if (tab.value === 'local' && view.loaded && !view.snapshots.length) return '还没有本地快照'
   if (focused.value?.key === 'delete-version') return '不影响本地存档'
   return ''

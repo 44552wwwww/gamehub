@@ -1,50 +1,18 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, inject, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
-import * as ipc from '../ipc/client'
+import { backupSettingsKey, createBackupSettings } from '../state/backupSettings'
 
 const props = defineProps<{ gameId: string; connected?: boolean; controller?: boolean }>()
-const enabled = ref(false)
-const busy = ref(false)
-const loaded = ref(false)
-const lastSuccessAt = ref<string | null>(null)
-const error = ref<string | null>(null)
-
-let request = 0
-async function load(): Promise<void> {
-  const current = ++request
-  loaded.value = false
-  error.value = null
-  busy.value = false
-  try {
-    const result = await ipc.getAutoBackup({ gameId: props.gameId })
-    if (current !== request) return
-    enabled.value = result.enabled
-    lastSuccessAt.value = result.lastSuccessAt
-    loaded.value = true
-  } catch (cause) {
-    if (current === request) error.value = ipc.errorText(cause)
-  }
-}
-
-async function toggle(): Promise<void> {
-  if (busy.value || !loaded.value) return
-  const current = ++request
-  busy.value = true
-  error.value = null
-  try {
-    const next = await ipc.setAutoBackup({ gameId: props.gameId, enabled: !enabled.value })
-    if (current !== request) return
-    enabled.value = next.enabled
-    lastSuccessAt.value = next.lastSuccessAt
-  } catch (cause) {
-    if (current === request) error.value = ipc.errorText(cause)
-  } finally {
-    if (current === request) busy.value = false
-  }
-}
-
-watch(() => props.gameId, load, { immediate: true })
+const settings = inject(backupSettingsKey, createBackupSettings, true)
+const setting = computed(() => settings(props.gameId))
+const enabled = computed(() => setting.value.state.enabled)
+const loaded = computed(() => setting.value.state.loaded)
+const busy = computed(() => setting.value.state.busy)
+const error = computed(() => setting.value.state.error)
+const toggle = () => setting.value.toggle()
+const load = () => setting.value.load()
+watch(setting, load, { immediate: true })
 </script>
 
 <template>

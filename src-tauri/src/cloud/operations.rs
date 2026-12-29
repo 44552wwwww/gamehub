@@ -1030,7 +1030,9 @@ fn delete_snapshot(
         ))
         .map_err(cloud_storage_error)?;
     provider.delete_scoped(&path).map_err(cloud_storage_error)?;
-    let remaining_count = super::bindings::forget_snapshot(data_dir, &located.info)?;
+    let remaining_count = super::bindings::forget_snapshot(data_dir, &located.info).map_err(|_| {
+        api_error("CLOUD_DELETE_FAILED", "已删除云端版本，本地索引更新失败，请刷新列表", "RECHECK_ORIGINAL_PATH")
+    })?;
     Ok(DeleteCloudSnapshotResult {
         game_id: game_id.to_owned(),
         snapshot_id: snapshot_id.to_owned(),

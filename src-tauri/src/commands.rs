@@ -15,8 +15,8 @@ use crate::game_rules::{lookup_game_rule as lookup_local_game_rule, GameRuleLook
 use crate::models::*;
 use crate::{AppService, AppState};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -300,28 +300,64 @@ pub fn list_snapshots(
     with_service(state, |service| service.list_snapshots(input))
 }
 
+static STORAGE_CONFIGURATION: Mutex<()> = Mutex::new(());
+
+fn run_cloud_operation<T>(
+    service: &Mutex<AppService>,
+    configure: bool,
+    operation: impl FnOnce(&Path) -> AppResult<T>,
+) -> AppResult<T> {
+    let _configuration = if configure {
+        Some(STORAGE_CONFIGURATION.try_lock().map_err(|_| {
+            ApiError::new("STORAGE_BUSY", "网盘连接正在变更，请稍后再试", "RETRY")
+        })?)
+    } else {
+        None
+    };
+    let directory = {
+        let service = service.lock().map_err(|_| backend_unavailable())?;
+        service.check_ready()?;
+        service.data_dir.clone()
+    };
+    operation(&directory)
+}
+
+async fn cloud_command<T: Send + 'static>(
+    state: State<'_, AppState>,
+    configure: bool,
+    operation: impl FnOnce(&Path) -> AppResult<T> + Send + 'static,
+) -> Result<ApiResponse<T>, String> {
+    let service = state.service.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        run_cloud_operation(&service, configure, operation)
+    })
+    .await
+    .unwrap_or_else(|_| Err(backend_unavailable()));
+    Ok(ApiResponse::from_result(result))
+}
+
 #[tauri::command]
-pub fn connect_storage(
+pub async fn connect_storage(
     state: State<'_, AppState>,
     input: ConnectStorageInput,
-) -> ApiResponse<StorageBindingView> {
-    with_service(state, |service| service.connect_storage(input))
+) -> Result<ApiResponse<StorageBindingView>, String> {
+    cloud_command(state, true, move |dir| crate::cloud::connect_storage(dir, input)).await
 }
 
 #[tauri::command]
-pub fn check_storage(
+pub async fn check_storage(
     state: State<'_, AppState>,
     input: CheckStorageInput,
-) -> ApiResponse<StorageBindingView> {
-    with_service(state, |service| service.check_storage(input))
+) -> Result<ApiResponse<StorageBindingView>, String> {
+    cloud_command(state, true, move |dir| crate::cloud::check_storage(dir, input)).await
 }
 
 #[tauri::command]
-pub fn disconnect_storage(
+pub async fn disconnect_storage(
     state: State<'_, AppState>,
     input: DisconnectStorageInput,
-) -> ApiResponse<DisconnectStorageResult> {
-    with_service(state, |service| service.disconnect_storage(input))
+) -> Result<ApiResponse<DisconnectStorageResult>, String> {
+    cloud_command(state, true, move |dir| crate::cloud::disconnect_storage(dir, input)).await
 }
 
 #[tauri::command]
@@ -329,53 +365,31 @@ pub async fn list_cloud_snapshots(
     state: State<'_, AppState>,
     input: ListCloudSnapshotsInput,
 ) -> Result<ApiResponse<ListCloudSnapshotsResult>, String> {
-    // Remote discovery can wait many seconds on OpenList/Quark. Run it on the blocking
-    // pool instead of the UI/command thread so the dialog and window stay responsive.
-    let service = state.service.clone();
-    Ok(
-        match tauri::async_runtime::spawn_blocking(move || {
-            ApiResponse::from_result((|| {
-                let service = service.lock().map_err(|_| backend_unavailable())?;
-                service.check_ready()?;
-                let dir = service.data_dir.clone();
-                drop(service);
-                crate::cloud::list_cloud_snapshots(&dir, input)
-            })())
-        })
-        .await
-        {
-            Ok(response) => response,
-            Err(_) => ApiResponse::failure(ApiError::new(
-                "BACKEND_UNAVAILABLE",
-                "读取云端快照的后台任务异常退出，请重试",
-                "RETRY",
-            )),
-        },
-    )
+    cloud_command(state, false, move |dir| crate::cloud::list_cloud_snapshots(dir, input)).await
 }
 
 #[tauri::command]
-pub fn list_cloud_games(
+pub async fn list_cloud_games(
     state: State<'_, AppState>,
     input: ListCloudGamesInput,
-) -> ApiResponse<ListCloudGamesResult> {
-    with_service(state, |service| service.list_cloud_games(input))
+) -> Result<ApiResponse<ListCloudGamesResult>, String> {
+    cloud_command(state, false, move |dir| crate::cloud::list_cloud_games(dir, input)).await
 }
 
 #[tauri::command]
-pub fn list_cloud_game_candidates(
+pub async fn list_cloud_game_candidates(
     state: State<'_, AppState>,
     input: ListCloudGamesInput,
-) -> ApiResponse<ListCloudGameCandidatesResult> {
-    with_service(state, |service| service.list_cloud_game_candidates(input))
+) -> Result<ApiResponse<ListCloudGameCandidatesResult>, String> {
+    cloud_command(state, false, move |dir| crate::cloud::list_cloud_game_candidates(dir, input)).await
 }
 
 #[tauri::command]
-pub fn inspect_cloud_game(
+pub async fn inspect_cloud_game(
     state: State<'_, AppState>,
     input: ListCloudSnapshotsInput,
-) -> ApiResponse<CloudGameInfo> {
-    with_service(state, |service| service.inspect_cloud_game(input))
+) -> Result<ApiResponse<CloudGameInfo>, String> {
+    cloud_command(state, false, move |dir| crate::cloud::inspect_cloud_game(dir, input)).await
 }
 
 #[derive(Deserialize)]
@@ -712,59 +726,58 @@ pub async fn fetch_latest_release() -> Result<ApiResponse<serde_json::Value>, St
 }
 
 #[tauri::command]
-pub fn adopt_cloud_game(
+pub async fn adopt_cloud_game(
     state: State<'_, AppState>,
     input: AdoptCloudGameInput,
-) -> ApiResponse<GameDetail> {
-    with_service(state, |service| service.adopt_cloud_game(input))
+) -> Result<ApiResponse<GameDetail>, String> {
+    let service = state.service.clone();
+    cloud_command(state, true, move |dir| {
+        let binding_id = service.lock().map_err(|_| backend_unavailable())?
+            .validate_cloud_adoption(&input)?;
+        let manifest = crate::cloud::read_cloud_manifest(
+            dir, Some(&binding_id), input.game_id.trim(), &input.snapshot_id,
+        )?;
+        let mut service = service.lock().map_err(|_| backend_unavailable())?;
+        service.finish_cloud_adoption(input, &binding_id, manifest)
+    }).await
+}
+
+async fn embedded_command(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    operation: fn(&Path, &Path) -> AppResult<EmbeddedOpenListInfo>,
+) -> Result<ApiResponse<EmbeddedOpenListInfo>, String> {
+    cloud_command(state, true, move |dir| operation(dir, &bundled_openlist_exe(&app)?)).await
 }
 
 #[tauri::command]
-pub fn start_embedded_openlist(
+pub async fn start_embedded_openlist(
     app: AppHandle,
     state: State<'_, AppState>,
     input: EmptyInput,
-) -> ApiResponse<EmbeddedOpenListInfo> {
+) -> Result<ApiResponse<EmbeddedOpenListInfo>, String> {
     let EmptyInput {} = input;
-    let exe = match bundled_openlist_exe(&app) {
-        Ok(path) => path,
-        Err(error) => return ApiResponse::failure(error),
-    };
-    with_service(state, |service| {
-        embedded_openlist::start_embedded(&service.data_dir, &exe)
-    })
+    embedded_command(app, state, embedded_openlist::start_embedded).await
 }
 
 #[tauri::command]
-pub fn finish_embedded_openlist(
+pub async fn finish_embedded_openlist(
     app: AppHandle,
     state: State<'_, AppState>,
     input: EmptyInput,
-) -> ApiResponse<EmbeddedOpenListInfo> {
+) -> Result<ApiResponse<EmbeddedOpenListInfo>, String> {
     let EmptyInput {} = input;
-    let exe = match bundled_openlist_exe(&app) {
-        Ok(path) => path,
-        Err(error) => return ApiResponse::failure(error),
-    };
-    with_service(state, |service| {
-        embedded_openlist::finish_embedded(&service.data_dir, &exe)
-    })
+    embedded_command(app, state, embedded_openlist::finish_embedded).await
 }
 
 #[tauri::command]
-pub fn open_embedded_openlist(
+pub async fn open_embedded_openlist(
     app: AppHandle,
     state: State<'_, AppState>,
     input: EmptyInput,
-) -> ApiResponse<EmbeddedOpenListInfo> {
+) -> Result<ApiResponse<EmbeddedOpenListInfo>, String> {
     let EmptyInput {} = input;
-    let exe = match bundled_openlist_exe(&app) {
-        Ok(path) => path,
-        Err(error) => return ApiResponse::failure(error),
-    };
-    with_service(state, |service| {
-        embedded_openlist::open_ui(&service.data_dir, &exe)
-    })
+    embedded_command(app, state, embedded_openlist::open_ui).await
 }
 
 #[tauri::command]

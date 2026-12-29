@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Bootstrap, CloudSnapshotInfo, GameDetail, GameSummary, ListCloudSnapshotsResult, StorageStatus } from '../ipc/contracts'
+import type { Bootstrap, CloudSnapshotInfo, CloudWarning, GameDetail, GameSummary, ListCloudSnapshotsResult, StorageStatus } from '../ipc/contracts'
 import { createLibraryStore } from './library'
 
 const CONNECTED: StorageStatus = {
@@ -86,5 +86,84 @@ describe('cloud snapshot UI state', () => {
     expect(store.state.cloudSnapshotsByGame).toEqual({})
     expect(store.state.snapshotsByScope).toEqual({})
     expect(store.state.cloudSnapshotsLoadingByGame).toEqual({})
+  })
+})
+
+describe('删除结果待核对', () => {
+  function listWith(snapshots: CloudSnapshotInfo[], warnings: CloudWarning[] = []): ListCloudSnapshotsResult {
+    return { bindingId: 'binding-1', directoryPresent: true, snapshots, warnings, listedAt: '2026-12-25T21:00:00+08:00' }
+  }
+
+  it('标记结果未知后立即提示核对，并暂停该版本的操作', async () => {
+    const listCloudSnapshots = vi.fn(async () => listWith([snapshot('snap-1'), snapshot('snap-2')]))
+    const store = createLibraryStore({ getBootstrap: async () => bootstrap(CONNECTED), getGame: async () => ({ game: DETAIL }), listCloudSnapshots })
+    await store.load()
+    await store.loadCloudSnapshots('g1')
+
+    store.markDeleteUnknown(snapshot('snap-1'))
+    expect(store.state.cloudSnapshotsErrorByGame.g1).toContain('删除结果待核对')
+
+    await store.loadCloudSnapshots('g1')
+    expect(store.state.cloudSnapshotsByGame.g1?.map((item) => item.snapshotId)).toEqual(['snap-2'])
+    expect((store.state.snapshotsByScope['cloud:binding-1:g1'] as CloudSnapshotInfo[]).map((item) => item.snapshotId)).toEqual(['snap-2'])
+    expect(store.state.cloudSnapshotsErrorByGame.g1).toContain('删除结果待核对，已暂停该版本操作')
+  })
+
+  it('重新列出后确认版本已不存在则解除暂停', async () => {
+    const listCloudSnapshots = vi.fn()
+      .mockResolvedValueOnce(listWith([snapshot('snap-1')]))
+      .mockResolvedValueOnce(listWith([]))
+    const store = createLibraryStore({ getBootstrap: async () => bootstrap(CONNECTED), getGame: async () => ({ game: DETAIL }), listCloudSnapshots })
+    await store.load()
+    await store.loadCloudSnapshots('g1')
+    store.markDeleteUnknown(snapshot('snap-1'))
+
+    await store.loadCloudSnapshots('g1')
+    expect(store.state.cloudSnapshotsByGame.g1).toEqual([])
+    expect(store.state.cloudSnapshotsErrorByGame.g1).toBeNull()
+  })
+
+  it('同一版本内容变化说明不是同一次删除，重新显示', async () => {
+    const changed: CloudSnapshotInfo = { ...snapshot('snap-1'), manifestSha256: 'c'.repeat(64) }
+    const listCloudSnapshots = vi.fn()
+      .mockResolvedValueOnce(listWith([snapshot('snap-1')]))
+      .mockResolvedValueOnce(listWith([changed]))
+    const store = createLibraryStore({ getBootstrap: async () => bootstrap(CONNECTED), getGame: async () => ({ game: DETAIL }), listCloudSnapshots })
+    await store.load()
+    await store.loadCloudSnapshots('g1')
+    store.markDeleteUnknown(snapshot('snap-1'))
+
+    await store.loadCloudSnapshots('g1')
+    expect(store.state.cloudSnapshotsByGame.g1?.map((item) => item.manifestSha256)).toEqual(['c'.repeat(64)])
+  })
+
+  it('云端列表不完整时保留暂停并提示只显示可用版本', async () => {
+    const listCloudSnapshots = vi.fn()
+      .mockResolvedValueOnce(listWith([snapshot('snap-1')]))
+      .mockResolvedValueOnce(listWith([snapshot('snap-1')], [{ code: 'UNREADABLE', message: '无法读取 snap-3', gameId: 'g1', snapshotId: 'snap-3' }]))
+    const store = createLibraryStore({ getBootstrap: async () => bootstrap(CONNECTED), getGame: async () => ({ game: DETAIL }), listCloudSnapshots })
+    await store.load()
+    await store.loadCloudSnapshots('g1')
+    store.markDeleteUnknown(snapshot('snap-1'))
+
+    await store.loadCloudSnapshots('g1')
+    expect(store.state.cloudSnapshotsByGame.g1).toEqual([])
+    expect(store.state.cloudSnapshotsErrorByGame.g1).toContain('部分云端版本不完整或无法读取')
+    expect(store.state.cloudSnapshotsErrorByGame.g1).toContain('删除结果待核对')
+  })
+
+  it('读取失败后不缓存时间戳，可立即重试', async () => {
+    const listCloudSnapshots = vi.fn()
+      .mockRejectedValueOnce(new Error('rate limited'))
+      .mockResolvedValueOnce(listWith([snapshot('snap-1')]))
+    const store = createLibraryStore({ getBootstrap: async () => bootstrap(CONNECTED), getGame: async () => ({ game: DETAIL }), listCloudSnapshots })
+    await store.load()
+    await store.loadCloudSnapshots('g1')
+    expect(store.state.cloudSnapshotsErrorByGame.g1).toContain('rate limited')
+
+    await store.loadCloudSnapshots('g1')
+    expect(listCloudSnapshots).toHaveBeenCalledTimes(2)
+    expect(store.state.cloudSnapshotsByGame.g1?.map((item) => item.snapshotId)).toEqual(['snap-1'])
+    expect(store.state.cloudSnapshotsErrorByGame.g1).toBeNull()
   })
 })

@@ -5,10 +5,10 @@
 //!
 //! * `BACKUP` 生成的是 `%LOCALAPPDATA%\GameHub\snapshots\{gameId}\{snapshotId}\` 下的
 //!   **本地受管快照**（`save.zip` + `manifest.json`），不是云端备份，也不与网盘绑定混淆。
-//! * `RESTORE` / `RESTORE_AND_LAUNCH` 只从上述本地快照恢复；计划阶段先做差异预览并把
+//! * `RESTORE` / `RESTORE_AND_LAUNCH` 从本地快照或已校验的云端缓存恢复；计划阶段先做差异预览并把
 //!   staging 解包校验好，`startAction` 后仍由 `saves::restore` 再次校验并比较差异，目标在
 //!   预览后发生变化会以 `RESTORE_PLAN_STALE` 拒绝且不写目标。
-//! * `CLEAR_LOCAL` 先用 `saves::clear_local` 生成可撤销恢复包（`recovery/{gameId}/ghrec-*`），
+//! * `CLEAR_LOCAL` 复核预检指纹后用 `clear_scanned` 生成可撤销恢复包（`recovery/{gameId}/ghrec-*`），
 //!   成功后把 `library.json` 中的 `saveState` 持久化为 `NEW_GAME`；`UNDO_CLEAR` 用
 //!   `options.recoveryId` 恢复并把状态写回 `LOCAL`。
 //! * `CLOUD_BACKUP` 冻结打包 -> 流式上传 save.zip + manifest.json -> 新连接完整回读校验
@@ -33,7 +33,9 @@ use crate::jobs::{
     StepStatus, TaskLogView, TaskOutcome,
 };
 use crate::models::*;
-use crate::saves::clear::{clear_local, undo_clear, ExclusiveOpenProbe, RecoveryToken};
+#[cfg(test)]
+use crate::saves::clear::clear_local;
+use crate::saves::clear::{clear_scanned, undo_clear, ExclusiveOpenProbe, RecoveryToken};
 use crate::saves::codes as save_codes;
 use crate::saves::manifest::{
     parse_manifest, SnapshotFile, SnapshotManifest, ARCHIVE_FILE_NAME, MANIFEST_FILE_NAME,
@@ -333,15 +335,16 @@ fn ensure_only_options(options: &Value, allowed: &[&str]) -> AppResult<()> {
 }
 
 fn scan_fingerprint(scanned: &ScannedSave) -> String {
-    let mut lines: Vec<String> = scanned
-        .files
-        .iter()
-        .map(|file| {
-            format!(
-                "{}/{}\t{}\t{}",
-                file.root_id, file.path, file.size, file.sha256
-            )
-        })
+    files_fingerprint(scanned.files.iter().map(|file| {
+        (file.root_id.as_str(), file.path.as_str(), file.size, file.sha256.as_str())
+    }))
+}
+
+fn files_fingerprint<'file>(
+    files: impl Iterator<Item = (&'file str, &'file str, u64, &'file str)>,
+) -> String {
+    let mut lines: Vec<String> = files
+        .map(|(root, path, size, digest)| format!("{root}/{path}\t{size}\t{digest}"))
         .collect();
     lines.sort();
     sha256_bytes(lines.join("\n").as_bytes())
@@ -1105,8 +1108,7 @@ fn plan_cloud_restore_action(
     }
 }
 
-/// Re-download and fully re-verify the cloud snapshot for execution/resume, rebuild the
-/// staging directory from that verified bytes and ensure the diff still matches the plan.
+/// 执行和恢复任务只使用预检绑定的归档，重新校验清单、归档和目标差异。
 fn ensure_staged_cloud_snapshot(
     data_dir: &Path,
     game_id: &str,
@@ -1115,15 +1117,18 @@ fn ensure_staged_cloud_snapshot(
     binding_id: &str,
     snapshot_id: &str,
 ) -> AppResult<StagedSnapshot> {
-    let verified = crate::cloud::download_cloud_snapshot_to_cache(
-        data_dir,
-        Some(binding_id),
-        game_id,
-        snapshot_id,
-    )?;
-    if verified.manifest_sha256 != preview.manifest_sha256
-        || verified.manifest.game_id != game_id
-        || verified.manifest.snapshot_id != preview.snapshot_id
+    let binding = crate::cloud::require_operational_binding(data_dir, None)?;
+    if binding.binding_id != binding_id || !is_safe_segment(game_id) || !is_safe_segment(snapshot_id) {
+        return Err(preview_error("网盘绑定或快照标识已变化，请重新预检"));
+    }
+    let manifest_bytes = fs::read(preview_manifest_path(data_dir, preview_id))
+        .map_err(|_| preview_error("云端恢复清单不可用，请重新预检"))?;
+    let limits = SaveLimits::default();
+    let manifest = parse_manifest(&manifest_bytes, &limits)?;
+    if sha256_bytes(&manifest_bytes) != preview.manifest_sha256
+        || manifest.game_id != game_id
+        || manifest.snapshot_id != snapshot_id
+        || manifest.snapshot_id != preview.snapshot_id
     {
         return Err(api_error(
             save_codes::RESTORE_PLAN_MISMATCH,
@@ -1131,7 +1136,11 @@ fn ensure_staged_cloud_snapshot(
             "REPLAN",
         ));
     }
-    let limits = SaveLimits::default();
+    let archive = crate::cloud::cloud_cache_root(data_dir)
+        .join(&binding.binding_id)
+        .join(game_id)
+        .join(snapshot_id)
+        .join(ARCHIVE_FILE_NAME);
     let staging = staging_dir(data_dir, preview_id);
     if staging.exists() {
         fs::remove_dir_all(&staging).map_err(|error| {
@@ -1143,12 +1152,12 @@ fn ensure_staged_cloud_snapshot(
         })?;
     }
     let staged = stage_package(
-        &verified.manifest_bytes,
-        &verified.archive_path,
-        &verified.manifest_sha256,
+        &manifest_bytes,
+        &archive,
+        &preview.manifest_sha256,
         &staging,
         &limits,
-    )?;
+    ).map_err(|_| preview_error("云端缓存不可用或校验失败，请重新预检"))?;
     let fresh = preview_restore(&staged, &preview.targets, preview.default_strategy)?;
     if fresh != *preview {
         return Err(api_error(
@@ -1480,7 +1489,7 @@ impl ActionPreflight {
             }
             JobAction::DeleteGame => {
                 let cloud_count =
-                    crate::game_delete::confirmed_cloud_backup_count(&self.data_dir, &game_id);
+                    crate::game_delete::cached_cloud_backup_count(&self.data_dir, &game_id);
                 let material = crate::game_delete::build_delete_plan(
                     &self.data_dir,
                     &stored,
@@ -2761,6 +2770,18 @@ fn execute_clear(
     if stored.roots.is_empty() {
         return finish_failed_with(store, task_id, not_configured_error(), emit);
     }
+    let limits = SaveLimits::default();
+    let scanned = match scan_roots(&stored.roots, &limits) {
+        Ok(scanned) => scanned,
+        Err(error) => return finish_failed_with(store, task_id, error, emit),
+    };
+    if log.accepted.target_fingerprint.as_deref() != Some(scan_fingerprint(&scanned).as_str())
+        || log.accepted.options.get("rootsDigest").and_then(Value::as_str)
+            != Some(roots_digest(&stored.roots).as_str())
+    {
+        let error = api_error("PLAN_TARGET_CHANGED", "存档已变化，未清空任何文件，请重新预检", "REPLAN");
+        return finish_failed_with(store, task_id, error, emit);
+    }
     let step_id = next_step_id(&log.steps, "clear-local-files");
     let recovery_root = recovery_dir(&data_dir, &game_id);
     let intent = json!({
@@ -2770,8 +2791,7 @@ fn execute_clear(
     });
     begin_step(store, task_id, &step_id, KIND_CLEAR, intent, emit)?;
     let mut probe = ExclusiveOpenProbe;
-    let limits = SaveLimits::default();
-    match clear_local(&stored.roots, &recovery_root, &limits, &mut probe) {
+    match clear_scanned(&stored.roots, &recovery_root, &limits, &mut probe, scanned) {
         Ok(result) => {
             let token = result.token.as_str().to_owned();
             // 侧车只是把令牌关联到任务，失败也不影响 recovery.json 记录的撤销能力。
@@ -3000,7 +3020,7 @@ fn execute_restore_action(
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
     {
-        emit(store.update_progress(task_id, "DOWNLOADING", 0, 0, Utc::now())?);
+        emit(store.update_progress(task_id, "VERIFYING", 0, 0, Utc::now())?);
         let snapshot_id = options
             .get("cloudSnapshotId")
             .and_then(Value::as_str)
@@ -3326,7 +3346,7 @@ fn verify_open_step(
                 })
                 .cloned();
             if bundle.is_none() {
-                // 侧车未写成功时，用“步骤开始时间之后 + 同一根集”的未关联恢复包兜底认领。
+                // 先按时间和根集选候选包，关联任务前还须核对预检指纹。
                 let since = step.started_at - chrono::Duration::seconds(10);
                 bundle = bundles
                     .iter()
@@ -3349,6 +3369,20 @@ fn verify_open_step(
                     emit,
                 );
             };
+            let fingerprint = files_fingerprint(bundle.record.files.iter().map(|file| {
+                (file.root_id.as_str(), file.path.as_str(), file.size, file.sha256.as_str())
+            }));
+            if !recovery_roots_match(&bundle.record, &stored.roots)
+                || log.accepted.target_fingerprint.as_deref() != Some(fingerprint.as_str())
+            {
+                return fail_open_step_unknown(
+                    store,
+                    log,
+                    step,
+                    "恢复包与清空前确认的存档不一致，无法确认清空结果",
+                    emit,
+                );
+            }
             if bundle.record.undone_at.is_some() {
                 return fail_open_step_unknown(
                     store,

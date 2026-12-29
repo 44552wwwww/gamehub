@@ -283,6 +283,16 @@ pub fn clear_local(
     probe: &mut dyn OccupancyProbe,
 ) -> AppResult<ClearResult> {
     let scanned = scan_roots(roots, limits)?;
+    clear_scanned(roots, recovery_root, limits, probe, scanned)
+}
+
+pub(crate) fn clear_scanned(
+    roots: &[SaveRoot],
+    recovery_root: &Path,
+    limits: &SaveLimits,
+    probe: &mut dyn OccupancyProbe,
+    scanned: ScannedSave,
+) -> AppResult<ClearResult> {
     let recovery = normalize_absolute_path(recovery_root).map_err(|_| {
         ApiError::new(
             codes::CLEAR_RECOVERY_FAILED,

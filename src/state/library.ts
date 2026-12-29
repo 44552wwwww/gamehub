@@ -105,6 +105,8 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
   const cloudFetchedAt = new Map<string, number>()
   const cloudSnapshotsTokens = new Map<string, number>()
   const cloudSnapshotsRequests = new Map<string, Promise<void>>()
+  const pendingDeletes = new Map<string, CloudSnapshotInfo>()
+  let libraryRequest = 0
 
   function storeDetail(game: GameDetail): void {
     state.gamesById[game.gameId] = game
@@ -151,12 +153,14 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
   }
 
   async function load(): Promise<Bootstrap | null> {
+    const request = ++libraryRequest
     state.loading = true
     state.fatalError = null
     state.fatalCode = null
     let loaded: Bootstrap | null = null
     try {
       const boot = await deps.getBootstrap()
+      if (request !== libraryRequest) return null
       loaded = boot
       const nextOrder = boot.games.map((game) => game.gameId)
       const nextGames: Record<string, GameSummary> = {}
@@ -183,11 +187,12 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
       }
       if (state.selectedGameId) void loadDetail(state.selectedGameId)
     } catch (error) {
+      if (request !== libraryRequest) return null
       const info = failure(error)
       state.fatalError = info.message
       state.fatalCode = info.code
     } finally {
-      state.loading = false
+      if (request === libraryRequest) state.loading = false
     }
     return loaded
   }
@@ -273,6 +278,12 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
   }
 
   /** 云端快照只在已连接时读取；按 gameId 隔离，失败保留旧列表并显示错误与重试。 */
+  function markDeleteUnknown(snapshot: CloudSnapshotInfo): void {
+    pendingDeletes.set(JSON.stringify([snapshot.bindingId, snapshot.gameId, snapshot.snapshotId]), snapshot)
+    invalidateCloudSnapshots(snapshot.gameId)
+    state.cloudSnapshotsErrorByGame[snapshot.gameId] = '删除结果待核对，请稍后刷新云端列表。'
+  }
+
   async function loadCloudSnapshots(gameId: string, force = false): Promise<void> {
     if (!state.gamesById[gameId]) return
     if (state.storage.state !== 'CONNECTED') {
@@ -282,7 +293,7 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     const pending = cloudSnapshotsRequests.get(gameId)
     if (pending) return pending
     const at = cloudFetchedAt.get(gameId)
-    if (!force && at !== undefined && Date.now() >= at && Date.now() - at < 300_000 && !state.cloudSnapshotsErrorByGame[gameId]) return
+    if (!force && at !== undefined && Date.now() >= at && Date.now() - at < 300_000) return
     const token = (cloudSnapshotsTokens.get(gameId) ?? 0) + 1
     cloudSnapshotsTokens.set(gameId, token)
     state.cloudSnapshotsLoadingByGame[gameId] = true
@@ -291,12 +302,29 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
       try {
         const result = await deps.listCloudSnapshots({ gameId })
         if (cloudSnapshotsTokens.get(gameId) !== token) return
+        const messages: string[] = []
+        const incomplete = Boolean(result.warnings?.length)
+        if (incomplete) messages.push('部分云端版本不完整或无法读取，仅显示可用版本。')
+        const excluded = new Set<string>()
+        for (const [key, original] of pendingDeletes) {
+          if (original.bindingId !== result.bindingId || original.gameId !== gameId) continue
+          const found = result.snapshots.find(item => item.snapshotId === original.snapshotId)
+          if ((!found && !incomplete) || (found && found.manifestSha256 !== original.manifestSha256)) {
+            pendingDeletes.delete(key)
+          } else {
+            excluded.add(original.snapshotId)
+          }
+        }
+        if (excluded.size) messages.push('删除结果待核对，已暂停该版本操作，请稍后刷新。')
+        const available = result.snapshots.filter(item => !excluded.has(item.snapshotId))
+        state.cloudSnapshotsErrorByGame[gameId] = messages.join(' ') || null
         cloudFetchedAt.set(gameId, Date.now())
-        state.cloudSnapshotsByGame[gameId] = result.snapshots
-        state.snapshotsByScope[`cloud:${result.bindingId}:${gameId}`] = result.snapshots
+        state.cloudSnapshotsByGame[gameId] = available
+        state.snapshotsByScope[`cloud:${result.bindingId}:${gameId}`] = available
         state.cloudSnapshotsLoadedByGame[gameId] = true
       } catch (error) {
         if (cloudSnapshotsTokens.get(gameId) !== token) return
+        cloudFetchedAt.delete(gameId)
         state.cloudSnapshotsErrorByGame[gameId] = `云端快照读取失败：${ipc.errorText(error)}`
       } finally {
         if (cloudSnapshotsTokens.get(gameId) === token) {
@@ -366,6 +394,7 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     loadDetail,
     loadLocalSaves,
     loadCloudSnapshots,
+    markDeleteUnknown,
     invalidateCloudSnapshots,
     clearCloudSnapshots,
   }

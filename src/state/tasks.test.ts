@@ -740,4 +740,56 @@ describe('TaskStrip 任务展示', () => {
     expect(wrapper.find('.task-error').exists()).toBe(false)
     expect(wrapper.find('.task-strip-actions button').exists()).toBe(false)
   })
+
+})
+
+describe('刷新进行中的任务', () => {
+  it('只刷新未完成任务，已完成任务不再查询', async () => {
+    const getTask = vi.fn(async (taskId: string) => makeTask({ taskId, seq: 2, state: taskId === 'task-run' ? 'RUNNING' : 'FINISHED' }))
+    const store = createTaskStore({ getTask })
+    await store.applyEvent(makeEvent(1, { taskId: 'task-run', state: 'RUNNING' }))
+    await store.applyEvent(makeEvent(1, { taskId: 'task-done', state: 'FINISHED' }))
+
+    await store.refreshActive()
+    expect(getTask).toHaveBeenCalledWith('task-run')
+    expect(getTask).not.toHaveBeenCalledWith('task-done')
+    expect(store.getTask('task-run')?.seq).toBe(2)
+    expect(store.getTask('task-done')?.seq).toBe(1)
+  })
+
+  it('未完成任务查询失败时保持待重试，供下一轮刷新补查', async () => {
+    const getTask = vi.fn(async (_taskId: string): Promise<TaskView> => {
+      throw new Error('任务服务暂时不可用')
+    })
+    const store = createTaskStore({ getTask })
+    await store.applyEvent(makeEvent(1, { taskId: 'task-run', state: 'RUNNING' }))
+
+    await store.refreshTask('task-run')
+    expect(store.state.pendingRetryById['task-run']).toBe(true)
+    expect(store.getTask('task-run')?.state).toBe('RUNNING')
+
+    getTask.mockResolvedValue(makeTask({ taskId: 'task-run', seq: 2, state: 'RUNNING' }))
+    await store.refreshActive()
+    expect(store.getTask('task-run')?.seq).toBe(2)
+    expect(store.state.pendingRetryById['task-run']).toBeUndefined()
+  })
+
+  it('同一任务的并发刷新共用一个在途请求', async () => {
+    const getTask = vi.fn(async () => makeTask({ taskId: 'task-run', seq: 2, state: 'RUNNING' }))
+    const store = createTaskStore({ getTask })
+    await store.applyEvent(makeEvent(1, { taskId: 'task-run', state: 'RUNNING' }))
+
+    await Promise.all([store.refreshTask('task-run'), store.refreshActive(), store.refreshTask('task-run')])
+    expect(getTask).toHaveBeenCalledTimes(1)
+    expect(store.getTask('task-run')?.seq).toBe(2)
+  })
+
+  it('未完成任务行提供“刷新状态”按钮并回传任务号', () => {
+    const wrapper = mount(TaskStrip, { props: { tasks: [makeTask({ taskId: 'task-run', state: 'RUNNING' })] } })
+    const refresh = wrapper.findAll('.task-strip-actions button').filter((button) => button.text() === '刷新状态')
+    expect(refresh).toHaveLength(1)
+    void refresh[0]?.trigger('click')
+    expect(wrapper.emitted('refresh')).toEqual([['task-run']])
+    wrapper.unmount()
+  })
 })

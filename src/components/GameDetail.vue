@@ -149,7 +149,7 @@ const latestCloudBackupAt = computed(() => {
     .createdAt
 })
 const backupTimeText = computed(() =>
-  latestCloudBackupAt.value ? formatDateTime(latestCloudBackupAt.value) : '尚无备份',
+  latestCloudBackupAt.value ? formatDateTime(latestCloudBackupAt.value) : props.cloudError ? '待核对' : '尚无备份',
 )
 const playtimeText = computed(() => formatPlaytime(props.game.playtimeSeconds ?? 0))
 const playtimeHint = computed(() =>
