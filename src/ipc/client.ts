@@ -28,10 +28,13 @@ import {
   type ListCloudSnapshotsInput,
   type ListCloudSnapshotsResult,
   type GameRuleLookup,
+  type SuggestedRoot,
   type GameMediaView,
   type ProcessStatusResult,
   type AutoBackupSettingView,
   type AutoBackupState,
+  type AutoBackupExitResult,
+  type AutoBackupQueueView,
   type DeleteCloudSnapshotResult,
   type LocalSelection,
   type RootKind,
@@ -40,11 +43,14 @@ import {
   type ListGamesResult,
   type ListSnapshotsInput,
   type ListSnapshotsResult,
+  type SnapshotMark,
   type LogicalCommand,
   type OpenLocationInput,
   type OpenLocationResult,
   type PickLocalInput,
   type PickLocalResult,
+  type RegisterProgramPathInput,
+  type DiscoverSaveCandidatesInput,
   type PlanActionInput,
   type PlanActionResult,
   type PreviewArtworkInput,
@@ -221,6 +227,37 @@ export async function listSnapshots(input: ListSnapshotsInput): Promise<ListSnap
   return invokeLogical('listSnapshots', input)
 }
 
+export async function listSnapshotMarks(input: { gameId: string }): Promise<SnapshotMark[]> {
+  return invokeLogical('listSnapshotMarks', input)
+}
+
+export async function setSnapshotMark(input: {
+  gameId: string
+  snapshotId: string
+  bindingId?: string | null
+  note: string
+  keep: boolean
+}): Promise<SnapshotMark> {
+  return invokeLogical('setSnapshotMark', input)
+}
+
+export async function createAutoBackupAfterExit(input: { gameId: string }): Promise<AutoBackupExitResult> {
+  return invokeLogical('createAutoBackupAfterExit', input)
+}
+
+export async function listAutoBackupQueue(): Promise<AutoBackupQueueView> {
+  return invokeLogical('listAutoBackupQueue', {})
+}
+
+export async function attachAutoBackupTask(input: {
+  gameId: string
+  snapshotId: string
+  requestId: string
+  taskId: string
+}): Promise<null> {
+  return invokeLogical('attachAutoBackupTask', input)
+}
+
 /**
  * 连接本机 WebDAV（OpenList）：输入密码只用于本次命令，后端会 DPAPI 加密保存并做
  * 只读 PROPFIND 探针；返回脱敏视图，失败抛 IpcBusinessError。
@@ -283,6 +320,14 @@ export async function registerSuggestedRoot(input: {
   kind: RootKind
 }): Promise<LocalSelection> {
   return invokeLogical('registerSuggestedRoot', input)
+}
+
+export async function registerProgramPath(input: RegisterProgramPathInput): Promise<LocalSelection> {
+  return invokeLogical('registerProgramPath', input)
+}
+
+export async function discoverSaveCandidates(input: DiscoverSaveCandidatesInput): Promise<SuggestedRoot[]> {
+  return invokeLogical('discoverSaveCandidates', input)
 }
 
 export function currentGamepad() { return invokeLogical('currentGamepad', {}) }

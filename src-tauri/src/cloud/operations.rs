@@ -711,7 +711,8 @@ fn remember_manifest(binding_id: &str, path: &ScopedPath, etag: String, bytes: V
 
 fn cached_manifest(binding_id: &str, entry: &RemoteEntry) -> Option<Vec<u8>> {
     let cache = LISTING_MANIFESTS.lock().ok()?;
-    cache.iter()
+    cache
+        .iter()
         .find(|item| {
             item.binding_id == binding_id
                 && item.path == entry.path
@@ -729,8 +730,11 @@ fn manifest_cache_requires_matching_binding_size_and_strong_validator() {
         assert!(!strong_etag(tag));
     }
     let config = QuarkWebDavConfig::with_base_url(
-        "http://127.0.0.1:5244", "GameHubTests/cache", "cache-user",
-    ).unwrap();
+        "http://127.0.0.1:5244",
+        "GameHubTests/cache",
+        "cache-user",
+    )
+    .unwrap();
     let mut file = RemoteEntry {
         name: SNAPSHOT_MANIFEST_FILE.to_owned(),
         path: config.scope().resolve(SNAPSHOT_MANIFEST_FILE).unwrap(),
@@ -777,14 +781,15 @@ fn inspect_cloud_snapshot(
     listing: Option<&[RemoteEntry]>,
 ) -> AppResult<ValidatedCloudSnapshot> {
     let listed_manifest = listing.and_then(|files| {
-        files.iter().find(|file| file.path == location.manifest_path)
+        files
+            .iter()
+            .find(|file| file.path == location.manifest_path)
     });
-    let (manifest_bytes, fetched_etag) = match listed_manifest
-        .and_then(|entry| cached_manifest(binding_id, entry))
-    {
-        Some(bytes) => (bytes, None),
-        None => read_manifest_bytes(provider, location)?,
-    };
+    let (manifest_bytes, fetched_etag) =
+        match listed_manifest.and_then(|entry| cached_manifest(binding_id, entry)) {
+            Some(bytes) => (bytes, None),
+            None => read_manifest_bytes(provider, location)?,
+        };
     let manifest = parse_manifest(&manifest_bytes, &SaveLimits::default()).map_err(|error| {
         api_error(
             "CLOUD_SNAPSHOT_INVALID",
@@ -821,7 +826,9 @@ fn inspect_cloud_snapshot(
         ));
     }
     let listed_archive = listing.and_then(|files| {
-        files.iter().find(|file| file.path == location.archive_path && file.size.is_some())
+        files
+            .iter()
+            .find(|file| file.path == location.archive_path && file.size.is_some())
     });
     let archive = match listed_archive {
         Some(file) => Some((file.kind, file.size)),
@@ -990,7 +997,12 @@ fn discover_game_directory(
         let inspected = list_all_children(provider, &entry.path).and_then(|files| {
             let files = files.ok_or_else(cloud_snapshot_not_found)?;
             inspect_cloud_snapshot(
-                provider, binding_id, &location, expected_game_id, None, Some(&files),
+                provider,
+                binding_id,
+                &location,
+                expected_game_id,
+                None,
+                Some(&files),
             )
         });
         match inspected {
@@ -1140,9 +1152,14 @@ fn delete_snapshot(
         ))
         .map_err(cloud_storage_error)?;
     provider.delete_scoped(&path).map_err(cloud_storage_error)?;
-    let remaining_count = super::bindings::forget_snapshot(data_dir, &located.info).map_err(|_| {
-        api_error("CLOUD_DELETE_FAILED", "已删除云端版本，本地索引更新失败，请刷新列表", "RECHECK_ORIGINAL_PATH")
-    })?;
+    let remaining_count =
+        super::bindings::forget_snapshot(data_dir, &located.info).map_err(|_| {
+            api_error(
+                "CLOUD_DELETE_FAILED",
+                "已删除云端版本，本地索引更新失败，请刷新列表",
+                "RECHECK_ORIGINAL_PATH",
+            )
+        })?;
     Ok(DeleteCloudSnapshotResult {
         game_id: game_id.to_owned(),
         snapshot_id: snapshot_id.to_owned(),

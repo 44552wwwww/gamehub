@@ -773,6 +773,64 @@ impl AppService {
         crate::auto_backup::set_enabled(&self.data_dir, game_id, enabled)
     }
 
+    pub fn list_snapshot_marks(
+        &mut self,
+        game_id: &str,
+    ) -> AppResult<Vec<crate::snapshot_marks::SnapshotMark>> {
+        self.check_ready()?;
+        self.stored_game(game_id)?;
+        crate::snapshot_marks::list(&self.data_dir, game_id)
+    }
+
+    pub fn set_snapshot_mark(
+        &mut self,
+        input: crate::snapshot_marks::SetSnapshotMarkInput,
+    ) -> AppResult<crate::snapshot_marks::SnapshotMark> {
+        self.check_ready()?;
+        self.stored_game(&input.game_id)?;
+        crate::snapshot_marks::set(&self.data_dir, input)
+    }
+
+    pub fn create_exit_auto_snapshot(
+        &mut self,
+        game_id: &str,
+    ) -> AppResult<crate::auto_backup::AutoBackupExitResult> {
+        self.check_ready()?;
+        let stored = self.stored_game(game_id)?.clone();
+        let binding = crate::cloud::require_operational_binding(&self.data_dir, None)
+            .ok()
+            .map(|binding| binding.binding_id);
+        crate::auto_backup::create_exit_snapshot(&self.data_dir, &stored, binding.as_deref())
+    }
+
+    pub fn list_auto_backup_queue(&mut self) -> AppResult<crate::auto_backup::AutoBackupQueueView> {
+        self.check_ready()?;
+        let current_binding_id = crate::cloud::require_operational_binding(&self.data_dir, None)
+            .ok()
+            .map(|binding| binding.binding_id);
+        Ok(crate::auto_backup::AutoBackupQueueView {
+            current_binding_id,
+            pending: crate::auto_backup::list_pending_uploads(&self.data_dir)?,
+        })
+    }
+
+    pub fn attach_auto_backup_task(
+        &mut self,
+        game_id: &str,
+        snapshot_id: &str,
+        request_id: &str,
+        task_id: &str,
+    ) -> AppResult<()> {
+        self.check_ready()?;
+        crate::auto_backup::attach_pending_task(
+            &self.data_dir,
+            game_id,
+            snapshot_id,
+            request_id,
+            task_id,
+        )
+    }
+
     pub fn list_games(&mut self) -> AppResult<ListGamesResult> {
         let bootstrap = self.get_bootstrap()?;
         Ok(ListGamesResult {
@@ -923,6 +981,31 @@ impl AppService {
             }
         };
         self.record_selection(&input.edit_id, purpose, path)
+    }
+
+    pub fn register_program_path(
+        &mut self,
+        edit_id: &str,
+        dropped_path: &str,
+    ) -> AppResult<LocalSelection> {
+        self.check_ready()?;
+        if !self.sessions.contains_key(edit_id) {
+            return Err(Self::draft_expired());
+        }
+        let resolved = crate::drop_intake::resolve_dropped_program(dropped_path)?;
+        self.record_selection(
+            edit_id,
+            PickPurpose::Program,
+            PathBuf::from(&resolved.program_path),
+        )
+    }
+
+    pub fn discover_save_candidates(
+        &self,
+        program_path: &str,
+        game_name: &str,
+    ) -> Vec<crate::game_rules::SuggestedRoot> {
+        crate::drop_intake::discover_save_candidates(program_path, game_name)
     }
 
     pub fn preview_artwork(&mut self, input: PreviewArtworkInput) -> AppResult<ArtworkPreview> {
@@ -1531,8 +1614,16 @@ impl AppService {
             ));
         }
         let binding = crate::cloud::require_operational_binding(&self.data_dir, None)?;
-        if input.binding_id.as_ref().is_some_and(|id| id != &binding.binding_id) {
-            return Err(error("CLOUD_BINDING_CHANGED", "网盘绑定已变更，请重新选择游戏", "REFRESH"));
+        if input
+            .binding_id
+            .as_ref()
+            .is_some_and(|id| id != &binding.binding_id)
+        {
+            return Err(error(
+                "CLOUD_BINDING_CHANGED",
+                "网盘绑定已变更，请重新选择游戏",
+                "REFRESH",
+            ));
         }
         Ok(binding.binding_id)
     }
@@ -1545,7 +1636,8 @@ impl AppService {
     ) -> AppResult<GameDetail> {
         let game_id = input.game_id.trim().to_owned();
         if self.validate_cloud_adoption(&input)? != binding_id
-            || manifest.game_id != game_id || manifest.snapshot_id != input.snapshot_id
+            || manifest.game_id != game_id
+            || manifest.snapshot_id != input.snapshot_id
         {
             return Err(error(
                 "CLOUD_SNAPSHOT_GAME_MISMATCH",
@@ -1553,7 +1645,10 @@ impl AppService {
                 "REPLAN",
             ));
         }
-        let session = self.sessions.get(&input.edit_id).ok_or_else(Self::draft_expired)?;
+        let session = self
+            .sessions
+            .get(&input.edit_id)
+            .ok_or_else(Self::draft_expired)?;
         let program_selection = session
             .selections
             .get(&input.program_selection_id)

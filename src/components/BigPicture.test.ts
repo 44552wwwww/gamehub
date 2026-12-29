@@ -14,7 +14,9 @@ vi.mock('@tauri-apps/api/event', () => ({
   },
 }))
 vi.mock('../ipc/client', () => ({ getGameMedia: vi.fn(), currentGamepad: vi.fn(async () => ''),
-  getAutoBackup: vi.fn(async () => ({ enabled: false, lastSuccessAt: null })) }))
+  getAutoBackup: vi.fn(async () => ({ enabled: false, lastSuccessAt: null })),
+  listSnapshotMarks: vi.fn(async () => []), setSnapshotMark: vi.fn(),
+  errorText: (error: unknown) => error instanceof Error ? error.message : String(error) }))
 enableAutoUnmount(afterEach)
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 

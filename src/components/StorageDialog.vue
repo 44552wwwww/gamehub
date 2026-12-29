@@ -49,6 +49,14 @@ const stateLabel = computed(() => {
 const statusMessage = computed(() => view.value?.message ?? props.storage.message)
 const activeLabel = computed(() => view.value?.label ?? props.storage.provider ?? '本机 OpenList / WebDAV')
 const canRecheck = computed(() => state.value === 'CONNECTED' || state.value === 'ERROR' || state.value === 'NEEDS_AUTH')
+const embeddedPrimaryLabel = computed(() =>
+  embeddedBusy.value ? '正在启动 OpenList…'
+    : state.value === 'NEEDS_AUTH' ? '重新授权夸克' : '连接夸克')
+const embeddedGuidance = computed(() => {
+  if (state.value === 'NEEDS_AUTH') return '授权已过期。点击「重新授权夸克」打开内置授权页，重新授权并保存后，返回这里点击「连接夸克」。'
+  if (state.value === 'ERROR') return '连接异常。请检查网络后点击「重新授权夸克」重试；本地游戏、存档和恢复仍然可用。'
+  return '首次使用：点击「连接夸克」打开内置 OpenList 授权页。添加并启用夸克网盘后，返回这里确认连接。'
+})
 
 watch(
   () => props.open,
@@ -213,11 +221,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           <template v-if="!connected">
             <section class="embedded-connect" data-testid="embedded-connect" aria-labelledby="embedded-connect-title">
               <h3 id="embedded-connect-title">夸克网盘</h3>
-              <p v-if="!embedded" class="storage-copy">
-                在 OpenList 中添加夸克网盘，再回到这里连接。
-              </p>
+              <p v-if="!embedded" class="storage-copy">{{ embeddedGuidance }}</p>
               <button v-if="!embedded" class="btn btn-primary" type="button" :disabled="busy" data-testid="embedded-start" @click="startEmbedded">
-                {{ embeddedBusy ? '正在启动 OpenList…' : '打开授权页' }}
+                {{ embeddedPrimaryLabel }}
               </button>
               <details class="rule-note"><summary>开源组件与许可</summary>内置 OpenList v4.2.10（未经修改，AGPL-3.0）；许可与对应源码获取方式见安装包内 openlist/LICENSE、THIRD_PARTY_NOTICES.md 和 https://github.com/OpenListTeam/OpenList 。</details>
               <p v-if="embeddedError" class="form-error embedded-error" role="alert">{{ embeddedError }}</p>
@@ -242,7 +248,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           </template>
 
           <details v-if="!connected" class="storage-manual">
-            <summary>手动连接 OpenList / WebDAV</summary>
+            <summary>高级设置（端口 / WebDAV）</summary>
           <form class="storage-form" data-testid="storage-connect-form" @submit.prevent="connect">
             <p class="storage-copy">仅支持本机地址，例如 <code>http://127.0.0.1:5244/dav</code>。请先在网盘中创建测试目录。</p>
             <label class="field-label" for="storage-label">显示名称（可选）</label>
@@ -268,7 +274,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
           </details>
 
           <div class="action-dialog-actions">
-            <button v-if="!connected" class="btn btn-quiet-bordered" type="button" :disabled="busy" @click="emit('close')">关闭</button>
+            <button v-if="!connected" class="btn btn-quiet-bordered" type="button" :disabled="busy" @click="emit('close')">暂时跳过</button>
             <button v-if="canRecheck" class="btn btn-quiet-bordered" type="button" :disabled="busy" data-testid="storage-recheck" @click="recheck">重新检查连接</button>
             <button v-if="connected" class="btn btn-quiet-bordered" type="button" :disabled="busy" data-testid="storage-disconnect" @click="disconnect">断开网盘绑定</button>
           </div>

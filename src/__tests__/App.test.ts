@@ -33,6 +33,8 @@ vi.mock('../ipc/client', async (importOriginal) => {
     launchGame: vi.fn(),
     openLocation: vi.fn(),
     listSnapshots: vi.fn(),
+    listSnapshotMarks: vi.fn(async () => []),
+    setSnapshotMark: vi.fn(),
     listCloudSnapshots: vi.fn(),
     listRecoveryItems: vi.fn(),
     planAction: vi.fn(),
@@ -41,6 +43,9 @@ vi.mock('../ipc/client', async (importOriginal) => {
     cancelTask: vi.fn(),
     getRequest: vi.fn(),
     getTask: vi.fn(),
+    createAutoBackupAfterExit: vi.fn(),
+    listAutoBackupQueue: vi.fn(),
+    attachAutoBackupTask: vi.fn(),
   }
 })
 
@@ -105,6 +110,8 @@ beforeEach(() => {
   host.onCloseRequested.mockResolvedValue(() => {})
   vi.mocked(ipc.listSnapshots).mockResolvedValue({ snapshots: [] })
   vi.mocked(ipc.listRecoveryItems).mockResolvedValue({ items: [] })
+  vi.mocked(ipc.listAutoBackupQueue).mockResolvedValue({ currentBindingId: null, pending: [] })
+  vi.mocked(ipc.createAutoBackupAfterExit).mockResolvedValue({ enabled: false, changed: false, snapshotId: null, pending: null })
 })
 
 afterEach(() => {
@@ -383,7 +390,7 @@ describe('退出备份与添加游戏', () => {
   })
 
   it.each(['CLOUD_BACKUP', 'RESTORE_AND_LAUNCH'])('任务结束刷新正确的窗口或已打开列表 %s', async action => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
     const active: TaskView = { taskId: 'task', gameId: GAME_ID, requestId: 'req', bindingId: 'b', snapshotId: 's',
       action, state: 'RUNNING', seq: 1, error: null, progress: null, result: null }
     vi.mocked(ipc.getBootstrap).mockResolvedValue({ ...bootstrap([summary('演示')]), tasks: [active],
@@ -419,31 +426,33 @@ describe('退出备份与添加游戏', () => {
   })
 
   it.each(['WAITING_USER', 'CHECKING', 'RUNNING'] as const)('其他游戏的云任务 %s 只在执行期间阻塞退出备份', async state => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
     const game = { ...detail('游戏一'), processState: 'RUNNING' as const }
     const task: TaskView = { taskId: 'task', gameId: 'other', requestId: 'req', bindingId: 'b', snapshotId: 's',
       action: 'CLOUD_BACKUP', state, seq: 1, error: null, progress: null, result: null }
     vi.mocked(ipc.getBootstrap).mockResolvedValue({ ...bootstrap([game, { ...summary('游戏二'), gameId: 'other' }]), tasks: [task] })
     vi.mocked(ipc.getGame).mockResolvedValueOnce({ game }).mockResolvedValue({ game: detail('游戏一') })
     vi.mocked(ipc.getProcessStatuses).mockResolvedValue({ games: [{ gameId: GAME_ID, processState: 'STOPPED', playtimeSeconds: 7, lastPlayedAt: null }] })
-    vi.mocked(ipc.prepareAutoBackup).mockResolvedValue({ enabled: false, changed: false, fingerprint: null, lastSuccessAt: null })
+    vi.mocked(ipc.createAutoBackupAfterExit).mockResolvedValue({ enabled: false, changed: false, snapshotId: null, pending: null })
     const wrapper = mount(App)
     try {
       await settle()
       await vi.advanceTimersByTimeAsync(2000)
-      expect(ipc.prepareAutoBackup).toHaveBeenCalledTimes(state === 'RUNNING' ? 0 : 1)
+      expect(ipc.createAutoBackupAfterExit).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(ipc.createAutoBackupAfterExit).toHaveBeenCalledTimes(state === 'RUNNING' ? 0 : 1)
       expect(ipc.startAction).not.toHaveBeenCalled()
     } finally { wrapper.unmount(); vi.useRealTimers() }
   })
 
   it.each([true, false])('稳定运行只轮询轻量状态，确认退出后仅在没有额外确认项时上传 %s', async (safe) => {
-    vi.useFakeTimers({toFake:['setInterval','clearInterval']})
+    vi.useFakeTimers({toFake:['setInterval','clearInterval','setTimeout','clearTimeout']})
     let status: GameSummary['processState'] = 'RUNNING'
     vi.mocked(ipc.getBootstrap).mockResolvedValue({ ...bootstrap([{...summary('demo'),processState:status}]),
       storage: { ...STORAGE, state: 'CONNECTED', provider: 'WebDAV' } })
     vi.mocked(ipc.getGame).mockImplementation(async () => ({game:{...detail('demo'),processState:status}}))
     vi.mocked(ipc.getProcessStatuses).mockImplementation(async () => ({games:[{gameId:GAME_ID,processState:status,playtimeSeconds:90,lastPlayedAt:null}]}))
-    vi.mocked(ipc.prepareAutoBackup).mockResolvedValue({enabled:true,changed:true,fingerprint:'digest',lastSuccessAt:null})
+    vi.mocked(ipc.createAutoBackupAfterExit).mockResolvedValue({enabled:true,changed:true,snapshotId:'snap-auto-1',pending:{gameId:GAME_ID,snapshotId:'snap-auto-1',bindingId:'binding',requestId:'req',taskId:null}})
     vi.mocked(ipc.planAction).mockResolvedValue({gameId:GAME_ID,planId:'plan',action:'CLOUD_BACKUP',requiredConfirmations:safe ? [] : ['REPLACE_LOCAL']} as Awaited<ReturnType<typeof ipc.planAction>>)
     vi.mocked(ipc.startAction).mockResolvedValue({created:true,requestId:'req',originalRequestId:'req',task:{taskId:'t1',gameId:GAME_ID,requestId:'req',bindingId:'binding',snapshotId:'snap-auto-1',action:'CLOUD_BACKUP',state:'RUNNING',seq:1,error:null,progress:null,result:null}})
     const wrapper=mount(App)
@@ -454,11 +463,12 @@ describe('退出备份与添加游戏', () => {
       expect(ipc.getGame).toHaveBeenCalledTimes(1)
       status='UNKNOWN'
       await vi.advanceTimersByTimeAsync(2000)
-      expect(ipc.prepareAutoBackup).not.toHaveBeenCalled()
+      expect(ipc.createAutoBackupAfterExit).not.toHaveBeenCalled()
       status='STOPPED'
       await vi.advanceTimersByTimeAsync(4000)
-      expect(ipc.prepareAutoBackup).toHaveBeenCalledTimes(1)
-      expect(ipc.planAction).toHaveBeenCalledWith({gameId:GAME_ID,action:'CLOUD_BACKUP',options:{automatic:true}})
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(ipc.createAutoBackupAfterExit).toHaveBeenCalledTimes(1)
+      expect(ipc.planAction).toHaveBeenCalledWith({gameId:GAME_ID,action:'CLOUD_BACKUP',options:{automatic:true,localSnapshotId:'snap-auto-1'}})
       expect(ipc.startAction).toHaveBeenCalledTimes(safe ? 1 : 0)
     } finally { wrapper.unmount(); vi.useRealTimers() }
   })

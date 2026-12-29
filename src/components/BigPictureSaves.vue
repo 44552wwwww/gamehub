@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
-import type { CloudSnapshotInfo, GameSummary, RecoveryItem, SnapshotInfo, TaskView } from '../ipc/contracts'
+import type { CloudSnapshotInfo, GameSummary, RecoveryItem, SnapshotInfo, SnapshotMark, TaskView } from '../ipc/contracts'
+import * as ipc from '../ipc/client'
 import { cloudSource, formatBytes, formatDateTime } from '../utils/format'
 import { canResumeTask } from '../state/actions'
 import { useSelectionMotion } from './useMotion'
@@ -74,6 +75,19 @@ const operation = computed(() => props.operation || (tab.value === 'cloud' ? pro
 const deleteCandidate = ref<CloudSnapshotInfo | null>(null)
 let versionIndex = 0
 const deleteFocus = ref<'cancel' | 'delete'>('cancel')
+const marks = ref<SnapshotMark[]>([])
+const marksLoaded = ref(false)
+const markSaving = ref(false)
+const markError = ref<string | null>(null)
+async function loadMarks(): Promise<void> {
+  marksLoaded.value = false
+  try {
+    marks.value = await ipc.listSnapshotMarks({ gameId: props.game.gameId })
+    marksLoaded.value = true
+  } catch (error) {
+    markError.value = ipc.errorText(error)
+  }
+}
 
 watch(() => props.view.cloudSnapshots, () => { deleteCandidate.value = null })
 watch(() => Boolean(props.cloudWait), waiting => {
@@ -177,9 +191,32 @@ const actions = computed(() => {
     options.push({ key: 'delete-version', title: '删除此云端版本', detail: target.title,
       disabled: target.disabled, danger: true, run: () => requestDeleteCloud(target) })
   }
+  if (target?.snapshotId) {
+    const snapshotId = target.snapshotId
+    const bindingId = tab.value === 'cloud'
+      ? props.view.cloudSnapshots.find(item => item.snapshotId === snapshotId)?.bindingId ?? null
+      : null
+    const mark = marks.value.find(item => item.snapshotId === snapshotId && (item.bindingId ?? null) === bindingId)
+    options.push({
+      key: 'toggle-keep',
+      title: mark?.keep ? '取消永久保留' : '永久保留',
+      detail: mark?.keep ? '取消后参与自动清理' : '自动清理不会删除这个版本',
+      disabled: target.disabled || !marksLoaded.value || markSaving.value,
+      run: () => { void toggleKeep(snapshotId) },
+    })
+  }
   return options
 })
 const focused = computed(() => actions.value[focus.value] ?? null)
+const shownVersion = computed(() => versions.value.find(item => item.snapshotId === props.versionKeys.get(scope.value)) ?? versions.value[0] ?? null)
+const shownMark = computed(() => {
+  const version = shownVersion.value
+  if (!version) return null
+  const bindingId = tab.value === 'cloud'
+    ? props.view.cloudSnapshots.find(item => item.snapshotId === version.snapshotId)?.bindingId ?? null
+    : null
+  return marks.value.find(item => item.snapshotId === version.snapshotId && (item.bindingId ?? null) === bindingId) ?? null
+})
 const versionPosition = computed(() => {
   const versions = tab.value === 'cloud' ? props.view.cloudSnapshots : props.view.snapshots
   const index = versions.findIndex(item => `${tab.value}-${item.snapshotId}` === focused.value?.key)
@@ -217,10 +254,39 @@ function actionIcon(key: string) {
 }
 
 onMounted(() => {
+  void loadMarks()
   if (tab.value === 'cloud' && props.cloudConnected && !props.cloudWait) {
     emit('loadCloud')
   }
 })
+
+async function toggleKeep(snapshotId: string): Promise<void> {
+  if (markSaving.value) return
+  const bindingId = tab.value === 'cloud'
+    ? props.view.cloudSnapshots.find(item => item.snapshotId === snapshotId)?.bindingId ?? null
+    : null
+  const existing = marks.value.find(item => item.snapshotId === snapshotId && (item.bindingId ?? null) === bindingId)
+  markSaving.value = true
+  markError.value = null
+  try {
+    const saved = await ipc.setSnapshotMark({
+      gameId: props.game.gameId,
+      snapshotId,
+      bindingId,
+      note: existing?.note ?? '',
+      keep: !existing?.keep,
+    })
+    marks.value = marks.value.filter(item =>
+      item.snapshotId !== saved.snapshotId || (item.bindingId ?? null) !== (saved.bindingId ?? null))
+    if (saved.note || saved.keep) marks.value.push(saved)
+  } catch (error) {
+    markError.value = ipc.errorText(error)
+  } finally {
+    markSaving.value = false
+  }
+}
+
+watch(() => props.game.gameId, () => { marks.value = []; markError.value = null; void loadMarks() })
 
 function remember(index: number): void {
   focus.value = index
@@ -376,6 +442,13 @@ defineExpose({ handleAction, handleKey, modal })
         <h3 v-if="tools">更多操作</h3>
         <p v-if="pageError" class="bp-save-error" role="alert">{{ pageError }}</p>
         <p v-else-if="statusText" class="bp-save-status" role="status">{{ statusText }}</p>
+        <div v-if="shownVersion && marksLoaded" class="bp-save-mark">
+          <p class="bp-save-note"><span>备注</span>{{ shownMark?.note || '暂无备注（在桌面模式编辑）' }}</p>
+          <p class="bp-save-keep" :class="{ 'is-kept': shownMark?.keep }">
+            {{ shownMark?.keep ? '已永久保留 · 自动清理不会删除' : '未永久保留' }}
+          </p>
+          <p v-if="markError" class="bp-save-error" role="alert">{{ markError }}</p>
+        </div>
       </aside>
       <div class="bp-save-actions" role="list">
         <div v-for="(action,index) in actions" :key="action.key" :data-bp-save-action="index"
@@ -482,4 +555,11 @@ defineExpose({ handleAction, handleKey, modal })
 .bp-delete-actions button.is-danger { border-color: rgba(255, 151, 158, 0.33); color: #ffbdc1; }
 .bp-delete-actions button.is-danger.is-focused { border-color: rgba(255, 153, 160, 0.75); background: rgba(122, 41, 56, 0.52); }
 .bp-delete-actions button.is-focused:not(.is-danger) { background: var(--mint); border-color: var(--mint); color: #081816; text-shadow: none; }
+
+.bp-save-mark { margin-top: .9em; padding-top: .8em; border-top: 1px solid #ffffff1a; }
+.bp-save-note { margin-top: 0 !important; color: #d7e4ed; }
+.bp-save-note span { margin-right: .55em; color: var(--mint); font-size: .82em; letter-spacing: .04em; }
+.bp-save-keep { margin-top: .45em !important; color: #8fa9bf; font-size: .86em; }
+.bp-save-keep.is-kept { color: var(--mint); }
+
 </style>

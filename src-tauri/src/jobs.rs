@@ -564,11 +564,7 @@ impl JobStore {
 
     pub fn get_plan(&self, plan_id: &str) -> AppResult<JobPlan> {
         let inner = self.lock()?;
-        inner
-            .plans
-            .get(plan_id)
-            .cloned()
-            .ok_or_else(plan_not_found)
+        inner.plans.get(plan_id).cloned().ok_or_else(plan_not_found)
     }
 
     // -----------------------------------------------------------------------------------
@@ -619,10 +615,7 @@ impl JobStore {
             if existing.plan_id == plan_id {
                 return self.replay_request(&inner, &existing, request_id);
             }
-            let candidate = inner
-                .plans
-                .get(plan_id)
-                .ok_or_else(plan_not_found)?;
+            let candidate = inner.plans.get(plan_id).ok_or_else(plan_not_found)?;
             if candidate.request_fingerprint == existing.fingerprint {
                 return self.replay_request(&inner, &existing, request_id);
             }
@@ -713,12 +706,10 @@ impl JobStore {
         if let Some(active) = inner.tasks.values().find(|record| {
             record.view.game_id == plan.game_id && record.view.state != TaskState::Finished
         }) {
-            return Err(ApiError::new(
-                ERR_TASK_BUSY,
-                "请先处理未完成的任务",
-                "WAIT_OR_VIEW_TASK",
-            )
-            .with_task_id(Some(active.view.task_id.clone())));
+            return Err(
+                ApiError::new(ERR_TASK_BUSY, "请先处理未完成的任务", "WAIT_OR_VIEW_TASK")
+                    .with_task_id(Some(active.view.task_id.clone())),
+            );
         }
 
         // 6. Build the accepted records. The task dir is fully written before the index

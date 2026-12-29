@@ -11,10 +11,7 @@ import type {
   SnapshotInfo,
   TaskView,
 } from '../ipc/contracts'
-import moveSoundUrl from '../assets/sounds/ui-move.ogg?url'
-import confirmSoundUrl from '../assets/sounds/ui-confirm.ogg?url'
-import backSoundUrl from '../assets/sounds/ui-back.ogg?url'
-import launchSoundUrl from '../assets/sounds/ui-launch.ogg?url'
+import { UI_SOUND_ACTIONS, loadUiSoundSelection, uiSoundUrlForAction, type UiSoundKind } from '../state/uiSounds'
 import UiIcon from './UiIcon.vue'
 import BigPictureSaves from './BigPictureSaves.vue'
 import BigPictureConfirm from './BigPictureConfirm.vue'
@@ -213,13 +210,11 @@ let audioContext: AudioContext | null = null
 let masterGain: GainNode | null = null
 let unlistenGamepad: UnlistenFn | null = null
 let gamepadUnmounted = false
-type SoundKind = 'move' | 'confirm' | 'back' | 'launch'
-const sampleUrls: Record<SoundKind, string> = {
-  move: moveSoundUrl,
-  confirm: confirmSoundUrl,
-  back: backSoundUrl,
-  launch: launchSoundUrl,
-}
+type SoundKind = UiSoundKind
+const uiSoundSelection = loadUiSoundSelection()
+const sampleUrls: Record<SoundKind, string> = Object.fromEntries(
+  UI_SOUND_ACTIONS.map(action => [action.kind, uiSoundUrlForAction(action.kind, uiSoundSelection)]),
+) as Record<SoundKind, string>
 const sampleBuffers: Partial<Record<SoundKind, AudioBuffer>> = {}
 let samplesRequested = false
 
@@ -252,7 +247,9 @@ async function preloadSamples(): Promise<void> {
   await Promise.all(
     (Object.keys(sampleUrls) as SoundKind[]).map(async (kind) => {
       try {
-        const response = await fetch(sampleUrls[kind])
+        const url = sampleUrls[kind]
+        if (!url) return
+        const response = await fetch(url)
         const bytes = await response.arrayBuffer()
         sampleBuffers[kind] = await context.decodeAudioData(bytes)
       } catch {

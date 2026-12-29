@@ -5,7 +5,7 @@ use crate::models::{SaveRoot, StoredGame};
 use crate::saves::scan::scan_roots;
 use crate::saves::util::{sha256_bytes, SaveLimits};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -42,6 +42,48 @@ pub struct AutoBackupEntry {
     automatic: Vec<Receipt>,
     #[serde(default)]
     pub last_success_at: Option<String>,
+    #[serde(default)]
+    pub last_local_snapshot_id: Option<String>,
+    #[serde(default)]
+    pub last_local_backup_at: Option<String>,
+    #[serde(default)]
+    pub pending_uploads: Vec<PendingUpload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingUpload {
+    pub snapshot_id: String,
+    pub binding_id: String,
+    pub request_id: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAutoUploadView {
+    pub game_id: String,
+    pub snapshot_id: String,
+    pub binding_id: String,
+    pub request_id: String,
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoBackupQueueView {
+    pub current_binding_id: Option<String>,
+    pub pending: Vec<PendingAutoUploadView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoBackupExitResult {
+    pub enabled: bool,
+    pub changed: bool,
+    pub snapshot_id: Option<String>,
+    pub pending: Option<PendingAutoUploadView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -179,6 +221,9 @@ pub fn record_upload(
     };
     entry.last_fingerprint = Some(manifest_fingerprint(manifest));
     entry.last_upload = Some(receipt.clone());
+    entry.pending_uploads.retain(|pending| {
+        pending.binding_id != snapshot.binding_id || pending.snapshot_id != manifest.snapshot_id
+    });
     if automatic {
         entry.last_success_at =
             Some(chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false));
@@ -189,10 +234,148 @@ pub fn record_upload(
     write_file(data_dir, &file)
 }
 
+pub fn list_pending_uploads(data_dir: &Path) -> AppResult<Vec<PendingAutoUploadView>> {
+    let file = read_file(data_dir)?;
+    let mut pending = Vec::new();
+    for (game_id, entry) in &file.games {
+        for item in &entry.pending_uploads {
+            pending.push(PendingAutoUploadView {
+                game_id: game_id.clone(),
+                snapshot_id: item.snapshot_id.clone(),
+                binding_id: item.binding_id.clone(),
+                request_id: item.request_id.clone(),
+                task_id: item.task_id.clone(),
+            });
+        }
+    }
+    Ok(pending)
+}
+
+pub fn attach_pending_task(
+    data_dir: &Path,
+    game_id: &str,
+    snapshot_id: &str,
+    request_id: &str,
+    task_id: &str,
+) -> AppResult<()> {
+    let mut file = read_file(data_dir)?;
+    let Some(entry) = file.games.get_mut(game_id) else {
+        return Err(ApiError::new(
+            "AUTO_BACKUP_QUEUE_MISSING",
+            "找不到自动备份待传记录",
+            "REFRESH",
+        ));
+    };
+    let Some(item) = entry
+        .pending_uploads
+        .iter_mut()
+        .find(|item| item.snapshot_id == snapshot_id && item.request_id == request_id)
+    else {
+        return Err(ApiError::new(
+            "AUTO_BACKUP_QUEUE_MISSING",
+            "找不到对应的自动备份待传任务",
+            "REFRESH",
+        ));
+    };
+    item.task_id = Some(task_id.to_owned());
+    write_file(data_dir, &file)
+}
+
+/// Called after the post-exit stability delay. Creates and verifies a local snapshot,
+/// records its content fingerprint, and — only when a verified binding is active —
+/// queues the same snapshot for upload to that binding.
+pub fn create_exit_snapshot(
+    data_dir: &Path,
+    stored: &StoredGame,
+    binding_id: Option<&str>,
+) -> AppResult<AutoBackupExitResult> {
+    let mut file = read_file(data_dir)?;
+    let current = file.games.get(&stored.game_id).cloned().unwrap_or_default();
+    if !current.enabled {
+        return Ok(AutoBackupExitResult {
+            enabled: false,
+            changed: false,
+            snapshot_id: None,
+            pending: None,
+        });
+    }
+    let fingerprint = fingerprint_roots(&stored.roots)?;
+    let has_local_snapshot = current.last_local_snapshot_id.is_some();
+    if current.last_fingerprint.as_deref() == Some(fingerprint.as_str()) && has_local_snapshot {
+        return Ok(AutoBackupExitResult {
+            enabled: true,
+            changed: false,
+            snapshot_id: current.last_local_snapshot_id.clone(),
+            pending: None,
+        });
+    }
+    let snapshot_id = format!("snap-auto-{}", uuid::Uuid::new_v4());
+    let meta = crate::saves::SnapshotMeta {
+        game_id: stored.game_id.clone(),
+        game_name: stored.name.clone(),
+        snapshot_id: snapshot_id.clone(),
+        parent_id: None,
+        created_at: Some(
+            chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+        ),
+    };
+    let output_dir = data_dir
+        .join("snapshots")
+        .join(&stored.game_id)
+        .join(&snapshot_id);
+    let limits = SaveLimits::default();
+    let package = crate::saves::create_snapshot(&stored.roots, &meta, &output_dir, &limits)?;
+    if let Err(error) = crate::saves::verify_package(
+        &package.manifest_bytes,
+        &package.archive_path,
+        &package.manifest_sha256,
+        &limits,
+    ) {
+        let _ = fs::remove_dir_all(&output_dir);
+        return Err(error);
+    }
+    let actual_fingerprint = manifest_fingerprint(&package.manifest);
+    let entry = file.games.entry(stored.game_id.clone()).or_default();
+    entry.last_fingerprint = Some(actual_fingerprint);
+    entry.last_local_snapshot_id = Some(snapshot_id.clone());
+    entry.last_local_backup_at =
+        Some(chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false));
+    let mut view = None;
+    if let Some(binding_id) = binding_id {
+        let request_id = format!("auto-backup-{}", uuid::Uuid::new_v4());
+        let pending = PendingUpload {
+            snapshot_id: snapshot_id.clone(),
+            binding_id: binding_id.to_owned(),
+            request_id: request_id.clone(),
+            task_id: None,
+        };
+        if !entry.pending_uploads.iter().any(|item| {
+            item.snapshot_id == pending.snapshot_id && item.binding_id == pending.binding_id
+        }) {
+            entry.pending_uploads.push(pending.clone());
+        }
+        view = Some(PendingAutoUploadView {
+            game_id: stored.game_id.clone(),
+            snapshot_id: snapshot_id.clone(),
+            binding_id: binding_id.to_owned(),
+            request_id,
+            task_id: None,
+        });
+    }
+    write_file(data_dir, &file)?;
+    Ok(AutoBackupExitResult {
+        enabled: true,
+        changed: true,
+        snapshot_id: Some(snapshot_id),
+        pending: view,
+    })
+}
+
 fn expired(
     entry: &AutoBackupEntry,
     current: &crate::cloud::CloudSnapshotInfo,
     snapshots: Vec<crate::cloud::CloudSnapshotInfo>,
+    protected: &HashSet<String>,
 ) -> Vec<crate::cloud::CloudSnapshotInfo> {
     // The index is sorted by parsed timestamps, newest first. Do not clean if the
     // fresh upload is absent, the clock moved backwards or the binding changed.
@@ -206,6 +389,7 @@ fn expired(
                 && snapshot.binding_id == current.binding_id
                 && chrono::DateTime::parse_from_rfc3339(&snapshot.created_at).is_ok()
                 && entry.automatic.iter().any(|item| item.matches(snapshot))
+                && !protected.contains(&snapshot.snapshot_id)
         })
         .skip(10)
         .collect()
@@ -219,8 +403,13 @@ pub fn prune_verified_automatic(
     let Some(entry) = file.games.get(&current.game_id) else {
         return Ok(());
     };
+    let protected = crate::snapshot_marks::protected_snapshot_ids(
+        data_dir,
+        &current.game_id,
+        Some(&current.binding_id),
+    );
     let snapshots = crate::cloud::cached_cloud_snapshots(data_dir, &current.game_id, None);
-    if expired(entry, current, snapshots).is_empty() {
+    if expired(entry, current, snapshots, &protected).is_empty() {
         return Ok(());
     }
     // Old index entries may have been deleted on another device. Confirm that
@@ -232,7 +421,7 @@ pub fn prune_verified_automatic(
             binding_id: Some(current.binding_id.clone()),
         },
     )?;
-    for snapshot in expired(entry, current, listed.snapshots) {
+    for snapshot in expired(entry, current, listed.snapshots, &protected) {
         crate::cloud::delete_verified_automatic(data_dir, &snapshot)?;
     }
     Ok(())
@@ -327,10 +516,99 @@ mod tests {
             snapshots.push(snapshot);
         }
         assert_eq!(
-            expired(&entry, &snapshots[0], snapshots.clone()),
+            expired(&entry, &snapshots[0], snapshots.clone(), &HashSet::new()),
             vec![snapshots[13].clone()]
         );
-        assert!(expired(&entry, &snapshots[1], snapshots.clone()).is_empty());
-        assert!(expired(&entry, &snapshots[0], snapshots[..13].to_vec()).is_empty());
+        assert!(expired(&entry, &snapshots[1], snapshots.clone(), &HashSet::new()).is_empty());
+        assert!(expired(
+            &entry,
+            &snapshots[0],
+            snapshots[..13].to_vec(),
+            &HashSet::new()
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn protected_snapshots_do_not_count_or_get_deleted() {
+        let mut entry = AutoBackupEntry::default();
+        let mut snapshots = Vec::new();
+        for n in (1..=14).rev() {
+            let snapshot = crate::cloud::CloudSnapshotInfo {
+                game_id: "game".into(),
+                game_name: "demo".into(),
+                snapshot_id: format!("id-{n}"),
+                parent_id: None,
+                created_at: format!("2026-12-{n:02}T12:00:00Z"),
+                binding_id: "account".into(),
+                file_count: 1,
+                total_bytes: 1,
+                archive_size: 1,
+                manifest_sha256: format!("digest-{n}"),
+                archive_sha256: "data".into(),
+                source: crate::cloud::CloudSnapshotSource::Cloud,
+            };
+            entry.automatic.push(Receipt {
+                snapshot_id: snapshot.snapshot_id.clone(),
+                binding_id: snapshot.binding_id.clone(),
+                manifest_sha256: snapshot.manifest_sha256.clone(),
+            });
+            snapshots.push(snapshot);
+        }
+        // Old snapshots are id-14..id-1. Protecting id-14 and id-1 means the ten
+        // unmarked versions are id-13..id-4; id-3 and id-2 remain candidates.
+        let protected: HashSet<String> = ["id-14".to_owned(), "id-1".to_owned()]
+            .into_iter()
+            .collect();
+        let expired = expired(&entry, &snapshots[0], snapshots.clone(), &protected);
+        assert_eq!(
+            expired
+                .iter()
+                .map(|item| item.snapshot_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["id-3", "id-2"]
+        );
+        assert!(!expired
+            .iter()
+            .any(|item| protected.contains(&item.snapshot_id)));
+    }
+
+    #[test]
+    fn pending_queue_survives_restart_and_attach_is_targeted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = AutoBackupFile {
+            schema_version: schema(),
+            games: BTreeMap::new(),
+        };
+        let mut entry = AutoBackupEntry::default();
+        entry.enabled = true;
+        entry.pending_uploads = vec![
+            PendingUpload {
+                snapshot_id: "snap-1".into(),
+                binding_id: "account-a".into(),
+                request_id: "req-a".into(),
+                task_id: None,
+            },
+            PendingUpload {
+                snapshot_id: "snap-2".into(),
+                binding_id: "account-b".into(),
+                request_id: "req-b".into(),
+                task_id: None,
+            },
+        ];
+        file.games.insert("game".into(), entry);
+        write_file(dir.path(), &file).unwrap();
+
+        let pending = list_pending_uploads(dir.path()).unwrap();
+        assert_eq!(pending.len(), 2);
+        attach_pending_task(dir.path(), "game", "snap-1", "req-a", "task-1").unwrap();
+        let pending = list_pending_uploads(dir.path()).unwrap();
+        assert_eq!(pending[0].task_id.as_deref(), Some("task-1"));
+        assert_eq!(pending[1].task_id, None);
+        // A stale/mismatched binding's pending item stays persisted; only the
+        // matching game/snapshot/request can be attached.
+        assert!(attach_pending_task(dir.path(), "game", "snap-2", "req-wrong", "task-x").is_err());
+        let reloaded = read_file(dir.path()).unwrap();
+        assert_eq!(reloaded.games["game"].pending_uploads.len(), 2);
     }
 }

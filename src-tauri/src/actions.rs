@@ -269,7 +269,10 @@ fn blocks_action(task: &TaskView, game_id: &str, action: JobAction, options: &Va
 
 fn ensure_worker_idle(store: &JobStore) -> AppResult<()> {
     if let Some(active) = store.list_tasks()?.into_iter().find(|task| {
-        matches!(task.state, TaskState::Accepted | TaskState::Running | TaskState::RollingBack)
+        matches!(
+            task.state,
+            TaskState::Accepted | TaskState::Running | TaskState::RollingBack
+        )
     }) {
         return Err(task_busy_error(&active.task_id));
     }
@@ -357,7 +360,12 @@ fn ensure_only_options(options: &Value, allowed: &[&str]) -> AppResult<()> {
 
 fn scan_fingerprint(scanned: &ScannedSave) -> String {
     files_fingerprint(scanned.files.iter().map(|file| {
-        (file.root_id.as_str(), file.path.as_str(), file.size, file.sha256.as_str())
+        (
+            file.root_id.as_str(),
+            file.path.as_str(),
+            file.size,
+            file.sha256.as_str(),
+        )
     }))
 }
 
@@ -1139,7 +1147,10 @@ fn ensure_staged_cloud_snapshot(
     snapshot_id: &str,
 ) -> AppResult<StagedSnapshot> {
     let binding = crate::cloud::require_operational_binding(data_dir, None)?;
-    if binding.binding_id != binding_id || !is_safe_segment(game_id) || !is_safe_segment(snapshot_id) {
+    if binding.binding_id != binding_id
+        || !is_safe_segment(game_id)
+        || !is_safe_segment(snapshot_id)
+    {
         return Err(preview_error("网盘绑定或快照标识已变化，请重新预检"));
     }
     let manifest_bytes = fs::read(preview_manifest_path(data_dir, preview_id))
@@ -1178,7 +1189,8 @@ fn ensure_staged_cloud_snapshot(
         &preview.manifest_sha256,
         &staging,
         &limits,
-    ).map_err(|_| preview_error("云端缓存不可用或校验失败，请重新预检"))?;
+    )
+    .map_err(|_| preview_error("云端缓存不可用或校验失败，请重新预检"))?;
     let fresh = preview_restore(&staged, &preview.targets, preview.default_strategy)?;
     if fresh != *preview {
         return Err(api_error(
@@ -1444,13 +1456,22 @@ impl ActionPreflight {
                 })
             }
             JobAction::CloudBackup => {
-                ensure_only_options(&options, &["automatic"])?;
+                ensure_only_options(&options, &["automatic", "localSnapshotId"])?;
                 let automatic = match options.get("automatic") {
                     Some(Value::Bool(value)) => *value,
                     None => false,
                     _ => return Err(bad_input("automatic 必须是布尔值")),
                 };
-                if automatic && !crate::auto_backup::get_setting(&self.data_dir, &game_id)?.enabled {
+                let local_snapshot_id = match options.get("localSnapshotId") {
+                    Some(Value::String(value)) if !value.trim().is_empty() => {
+                        Some(value.trim().to_owned())
+                    }
+                    Some(Value::String(_)) => return Err(bad_input("localSnapshotId 不能为空")),
+                    Some(Value::Null) | None => None,
+                    Some(_) => return Err(bad_input("localSnapshotId 必须是字符串")),
+                };
+                if automatic && !crate::auto_backup::get_setting(&self.data_dir, &game_id)?.enabled
+                {
                     return Err(bad_input("已关闭退出自动云备份"));
                 }
                 if input
@@ -1463,43 +1484,75 @@ impl ActionPreflight {
                     ));
                 }
                 ensure_local_progress_state(stored.save_state, "上传云备份")?;
-                if stored.roots.is_empty() {
-                    return Err(not_configured_error());
-                }
                 let binding = crate::cloud::require_operational_binding(
                     &self.data_dir,
                     input.binding_id.as_deref(),
                 )?;
-                let scanned = scan_roots(&stored.roots, &SaveLimits::default())?;
-                if scanned.files.is_empty() {
-                    return Err(api_error(
-                        save_codes::SAVE_EMPTY,
-                        "当前登记存档没有文件，无法上传云备份",
-                        "CHECK_PATH",
-                    ));
-                }
+                let local_snapshot = local_snapshot_id
+                    .as_deref()
+                    .map(|id| verify_local_snapshot(&self.data_dir, &game_id, id))
+                    .transpose()?;
+                let scanned = if local_snapshot.is_none() {
+                    if stored.roots.is_empty() {
+                        return Err(not_configured_error());
+                    }
+                    let scanned = scan_roots(&stored.roots, &SaveLimits::default())?;
+                    if scanned.files.is_empty() {
+                        return Err(api_error(
+                            save_codes::SAVE_EMPTY,
+                            "当前登记存档没有文件，无法上传云备份",
+                            "CHECK_PATH",
+                        ));
+                    }
+                    Some(scanned)
+                } else {
+                    None
+                };
                 let source = if automatic { "auto" } else { "manual" };
-                let snapshot_id = format!("snap-{source}-{}", Uuid::new_v4());
+                let snapshot_id = local_snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.snapshot_id.clone())
+                    .unwrap_or_else(|| format!("snap-{source}-{}", Uuid::new_v4()));
+                let file_count = local_snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.file_count)
+                    .or_else(|| scanned.as_ref().map(|scanned| scanned.files.len()))
+                    .unwrap_or(0);
+                let total_bytes = local_snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.total_bytes)
+                    .or_else(|| scanned.as_ref().map(|scanned| scanned.total_bytes))
+                    .unwrap_or(0);
                 let mut plan_input = CreatePlanInput::new(&game_id, action);
                 plan_input.binding_id = Some(binding.binding_id.clone());
                 plan_input.snapshot_id = Some(snapshot_id.clone());
-                plan_input.options = json!({
+                let mut plan_options = json!({
                     "snapshotId": snapshot_id,
                     "bindingId": binding.binding_id,
-                    "rootsDigest": roots_digest(&stored.roots),
                     "localOnly": false,
                     "automatic": automatic,
                 });
+                if let Some(local_snapshot) = &local_snapshot {
+                    plan_options["localSnapshotId"] = json!(local_snapshot.snapshot_id);
+                } else {
+                    plan_options["rootsDigest"] = json!(roots_digest(&stored.roots));
+                }
+                plan_input.options = plan_options;
                 // 上传云备份保留本地，不属于危险操作，无需额外确认项。
                 plan_input.required_confirmations = Vec::new();
-                plan_input.target_fingerprint = Some(scan_fingerprint(&scanned));
+                plan_input.target_fingerprint =
+                    Some(if let Some(local_snapshot) = &local_snapshot {
+                        local_snapshot.manifest_sha256.clone()
+                    } else {
+                        scan_fingerprint(scanned.as_ref().expect("root scan exists"))
+                    });
                 let plan = store.create_plan(plan_input, now)?;
                 Ok(PlanActionView {
                     plan,
                     message: format!(
                         "将 {} 个文件（{}）上传至「{}」并校验，保留本地存档。",
-                        scanned.files.len(),
-                        display_size(scanned.total_bytes),
+                        file_count,
+                        display_size(total_bytes),
                         binding.label
                     ),
                     restore_preview: None,
@@ -1508,6 +1561,7 @@ impl ActionPreflight {
                     delete_preview: None,
                 })
             }
+
             JobAction::DeleteGame => {
                 let cloud_count =
                     crate::game_delete::cached_cloud_backup_count(&self.data_dir, &game_id);
@@ -1528,7 +1582,8 @@ impl ActionPreflight {
                     plan,
                     message: format!(
                         "涉及 {} 个文件（{}），保留云端备份、本地快照和清空前副本。",
-                        preview.total_files, display_size(preview.total_bytes)
+                        preview.total_files,
+                        display_size(preview.total_bytes)
                     ),
                     restore_preview: None,
                     snapshot: None,
@@ -1593,6 +1648,40 @@ impl AppService {
             )
         };
         match plan.action {
+            JobAction::CloudBackup
+                if plan
+                    .options
+                    .get("localSnapshotId")
+                    .and_then(Value::as_str)
+                    .is_some() =>
+            {
+                let local_snapshot_id = plan
+                    .options
+                    .get("localSnapshotId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                verify_local_snapshot(&self.data_dir, &plan.game_id, local_snapshot_id)
+                    .map_err(|_| changed())?;
+                let binding_id = plan
+                    .binding_id
+                    .as_deref()
+                    .or_else(|| plan.options.get("bindingId").and_then(Value::as_str))
+                    .ok_or_else(changed)?;
+                let binding =
+                    crate::cloud::require_operational_binding(&self.data_dir, Some(binding_id))
+                        .map_err(|_| changed())?;
+                if plan.options.get("automatic").and_then(Value::as_bool) == Some(true)
+                    && (!crate::auto_backup::get_setting(&self.data_dir, &plan.game_id)?.enabled
+                        || crate::cloud::require_operational_binding(&self.data_dir, None)?
+                            .binding_id
+                            != binding_id)
+                {
+                    return Err(changed());
+                }
+                if binding.binding_id != binding_id {
+                    return Err(changed());
+                }
+            }
             JobAction::Backup | JobAction::ClearLocal | JobAction::CloudBackup => {
                 let expected = plan
                     .options
@@ -1612,7 +1701,8 @@ impl AppService {
                         crate::cloud::require_operational_binding(&self.data_dir, Some(binding_id))
                             .map_err(|_| changed())?;
                     if plan.options.get("automatic").and_then(Value::as_bool) == Some(true)
-                        && (!crate::auto_backup::get_setting(&self.data_dir, &plan.game_id)?.enabled
+                        && (!crate::auto_backup::get_setting(&self.data_dir, &plan.game_id)?
+                            .enabled
                             || crate::cloud::require_operational_binding(&self.data_dir, None)?
                                 .binding_id
                                 != binding_id)
@@ -1760,23 +1850,15 @@ impl AppService {
             )
             .with_task_id(Some(input.task_id.clone()))),
             TaskState::Accepted | TaskState::Running | TaskState::RollingBack => {
-                Err(cannot_cancel(
-                    "任务正在执行，请等待结果",
-                ))
+                Err(cannot_cancel("任务正在执行，请等待结果"))
             }
-            TaskState::WaitingUser => Err(cannot_cancel(
-                "本地状态尚未更新完成，请继续核对",
-            )),
+            TaskState::WaitingUser => Err(cannot_cancel("本地状态尚未更新完成，请继续核对")),
             TaskState::Checking => {
                 if has_open_step {
-                    return Err(cannot_cancel(
-                        "上次操作结果未知，请继续核对",
-                    ));
+                    return Err(cannot_cancel("上次操作结果未知，请继续核对"));
                 }
                 if !log.steps.is_empty() {
-                    return Err(cannot_cancel(
-                        "任务已执行部分步骤，请继续核对",
-                    ));
+                    return Err(cannot_cancel("任务已执行部分步骤，请继续核对"));
                 }
                 let event =
                     store.finish_task(&input.task_id, TaskOutcome::Cancelled, Utc::now())?;
@@ -2307,6 +2389,35 @@ fn retire_legacy_offload_task(
     finish_failed(store, task_id, emit)
 }
 
+fn stage_local_snapshot_package(
+    data_dir: &Path,
+    task_id: &str,
+    game_id: &str,
+    snapshot_id: &str,
+) -> AppResult<CloudBackupPackage> {
+    verify_local_snapshot(data_dir, game_id, snapshot_id)?;
+    let source = snapshot_dir(data_dir, game_id, snapshot_id);
+    let target = cloud_backup_task_dir(data_dir, task_id);
+    let _ = fs::remove_dir_all(&target);
+    fs::create_dir_all(&target).map_err(|error| {
+        api_error(
+            "CLOUD_BACKUP_LOCAL_SNAPSHOT",
+            &format!("无法准备本地快照上传副本：{error}"),
+            "RETRY",
+        )
+    })?;
+    for file in [MANIFEST_FILE_NAME, ARCHIVE_FILE_NAME] {
+        fs::copy(source.join(file), target.join(file)).map_err(|error| {
+            api_error(
+                "CLOUD_BACKUP_LOCAL_SNAPSHOT",
+                &format!("无法复制已校验的本地快照：{error}"),
+                "RETRY",
+            )
+        })?;
+    }
+    load_cloud_backup_package(data_dir, task_id, game_id, snapshot_id)
+}
+
 fn execute_cloud_backup(
     service: &Arc<Mutex<AppService>>,
     store: &JobStore,
@@ -2374,7 +2485,13 @@ fn execute_cloud_backup(
                 emit,
             );
         }
-        if stored.roots.is_empty() {
+        let source_local_snapshot = initial_log
+            .accepted
+            .options
+            .get("localSnapshotId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if source_local_snapshot.is_none() && stored.roots.is_empty() {
             return finish_failed_with(store, task_id, not_configured_error(), emit);
         }
         let step_id = next_step_id(&initial_log.steps, "cloud-backup-package");
@@ -2402,7 +2519,23 @@ fn execute_cloud_backup(
             parent_id: None,
             created_at: Some(now_local_rfc3339()),
         };
-        match create_snapshot(&stored.roots, &meta, &task_dir, &SaveLimits::default()) {
+        let package_result = if let Some(local_snapshot_id) = source_local_snapshot.as_deref() {
+            stage_local_snapshot_package(&data_dir, task_id, &game_id, local_snapshot_id)
+        } else {
+            create_snapshot(&stored.roots, &meta, &task_dir, &SaveLimits::default()).map(
+                |package| CloudBackupPackage {
+                    manifest: package.manifest,
+                    manifest_bytes: package.manifest_bytes,
+                    manifest_sha256: package.manifest_sha256,
+                    archive_path: package.archive_path,
+                    archive_sha256: package.archive_sha256,
+                    archive_size: package.archive_size,
+                    file_count: package.file_count,
+                    total_bytes: package.total_bytes,
+                },
+            )
+        };
+        match package_result {
             Ok(package) => {
                 let outcome = StepOutcome {
                     detail: Some(json!({
@@ -2806,10 +2939,18 @@ fn execute_clear(
         Err(error) => return finish_failed_with(store, task_id, error, emit),
     };
     if log.accepted.target_fingerprint.as_deref() != Some(scan_fingerprint(&scanned).as_str())
-        || log.accepted.options.get("rootsDigest").and_then(Value::as_str)
+        || log
+            .accepted
+            .options
+            .get("rootsDigest")
+            .and_then(Value::as_str)
             != Some(roots_digest(&stored.roots).as_str())
     {
-        let error = api_error("PLAN_TARGET_CHANGED", "存档已变化，未清空任何文件，请重新预检", "REPLAN");
+        let error = api_error(
+            "PLAN_TARGET_CHANGED",
+            "存档已变化，未清空任何文件，请重新预检",
+            "REPLAN",
+        );
         return finish_failed_with(store, task_id, error, emit);
     }
     let step_id = next_step_id(&log.steps, "clear-local-files");
@@ -3400,7 +3541,12 @@ fn verify_open_step(
                 );
             };
             let fingerprint = files_fingerprint(bundle.record.files.iter().map(|file| {
-                (file.root_id.as_str(), file.path.as_str(), file.size, file.sha256.as_str())
+                (
+                    file.root_id.as_str(),
+                    file.path.as_str(),
+                    file.size,
+                    file.sha256.as_str(),
+                )
             }));
             if !recovery_roots_match(&bundle.record, &stored.roots)
                 || log.accepted.target_fingerprint.as_deref() != Some(fingerprint.as_str())
@@ -4893,27 +5039,74 @@ mod tests {
     #[test]
     fn automatic_backup_only_bypasses_another_games_pending_upload() {
         let mut task = TaskView {
-            task_id: "pending".into(), game_id: "other".into(), request_id: "original".into(),
-            binding_id: None, snapshot_id: None, action: "CLOUD_BACKUP".into(),
-            state: TaskState::WaitingUser, seq: 1, progress: None, error: None, result: None,
+            task_id: "pending".into(),
+            game_id: "other".into(),
+            request_id: "original".into(),
+            binding_id: None,
+            snapshot_id: None,
+            action: "CLOUD_BACKUP".into(),
+            state: TaskState::WaitingUser,
+            seq: 1,
+            progress: None,
+            error: None,
+            result: None,
         };
         let automatic = json!({"automatic": true});
         for state in [TaskState::Checking, TaskState::WaitingUser] {
             task.state = state;
-            assert!(!blocks_action(&task, "game", JobAction::CloudBackup, &automatic));
-            assert!(blocks_action(&task, "other", JobAction::CloudBackup, &automatic));
-            assert!(blocks_action(&task, "game", JobAction::CloudBackup, &json!({})));
-            assert!(blocks_action(&task, "game", JobAction::DeleteGame, &automatic));
+            assert!(!blocks_action(
+                &task,
+                "game",
+                JobAction::CloudBackup,
+                &automatic
+            ));
+            assert!(blocks_action(
+                &task,
+                "other",
+                JobAction::CloudBackup,
+                &automatic
+            ));
+            assert!(blocks_action(
+                &task,
+                "game",
+                JobAction::CloudBackup,
+                &json!({})
+            ));
+            assert!(blocks_action(
+                &task,
+                "game",
+                JobAction::DeleteGame,
+                &automatic
+            ));
         }
-        for state in [TaskState::Accepted, TaskState::Running, TaskState::RollingBack] {
+        for state in [
+            TaskState::Accepted,
+            TaskState::Running,
+            TaskState::RollingBack,
+        ] {
             task.state = state;
-            assert!(blocks_action(&task, "game", JobAction::CloudBackup, &automatic));
+            assert!(blocks_action(
+                &task,
+                "game",
+                JobAction::CloudBackup,
+                &automatic
+            ));
         }
         task.action = "DELETE_GAME".into();
         task.state = TaskState::WaitingUser;
-        assert!(blocks_action(&task, "game", JobAction::CloudBackup, &automatic));
+        assert!(blocks_action(
+            &task,
+            "game",
+            JobAction::CloudBackup,
+            &automatic
+        ));
         task.state = TaskState::Finished;
-        assert!(!blocks_action(&task, "game", JobAction::CloudBackup, &automatic));
+        assert!(!blocks_action(
+            &task,
+            "game",
+            JobAction::CloudBackup,
+            &automatic
+        ));
     }
 
     struct Fixture {
@@ -5863,7 +6056,9 @@ mod tests {
 
         let plan = fx.plan("CLOUD_BACKUP", None, None).unwrap();
         assert_eq!(plan.plan.action, JobAction::CloudBackup);
-        assert!(plan.message.contains("上传至「回环测试绑定」并校验，保留本地存档"));
+        assert!(plan
+            .message
+            .contains("上传至「回环测试绑定」并校验，保留本地存档"));
         assert!(plan.plan.required_confirmations.is_empty());
         assert_eq!(plan.plan.binding_id.as_deref(), Some(binding_id));
         assert_eq!(plan.plan.options["localOnly"], json!(false));

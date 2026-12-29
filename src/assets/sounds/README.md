@@ -1,13 +1,16 @@
 # GameHub UI sounds
 
-The four `.ogg` files in this folder are from **UI Audio** by Kenney
-(https://kenney.nl/assets/ui-audio), released under **CC0 1.0**.
+The WAVs in `switch/` are the **Nintendo Switch Sound Effects Library by GammelSami**, supplied by the user. All 30 files are bundled locally and are available as choices in the desktop Settings → UI 音效 dialog.
 
-- `ui-move.ogg` ← `Audio/rollover2.ogg` (focus/navigation)
-- `ui-confirm.ogg` ← `Audio/click1.ogg` (confirm/open)
-- `ui-back.ogg` ← `Audio/click2.ogg` (back/close)
-- `ui-launch.ogg` ← `Audio/switch31.ogg` (start game)
+The four action slots can be configured independently. The current defaults are:
 
-The original pack's license text is preserved in `KENNEY_LICENSE.txt`.
-GameHub also contains a Web Audio synthesized fallback in `BigPicture.vue`
-for environments where an audio sample cannot be decoded or loaded.
+- `move` → `tick.wav`
+- `confirm` → `select.wav`
+- `back` → `enter & back.wav`
+- `launch` → `turnon.wav`
+
+The mapping is stored per-user in the webview localStorage (`gamehub.uiSoundSelection.v1`). Add new actions to `src/state/uiSounds.ts` (`UI_SOUND_ACTIONS` + `DEFAULT_UI_SOUNDS`) and call `sound('your-action-id')` in `BigPicture.vue`; the settings dialog, preload and persistence pick them up automatically.
+
+Only the big-picture UI plays sounds. The desktop UI does not play automatic UI sounds.
+
+`BigPicture.vue` also keeps a Web Audio synthesized fallback for the original four action kinds when a selected sample cannot be decoded.

@@ -920,17 +920,21 @@ fn analyze(
             )
         }
     })?;
-    let required_confirmations = vec![
-        CONFIRM_DELETE_GAME.to_owned(),
-        CONFIRM_WITHOUT_CLOUD_BACKUP.to_owned(),
-    ];
-    let mut warnings = vec![
-        DeleteIssue::new(WARN_BACKUPS_RETAINED, "保留云端备份、本地快照和清空前副本"),
-        DeleteIssue::new(
+    let has_cloud_backup = cloud_backup_count > 0;
+    let mut required_confirmations = vec![CONFIRM_DELETE_GAME.to_owned()];
+    if !has_cloud_backup {
+        required_confirmations.push(CONFIRM_WITHOUT_CLOUD_BACKUP.to_owned());
+    }
+    let mut warnings = vec![DeleteIssue::new(
+        WARN_BACKUPS_RETAINED,
+        "保留云端备份、本地快照和清空前副本",
+    )];
+    if !has_cloud_backup {
+        warnings.push(DeleteIssue::new(
             WARN_NO_CLOUD_BACKUP,
             "未确认云端备份。若没有其他备份，删除后将无法找回存档。",
-        ),
-    ];
+        ));
+    }
 
     match request.mode {
         DeleteMode::Portable => {
@@ -984,7 +988,7 @@ fn analyze(
                 save_candidates: save_files,
                 total_files,
                 total_bytes,
-                has_cloud_backup: false,
+                has_cloud_backup,
                 cloud_backup_snapshot_count: cloud_backup_count,
                 required_confirmations,
                 blockers: Vec::new(),
@@ -1091,7 +1095,7 @@ fn analyze(
                 save_candidates: save_files.clone(),
                 total_files,
                 total_bytes,
-                has_cloud_backup: false,
+                has_cloud_backup,
                 cloud_backup_snapshot_count: cloud_backup_count,
                 required_confirmations,
                 blockers: Vec::new(),

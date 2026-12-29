@@ -64,9 +64,13 @@ export function checkReceipt(gameId: string): Promise<TaskView> {
   return result
 }
 
-export async function submitPlan(gameId: string, planId: string, confirmations: string[]): Promise<TaskView> {
+export async function submitPlan(
+  gameId: string,
+  planId: string,
+  confirmations: string[],
+  requestId: string = ipc.createRequestId(),
+): Promise<TaskView> {
   if (receipts.has(gameId) || submitting.has(gameId)) throw new Error('请先核对上一笔任务的受理结果')
-  const requestId = ipc.createRequestId()
   submitting.add(gameId)
   try {
     return (await ipc.startAction({ planId, requestId, confirmations })).task

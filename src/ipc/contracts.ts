@@ -349,6 +349,26 @@ export interface AutoBackupState {
   fingerprint: string | null
 }
 
+export interface PendingAutoUpload {
+  gameId: string
+  snapshotId: string
+  bindingId: string
+  requestId: string
+  taskId: string | null
+}
+
+export interface AutoBackupQueueView {
+  currentBindingId: string | null
+  pending: PendingAutoUpload[]
+}
+
+export interface AutoBackupExitResult {
+  enabled: boolean
+  changed: boolean
+  snapshotId: string | null
+  pending: PendingAutoUpload | null
+}
+
 export interface DeleteCloudSnapshotResult {
   gameId: string
   snapshotId: string
@@ -401,6 +421,16 @@ export interface LocalSelection {
   path: string
   fileName: string
   purpose: PickPurpose
+}
+
+export interface RegisterProgramPathInput {
+  editId: string
+  path: string
+}
+
+export interface DiscoverSaveCandidatesInput {
+  programPath: string
+  gameName: string
 }
 export interface PickLocalResult {
   /** 用户取消时 selection = null，不视为业务错误。 */
@@ -559,6 +589,23 @@ export interface SnapshotInfo {
   source: SnapshotSource
 }
 
+export interface SnapshotMark {
+  gameId: string
+  snapshotId: string
+  bindingId: string | null
+  note: string
+  keep: boolean
+  updatedAt: string
+}
+
+export interface SetSnapshotMarkInput {
+  gameId: string
+  snapshotId: string
+  bindingId?: string | null
+  note: string
+  keep: boolean
+}
+
 export interface RestorePreviewTarget {
   rootId: string
   path: string
@@ -715,6 +762,8 @@ export const COMMAND_NAMES = {
   fetchLatestRelease: 'fetch_latest_release',
   lookupGameRule: 'lookup_game_rule',
   registerSuggestedRoot: 'register_suggested_root',
+  registerProgramPath: 'register_program_path',
+  discoverSaveCandidates: 'discover_save_candidates',
   currentGamepad: 'current_gamepad',
   getGameMedia: 'get_game_media',
   fetchGameMedia: 'fetch_game_media',
@@ -722,6 +771,11 @@ export const COMMAND_NAMES = {
   getAutoBackup: 'get_auto_backup',
   setAutoBackup: 'set_auto_backup',
   prepareAutoBackup: 'prepare_auto_backup',
+  listSnapshotMarks: 'list_snapshot_marks',
+  setSnapshotMark: 'set_snapshot_mark',
+  createAutoBackupAfterExit: 'create_auto_backup_after_exit',
+  listAutoBackupQueue: 'list_auto_backup_queue',
+  attachAutoBackupTask: 'attach_auto_backup_task',
   deleteCloudSnapshot: 'delete_cloud_snapshot',
 } as const
 
@@ -764,6 +818,8 @@ export interface CommandInputMap {
   fetchLatestRelease: Record<string, never>
   lookupGameRule: { programPath: string }
   registerSuggestedRoot: { editId: string; path: string; kind: RootKind }
+  registerProgramPath: RegisterProgramPathInput
+  discoverSaveCandidates: DiscoverSaveCandidatesInput
   currentGamepad: Record<string, never>
   getGameMedia: { gameId: string }
   fetchGameMedia: { gameId: string; steamId: number }
@@ -771,6 +827,11 @@ export interface CommandInputMap {
   getAutoBackup: { gameId: string }
   setAutoBackup: { gameId: string; enabled: boolean }
   prepareAutoBackup: { gameId: string }
+  listSnapshotMarks: { gameId: string }
+  setSnapshotMark: SetSnapshotMarkInput
+  createAutoBackupAfterExit: { gameId: string }
+  listAutoBackupQueue: Record<string, never>
+  attachAutoBackupTask: { gameId: string; snapshotId: string; requestId: string; taskId: string }
   deleteCloudSnapshot: { bindingId?: string | null; gameId: string; snapshotId: string }
 }
 
@@ -811,6 +872,8 @@ export interface CommandResultMap {
   fetchLatestRelease: unknown
   lookupGameRule: GameRuleLookup
   registerSuggestedRoot: LocalSelection
+  registerProgramPath: LocalSelection
+  discoverSaveCandidates: SuggestedRoot[]
   currentGamepad: string
   getGameMedia: GameMediaView
   fetchGameMedia: GameMediaView
@@ -818,5 +881,10 @@ export interface CommandResultMap {
   getAutoBackup: AutoBackupSettingView
   setAutoBackup: AutoBackupSettingView
   prepareAutoBackup: AutoBackupState
+  listSnapshotMarks: SnapshotMark[]
+  setSnapshotMark: SnapshotMark
+  createAutoBackupAfterExit: AutoBackupExitResult
+  listAutoBackupQueue: AutoBackupQueueView
+  attachAutoBackupTask: null
   deleteCloudSnapshot: DeleteCloudSnapshotResult
 }

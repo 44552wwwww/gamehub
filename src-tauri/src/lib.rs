@@ -3,6 +3,7 @@ mod artwork;
 mod auto_backup;
 pub mod cloud;
 mod commands;
+mod drop_intake;
 pub mod embedded_openlist;
 mod error;
 mod external_openlist;
@@ -19,6 +20,7 @@ mod playtime;
 mod process;
 pub mod saves;
 mod service;
+mod snapshot_marks;
 pub mod storage;
 
 use std::sync::{Arc, Mutex};
@@ -103,12 +105,19 @@ pub fn run() {
             commands::fetch_latest_release,
             commands::lookup_game_rule,
             commands::register_suggested_root,
+            commands::register_program_path,
+            commands::discover_save_candidates,
             commands::get_game_media,
             commands::fetch_game_media,
             commands::get_process_statuses,
             commands::get_auto_backup,
             commands::set_auto_backup,
             commands::prepare_auto_backup,
+            commands::list_snapshot_marks,
+            commands::set_snapshot_mark,
+            commands::create_auto_backup_after_exit,
+            commands::list_auto_backup_queue,
+            commands::attach_auto_backup_task,
             commands::delete_cloud_snapshot,
             commands::adopt_cloud_game,
             commands::start_embedded_openlist,

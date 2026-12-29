@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount, onMounted } from 'vue'
-import type { CloudSnapshotInfo, GameAction, GameDetail, RecoveryItem, SnapshotInfo, StorageStatus } from '../ipc/contracts'
+import type { CloudSnapshotInfo, GameAction, GameDetail, RecoveryItem, SnapshotInfo, SnapshotMark, StorageStatus } from '../ipc/contracts'
+import * as ipc from '../ipc/client'
 import UiIcon from './UiIcon.vue'
 import { cloudSource, formatBytes, formatDateTime } from '../utils/format'
 
@@ -79,6 +80,64 @@ const chosen = ref('')
 const versions = computed(() => tab.value === 'cloud' ? props.cloudSnapshots : props.snapshots)
 const current = computed(() => tab.value === 'undo' ? undefined :
   versions.value.find(item => item.snapshotId === chosen.value) ?? versions.value[0])
+const marks = ref<SnapshotMark[]>([])
+const markNote = ref('')
+const markKeep = ref(false)
+const markSaving = ref(false)
+const markError = ref<string | null>(null)
+const markTarget = computed(() => {
+  const item = current.value
+  if (!item) return null
+  return {
+    snapshotId: item.snapshotId,
+    bindingId: tab.value === 'cloud' ? (item as CloudSnapshotInfo).bindingId : null,
+  }
+})
+const currentMark = computed(() => {
+  const target = markTarget.value
+  return target ? marks.value.find(mark =>
+    mark.snapshotId === target.snapshotId && (mark.bindingId ?? null) === (target.bindingId ?? null)) ?? null : null
+})
+async function loadMarks(): Promise<void> {
+  try {
+    marks.value = await ipc.listSnapshotMarks({ gameId: props.game.gameId })
+  } catch (error) {
+    marks.value = []
+    markError.value = ipc.errorText(error)
+  }
+}
+function syncMarkDraft(): void {
+  markNote.value = currentMark.value?.note ?? ''
+  markKeep.value = Boolean(currentMark.value?.keep)
+}
+async function saveMark(): Promise<void> {
+  const target = markTarget.value
+  if (!target || markSaving.value) return
+  markSaving.value = true
+  markError.value = null
+  try {
+    const saved = await ipc.setSnapshotMark({
+      gameId: props.game.gameId,
+      snapshotId: target.snapshotId,
+      bindingId: target.bindingId,
+      note: markNote.value,
+      keep: markKeep.value,
+    })
+    marks.value = marks.value.filter(mark =>
+      mark.snapshotId !== saved.snapshotId || (mark.bindingId ?? null) !== (saved.bindingId ?? null))
+    if (saved.note || saved.keep) marks.value.push(saved)
+    syncMarkDraft()
+  } catch (error) {
+    markError.value = ipc.errorText(error)
+    syncMarkDraft()
+  } finally {
+    markSaving.value = false
+  }
+}
+function toggleKeep(event: Event): void {
+  markKeep.value = (event.target as HTMLInputElement).checked
+  void saveMark()
+}
 watch(scope, (key, previous) => {
   chosen.value = (!previous && props.initialSnapshotId) || versionKeys.get(key) || ''
 }, { immediate: true })
@@ -95,6 +154,12 @@ watch(current, item => {
     chosen.value = item.snapshotId
     versionKeys.set(scope.value, item.snapshotId)
   }
+}, { immediate: true })
+watch([markTarget, marks], () => syncMarkDraft(), { immediate: true })
+watch(() => props.game.gameId, () => {
+  marks.value = []
+  markError.value = null
+  void loadMarks()
 }, { immediate: true })
 const canCloudBackup = computed(
   () =>
@@ -231,6 +296,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 <span>本机存档位置</span>
                 <p v-for="root in game.roots" :key="root.rootId" :title="root.path"><UiIcon name="folder" /> {{ root.path }}</p>
               </div>
+              <div class="snapshot-mark">
+                <label class="snapshot-note-label">
+                  <span>存档备注</span>
+                  <input
+                    v-model="markNote"
+                    class="snapshot-note-input"
+                    type="text"
+                    maxlength="120"
+                    placeholder="例如：最终 Boss 前"
+                    :disabled="markSaving"
+                    @keydown.enter.prevent="saveMark"
+                  />
+                  <button class="btn btn-quiet btn-small" type="button" :disabled="markSaving" @click="saveMark">保存备注</button>
+                </label>
+                <label class="snapshot-keep">
+                  <input type="checkbox" :checked="markKeep" :disabled="markSaving" @change="toggleKeep" />
+                  永久保留
+                  <small>自动清理不会删除已保留的云端版本</small>
+                </label>
+                <p v-if="markError" class="form-error" role="alert">{{ markError }}</p>
+              </div>
               <p v-if="!deleting" class="local-saves-copy">确认前可预览文件变化</p>
               <template v-if="'bindingId' in current">
                 <div v-if="deleting" class="version-buttons" role="alert">
@@ -284,3 +370,14 @@ dd { text-align: right; margin: 0; }
 .version-buttons { flex-wrap: wrap; margin-top: 1.2em; }
 .version-buttons .danger-text { margin-left: auto; }
 </style>
+
+/* Per-snapshot note and permanent retention mark (existing palette, no layout change). */
+.snapshot-mark { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.snapshot-note-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--copy-sm, 12px); }
+.snapshot-note-label > span { flex: 0 0 auto; color: var(--text); font-weight: 600; }
+.snapshot-note-input { min-width: 0; flex: 1; height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: rgba(5, 16, 28, 0.45); color: var(--text); font: inherit; }
+.snapshot-note-input:focus { border-color: var(--green); outline: none; }
+.snapshot-keep { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-size: var(--copy-sm, 12px); cursor: pointer; }
+.snapshot-keep input { accent-color: var(--green); }
+.snapshot-keep small { color: var(--muted); font-size: 11px; }
+@media (max-width: 720px) { .snapshot-note-label { flex-wrap: wrap; } .snapshot-note-input { flex-basis: 100%; } }

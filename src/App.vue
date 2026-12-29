@@ -14,12 +14,17 @@ import StorageDialog from './components/StorageDialog.vue'
 import TaskStrip from './components/TaskStrip.vue'
 import BigPicture from './components/BigPicture.vue'
 import UpdateDialog from './components/UpdateDialog.vue'
+import UiSoundSettingsDialog from './components/UiSoundSettingsDialog.vue'
+import MissingSavePathPrompt from './components/MissingSavePathPrompt.vue'
 import * as ipc from './ipc/client'
 import { listenTaskChanged } from './ipc/events'
 import type {
   GameDetail as GameDetailModel,
   GameSummary,
   JobAction,
+  PendingAutoUpload,
+  SuggestedRoot,
+  SaveGameInput,
   PlanActionInput,
   PlanActionResult,
   TaskView,
@@ -27,6 +32,7 @@ import type {
 import { actionErrorInfo, cancelErrorMessage, canResumeTask, shouldReplanAfterError, taskLabel } from './state/actions'
 import { createLibraryStore } from './state/library'
 import { createTaskStore } from './state/tasks'
+import { setAutoBackupStatus } from './state/autoBackupStatus'
 import { checkReceipt, loadReceipts, pendingReceipts, submitPlan } from './state/submission'
 import { applyTheme, persistTheme, readTheme, themes, readScreenTheme, readLayout, persistScreenTheme, persistLayout } from './state/theme'
 import { checkForUpdates, type UpdateInfo } from './state/updates'
@@ -179,9 +185,31 @@ async function openUpdateUrl(url: string): Promise<void> {
 const taskStore = createTaskStore({ getTask: (taskId) => ipc.getTask({ taskId }) })
 
 const artRevision = ref<Record<string, number>>({})
-const editor = ref<{ key: number; gameId: string | null; game: GameDetailModel | null; artwork?: boolean } | null>(null)
+const editor = ref<{ key: number; gameId: string | null; game: GameDetailModel | null; artwork?: boolean; dropPath?: string } | null>(null)
+const missingSavePrompt = ref<{ detail: GameDetailModel; candidates: SuggestedRoot[] } | null>(null)
+const missingSaveBusy = ref(false)
+const missingSaveError = ref<string | null>(null)
+const missingSaveSeenKey = 'gamehub.missingSavePrompted.v1'
+function missingSaveSeen(): Set<string> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(missingSaveSeenKey) ?? '[]')
+    return new Set(Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+function markMissingSaveSeen(gameId: string): void {
+  try {
+    const seen = missingSaveSeen()
+    seen.add(gameId)
+    localStorage.setItem(missingSaveSeenKey, JSON.stringify([...seen]))
+  } catch {
+    // The prompt is not critical data; a storage write failure must not break the app.
+  }
+}
 const unlinkTarget = ref<{ gameId: string; name: string } | null>(null)
 const storageOpen = ref(false)
+const soundSettingsOpen = ref(false)
 const deleteGameId = ref<string | null>(null)
 const unlinking = ref(false)
 
@@ -220,6 +248,7 @@ const cooldownSeconds = ref(0)
 const cooldown = computed(() => cooldownSeconds.value > 0)
 let cooldownTimer: ReturnType<typeof setTimeout> | undefined
 let unlistenCooldown: UnlistenFn | undefined
+let unlistenDrop: UnlistenFn | undefined
 const cloudWait = computed(() => cooldown.value ? `网盘限流，${cooldownSeconds.value} 秒后重试` : '')
 const confirmWait = computed(() => {
   const plan = pendingConfirm.value?.plan
@@ -411,6 +440,14 @@ watch(
           if (game) sessions.add(task.gameId)
         }
         void refreshAfterTask(task)
+        if (task.action === 'CLOUD_BACKUP') {
+          if (!task.error && task.result && task.result.failedItems.length === 0) {
+            setAutoBackupStatus(task.gameId, '云端已备份')
+          } else {
+            setAutoBackupStatus(task.gameId, '待核对')
+          }
+          void drainAutoBackupQueue()
+        }
         if (
           task.action === 'CLOUD_BACKUP' &&
           !task.error &&
@@ -483,6 +520,19 @@ async function restoreWindow(): Promise<void> {
 onMounted(async () => {
   window.addEventListener('keydown', exitKey, true)
   try {
+    const dropWindow = getCurrentWindow()
+    if (typeof dropWindow.onDragDropEvent === 'function') {
+      void dropWindow.onDragDropEvent(event => {
+        if (event.payload.type === 'drop') void openDropped(event.payload.paths)
+      }).then(stop => {
+        if (disposed) stop()
+        else unlistenDrop = stop
+      }).catch(() => {})
+    }
+  } catch {
+    // Dropping is optional; manual add still works.
+  }
+  try {
     void getCurrentWindow().onCloseRequested(event => {
       if (!needsExitPrompt() && !closePrompt.value) return
       event.preventDefault()
@@ -519,6 +569,7 @@ onMounted(async () => {
   } catch (error) {
     store.setNotice(`无法读取待核对任务：${ipc.errorText(error)}`)
   }
+  void drainAutoBackupQueue()
   unlistenTasks = await subscription
   taskPollTimer = setInterval(() => void taskStore.refreshActive(), 5000)
   // The backend reaps tracked processes when getBootstrap/getGame is called. Without a
@@ -564,6 +615,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', exitKey, true)
   unlistenTasks?.()
   unlistenCooldown?.()
+  unlistenDrop?.()
   clearTimeout(cooldownTimer)
   pendingExits.value.clear()
   if (taskPollTimer) clearInterval(taskPollTimer)
@@ -585,34 +637,195 @@ async function reloadLibrary() {
   return boot
 }
 
+async function promptMissingSavePath(gameId: string): Promise<void> {
+  const detail = state.detailsById[gameId] ?? await store.refreshGame(gameId)
+  if (!detail || detail.saveState !== 'NOT_CONFIGURED') return
+  let candidates: SuggestedRoot[] = []
+  try {
+    const lookup = await ipc.lookupGameRule({ programPath: detail.programPath })
+    candidates = lookup.selected?.saveRoots.slice(0, 3) ?? []
+    if (!candidates.length) {
+      candidates = (await ipc.discoverSaveCandidates({
+        programPath: detail.programPath,
+        gameName: detail.name,
+      })).slice(0, 3)
+    }
+  } catch {
+    candidates = []
+  }
+  markMissingSaveSeen(gameId)
+  missingSaveError.value = null
+  missingSavePrompt.value = { detail, candidates }
+}
+
+function closeMissingSavePrompt(): void {
+  if (missingSaveBusy.value) return
+  missingSaveError.value = null
+  missingSavePrompt.value = null
+}
+
+async function confirmMissingSavePath(roots: SuggestedRoot[]): Promise<void> {
+  const prompt = missingSavePrompt.value
+  if (!prompt || missingSaveBusy.value) return
+  missingSaveBusy.value = true
+  missingSaveError.value = null
+  let editId: string | null = null
+  try {
+    const draft = await ipc.beginEdit({ gameId: prompt.detail.gameId })
+    editId = draft.editId
+    const inputs: SaveGameInput['roots'] = []
+    for (const root of roots) {
+      const selection = await ipc.registerSuggestedRoot({
+        editId: draft.editId,
+        path: root.path,
+        kind: root.kind,
+      })
+      inputs.push({ rootId: null, kind: root.kind, selectionId: selection.selectionId })
+    }
+    const keep = { mode: 'KEEP' as const, previewId: null }
+    await ipc.saveGame({
+      editId: draft.editId,
+      gameId: prompt.detail.gameId,
+      expectedRevision: prompt.detail.revision,
+      name: prompt.detail.name,
+      programSelectionId: null,
+      roots: inputs,
+      appearance: {
+        expectedRevision: prompt.detail.revision,
+        poster: keep,
+        icon: keep,
+        posterFocus: prompt.detail.posterFocus,
+      },
+    })
+    editId = null
+    missingSavePrompt.value = null
+    await store.refreshGame(prompt.detail.gameId)
+    const plan = await ipc.planAction({ gameId: prompt.detail.gameId, action: 'BACKUP' })
+    if (plan.requiredConfirmations.length) {
+      store.setNotice('已保存存档位置，请确认本次备份')
+      return
+    }
+    taskStore.replaceTask(await submitPlan(prompt.detail.gameId, plan.planId, []))
+    store.setNotice(`${prompt.detail.name} · 已确认存档位置，正在备份本次进度`)
+  } catch (error) {
+    missingSaveError.value = ipc.errorText(error)
+    if (editId) await ipc.cancelEdit({ editId }).catch(() => undefined)
+  } finally {
+    missingSaveBusy.value = false
+  }
+}
+
+const autoUploadBusy = new Set<string>()
+let autoQueueDraining = false
+let autoQueueDrainAgain = false
+
+async function continuePendingAutoUpload(pending: PendingAutoUpload): Promise<void> {
+  if (autoUploadBusy.has(pending.requestId)) return
+  autoUploadBusy.add(pending.requestId)
+  try {
+    if (pending.taskId) {
+      const existing = taskStore.getTask(pending.taskId)
+      if (!existing) return
+      if (canResumeTask(existing)) {
+        setAutoBackupStatus(pending.gameId, '待核对')
+        store.setNotice(`${state.gamesById[pending.gameId]?.name ?? '游戏'} · 正在核对原上传结果`)
+        taskStore.replaceTask(await ipc.resumeTask({ taskId: pending.taskId }))
+      }
+      return
+    }
+    const plan = await ipc.planAction({
+      gameId: pending.gameId,
+      action: 'CLOUD_BACKUP',
+      options: { automatic: true, localSnapshotId: pending.snapshotId },
+    })
+    if (plan.gameId !== pending.gameId || plan.action !== 'CLOUD_BACKUP' || plan.requiredConfirmations.length) return
+    const task = await submitPlan(pending.gameId, plan.planId, [], pending.requestId)
+    taskStore.replaceTask(task)
+    setAutoBackupStatus(pending.gameId, '待上传')
+    try {
+      await ipc.attachAutoBackupTask({
+        gameId: pending.gameId,
+        snapshotId: pending.snapshotId,
+        requestId: pending.requestId,
+        taskId: task.taskId,
+      })
+    } catch {
+      // The requestId is persisted; an idempotent startAction replay still reuses this task.
+    }
+    store.setNotice(`${state.gamesById[pending.gameId]?.name ?? '游戏'} · 正在上传自动快照`)
+  } catch (error) {
+    setAutoBackupStatus(pending.gameId, '待核对')
+    store.setNotice(`自动云备份待传未完成：${ipc.errorText(error)}`)
+  } finally {
+    autoUploadBusy.delete(pending.requestId)
+  }
+}
+
+async function drainAutoBackupQueue(): Promise<void> {
+  if (autoQueueDraining) {
+    autoQueueDrainAgain = true
+    return
+  }
+  autoQueueDraining = true
+  try {
+    do {
+      autoQueueDrainAgain = false
+      if (state.storage.state !== 'CONNECTED') return
+      const queue = await ipc.listAutoBackupQueue()
+      if (!queue.currentBindingId) return
+      for (const pending of queue.pending) {
+        // Pending uploads are pinned to the account that queued them. Never send an
+        // old account's snapshot after switching to a different binding.
+        if (pending.bindingId !== queue.currentBindingId) continue
+        await continuePendingAutoUpload(pending)
+      }
+    } while (autoQueueDrainAgain)
+  } catch (error) {
+    store.setNotice(`自动备份待传队列读取失败：${ipc.errorText(error)}`)
+  } finally {
+    autoQueueDraining = false
+  }
+}
+
 async function maybeAutoBackupAfterExit(gameId: string, session: symbol): Promise<void> {
   const current = () => pendingExits.value.get(gameId) === session
   const blocked = () => exitBackupBlocked.value || state.gamesById[gameId]?.processState !== 'STOPPED' ||
     activeTasks.value.some(task => task.gameId === gameId) || unresolved.value.some(receipt => receipt.gameId === gameId)
   autoBackupStarting.value.add(gameId)
   try {
-    const auto = await ipc.prepareAutoBackup({ gameId })
+    // Give the game's last save writes time to settle before creating the frozen local snapshot.
+    await new Promise<void>(resolve => window.setTimeout(resolve, 3000))
     if (!current() || blocked()) return
-    if (!auto.enabled || !auto.changed || !auto.fingerprint || state.storage.state !== 'CONNECTED') {
+    if (state.gamesById[gameId]?.saveState === 'NOT_CONFIGURED' && !missingSaveSeen().has(gameId)) {
       pendingExits.value.delete(gameId)
-      if (auto.enabled && auto.changed) store.setNotice(`${state.gamesById[gameId]?.name} 未上传：网盘未连接或存档不可用`)
+      await promptMissingSavePath(gameId)
       return
     }
-    const plan = await ipc.planAction({ gameId, action: 'CLOUD_BACKUP', options: { automatic: true } })
+    const auto = await ipc.createAutoBackupAfterExit({ gameId })
     if (!current() || blocked()) return
     pendingExits.value.delete(gameId)
-    if (plan.gameId !== gameId || plan.action !== 'CLOUD_BACKUP' || plan.requiredConfirmations.length) {
-      store.setNotice('此操作需要确认，请手动备份')
+    if (!auto.enabled) return
+    const name = state.gamesById[gameId]?.name ?? '游戏'
+    if (!auto.changed) {
+      void drainAutoBackupQueue()
       return
     }
-    taskStore.replaceTask(await submitPlan(gameId, plan.planId, []))
-    store.setNotice(`${state.gamesById[gameId]?.name ?? '游戏'} · 正在自动备份`)
+    void store.loadLocalSaves(gameId, true)
+    if (auto.pending) {
+      setAutoBackupStatus(gameId, '待上传')
+      store.setNotice(`${name} · 本地已备份，待上传`)
+      await continuePendingAutoUpload(auto.pending)
+    } else {
+      setAutoBackupStatus(gameId, '本地已备份')
+      store.setNotice(`${name} · 本地已备份`)
+    }
+    void drainAutoBackupQueue()
   } catch (error) {
     if (current()) {
       if (blocked()) return
       pendingExits.value.delete(gameId)
     }
-    store.setNotice(`请核对自动云备份：${ipc.errorText(error)}`)
+    store.setNotice(`自动备份检查失败：${ipc.errorText(error)}`)
   } finally {
     autoBackupStarting.value.delete(gameId)
   }
@@ -651,6 +864,28 @@ async function refreshAfterTask(task: TaskView): Promise<void> {
 async function openAdd(): Promise<void> {
   store.setNotice(null)
   editor.value = { key: Date.now(), gameId: null, game: null }
+}
+
+async function openDropped(paths: string[]): Promise<void> {
+  if (paths.length !== 1) {
+    store.setNotice('一次只能拖入一个游戏 .exe 或 .lnk 文件')
+    return
+  }
+  const path = paths[0] ?? ''
+  if (!/\.(exe|lnk)$/i.test(path)) {
+    store.setNotice('只支持拖入单个游戏 .exe 或 .lnk 文件')
+    return
+  }
+  if (editor.value) {
+    store.setNotice('请先关闭当前编辑窗口，再拖入游戏')
+    return
+  }
+  if (bigPictureOpen.value) {
+    store.setNotice('请退出大屏模式后再拖入游戏')
+    return
+  }
+  store.setNotice(null)
+  editor.value = { key: Date.now(), gameId: null, game: null, dropPath: path }
 }
 
 function canManage(gameId: string): boolean {
@@ -965,6 +1200,7 @@ async function onStorageChanged(): Promise<void> {
   if (planBusy.value) closeLocalSaves()
   store.clearCloudSnapshots()
   await reloadLibrary()
+  void drainAutoBackupQueue()
   const gameId = localSavesGameId.value ?? state.selectedGameId
   if (gameId) {
     await store.refreshGame(gameId)
@@ -1261,6 +1497,9 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
             <option v-for="choice in themes" :key="choice.id" :value="choice.id">{{ choice.label }}</option>
           </select>
         </div>
+        <div class="settings-row"><UiIcon name="sound" />大屏 UI 音效
+          <button type="button" class="btn btn-secondary" data-testid="ui-sound-settings" @click="settings?.close(); soundSettingsOpen = true">自定义四个音效</button>
+        </div>
         <div class="settings-row"><UiIcon name="cloud" />{{ storageLabel }}
           <button type="button" class="btn btn-secondary" @click="settings?.close(); storageOpen = true">管理连接</button>
         </div>
@@ -1269,10 +1508,21 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
         </div>
       </div>
     </dialog>
+    <MissingSavePathPrompt
+      v-if="missingSavePrompt"
+      :game-name="missingSavePrompt.detail.name"
+      :program-path="missingSavePrompt.detail.programPath"
+      :candidates="missingSavePrompt.candidates"
+      :busy="missingSaveBusy"
+      :error="missingSaveError"
+      @confirm="confirmMissingSavePath"
+      @skip="closeMissingSavePrompt"
+    />
     <GameEditor
       v-if="editor"
       :key="editor.key"
       :game="editor.game"
+      :drop-path="editor.dropPath"
       :start-artwork="editor.artwork"
       @media-pending="refreshArtwork"
       @saved="onSaved"
@@ -1297,6 +1547,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       @changed="onStorageChanged"
       @adopted="onCloudAdopted"
     />
+    <UiSoundSettingsDialog v-if="soundSettingsOpen" @close="soundSettingsOpen = false" />
 
     <LocalSaveDialog
       v-if="localSavesGame && !bigPictureOpen"

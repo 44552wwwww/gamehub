@@ -9,6 +9,7 @@ import type {
   GameRuleMatch,
   SuggestedRoot,
   GameMediaView,
+  LocalSelection,
   PickPurpose,
   RootKind,
   SaveGameInput,
@@ -17,6 +18,7 @@ import type {
 const props = defineProps<{
   game: GameDetail | null
   startArtwork?: boolean
+  dropPath?: string
 }>()
 
 const emit = defineEmits<{
@@ -136,6 +138,45 @@ function messageOf(cause: unknown): string {
   return ipc.errorText(cause)
 }
 
+async function acceptProgram(selection: LocalSelection, nameHint?: string): Promise<void> {
+  program.value = {
+    selectionId: selection.selectionId,
+    path: selection.path,
+    fileName: selection.fileName,
+  }
+  roots.value = roots.value.filter(root => !root.automatic)
+  suggestions.value = []
+  ruleLookup.value = null
+  ruleNotice.value = null
+  matchedSteamId.value = null
+  let applied = false
+  try {
+    const lookup = await ipc.lookupGameRule({ programPath: selection.path })
+    ruleLookup.value = lookup
+    if (lookup.selected) {
+      await applyRuleMatch(lookup.selected)
+      applied = true
+    }
+  } catch {
+    // Offline recognition is an optional helper; manual setup always remains available.
+  }
+  if (!nameTouched.value) {
+    if (!applied) {
+      const hint = nameHint?.trim()
+      const stem = hint || selection.fileName.replace(/\.(exe|lnk)$/i, '')
+      name.value = Array.from(stem).slice(0, 80).join('')
+    }
+  }
+  if (!applied || !suggestions.value.length) {
+    try {
+      const candidates = await ipc.discoverSaveCandidates({ programPath: selection.path, gameName: name.value })
+      if (!suggestions.value.length) suggestions.value = candidates.slice(0, 3)
+    } catch {
+      // Candidate search is only a suggestion; it must never block manually adding roots.
+    }
+  }
+}
+
 async function pickProgram(): Promise<void> {
   if (!editId.value || busy.value) return
   error.value = null
@@ -143,33 +184,7 @@ async function pickProgram(): Promise<void> {
   try {
     const result = await ipc.pickLocal({ editId: editId.value, purpose: 'PROGRAM' })
     if (!result.selection) return
-    program.value = {
-      selectionId: result.selection.selectionId,
-      path: result.selection.path,
-      fileName: result.selection.fileName,
-    }
-    roots.value = roots.value.filter(root => !root.automatic)
-    suggestions.value = []
-    ruleLookup.value = null
-    ruleNotice.value = null
-    matchedSteamId.value = null
-    let applied = false
-    try {
-      const lookup = await ipc.lookupGameRule({ programPath: result.selection.path })
-      ruleLookup.value = lookup
-      if (lookup.selected) {
-        await applyRuleMatch(lookup.selected)
-        applied = true
-      }
-    } catch {
-      // Offline recognition is an optional helper; manual setup always remains available.
-    }
-    if (!nameTouched.value) {
-      if (!applied) {
-        const stem = result.selection.fileName.replace(/\.exe$/i, '')
-        name.value = Array.from(stem).slice(0, 80).join('')
-      }
-    }
+    await acceptProgram(result.selection)
   } catch (cause) {
     error.value = messageOf(cause)
   } finally {
@@ -182,7 +197,7 @@ async function applyRuleMatch(match: GameRuleMatch): Promise<void> {
   matchedSteamId.value = match.steamId
   if (!nameTouched.value) name.value = Array.from(match.name).slice(0, 80).join('')
   roots.value = roots.value.filter(root => !root.automatic)
-  suggestions.value = match.saveRoots
+  suggestions.value = match.saveRoots.slice(0, 3)
   if (!roots.value.length && match.saveRoots.length === 1 && match.saveRoots[0]) {
     await registerRoot(match.saveRoots[0], true)
   }
@@ -394,6 +409,15 @@ onMounted(async () => {
   try {
     const draft = await ipc.beginEdit({ gameId: props.game?.gameId ?? null })
     editId.value = draft.editId
+    if (props.dropPath && !props.game) {
+      try {
+        const hint = props.dropPath.split(/[\\/]/).pop()?.replace(/\.(exe|lnk)$/i, '') ?? ''
+        const selection = await ipc.registerProgramPath({ editId: draft.editId, path: props.dropPath })
+        await acceptProgram(selection, hint)
+      } catch (cause) {
+        error.value = messageOf(cause)
+      }
+    }
   } catch (cause) {
     error.value = messageOf(cause)
   }

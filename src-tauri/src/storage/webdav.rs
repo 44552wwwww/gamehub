@@ -588,7 +588,8 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
                     202 | 207 | 500..=599 => Err(StorageError::unknown_outcome(
                         "CLOUD_DELETE_OUTCOME_UNKNOWN",
                         "未确认云端版本已删除，请刷新列表核对",
-                    ).with_status(status)),
+                    )
+                    .with_status(status)),
                     401 => {
                         self.credentials.invalidate();
                         Err(
@@ -652,7 +653,8 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
     /// 有界缓冲 GET：只读取 `max_len` 字节以内的对象，超限立即失败，不把整个
     /// 大对象读进内存。用于 manifest 这类有硬上限的小对象；成功返回原始字节。
     pub fn get_bounded(&mut self, path: &ScopedPath, max_len: u64) -> StorageResult<Vec<u8>> {
-        self.get_bounded_with_etag(path, max_len).map(|(bytes, _)| bytes)
+        self.get_bounded_with_etag(path, max_len)
+            .map(|(bytes, _)| bytes)
     }
 
     pub(crate) fn get_bounded_with_etag(

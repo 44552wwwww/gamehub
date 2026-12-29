@@ -1,0 +1,32 @@
+{
+  "baseUrl": "http://127.0.0.1:4173/",
+  "passed": 19,
+  "checks": [
+    "settings shows v1.0.0",
+    "settings exposes UI sound configuration",
+    "UI sound dialog has four action rows",
+    "UI sound dialog bundles 30 Nintendo library WAVs",
+    "default move sound is tick from the Nintendo library",
+    "changing a sound persists per action",
+    "restore default resets the action selection",
+    "screenshot 01-ui-sound-settings.png",
+    "first-use cloud dialog offers 连接夸克",
+    "first-use cloud dialog offers 暂时跳过",
+    "WebDAV/port fields live in advanced settings",
+    "primary embedded action label is 连接夸克",
+    "screenshot 02-quark-connect-first-use.png",
+    "snapshot note is saved and stays visible",
+    "permanent keep checkbox toggles on",
+    "snapshot detail shows permanent retention",
+    "screenshot 03-local-snapshot-note-keep.png",
+    "no unexpected IPC errors in browser run",
+    "no page errors in browser run"
+  ],
+  "screenshots": [
+    "01-ui-sound-settings.png",
+    "02-quark-connect-first-use.png",
+    "03-local-snapshot-note-keep.png"
+  ],
+  "pageErrors": [],
+  "unexpected": []
+}

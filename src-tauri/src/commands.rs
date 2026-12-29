@@ -307,13 +307,14 @@ fn run_cloud_operation<T>(
     configure: bool,
     operation: impl FnOnce(&Path) -> AppResult<T>,
 ) -> AppResult<T> {
-    let _configuration = if configure {
-        Some(STORAGE_CONFIGURATION.try_lock().map_err(|_| {
-            ApiError::new("STORAGE_BUSY", "网盘连接正在变更，请稍后再试", "RETRY")
-        })?)
-    } else {
-        None
-    };
+    let _configuration =
+        if configure {
+            Some(STORAGE_CONFIGURATION.try_lock().map_err(|_| {
+                ApiError::new("STORAGE_BUSY", "网盘连接正在变更，请稍后再试", "RETRY")
+            })?)
+        } else {
+            None
+        };
     let directory = {
         let service = service.lock().map_err(|_| backend_unavailable())?;
         service.check_ready()?;
@@ -341,7 +342,10 @@ pub async fn connect_storage(
     state: State<'_, AppState>,
     input: ConnectStorageInput,
 ) -> Result<ApiResponse<StorageBindingView>, String> {
-    cloud_command(state, true, move |dir| crate::cloud::connect_storage(dir, input)).await
+    cloud_command(state, true, move |dir| {
+        crate::cloud::connect_storage(dir, input)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -349,7 +353,10 @@ pub async fn check_storage(
     state: State<'_, AppState>,
     input: CheckStorageInput,
 ) -> Result<ApiResponse<StorageBindingView>, String> {
-    cloud_command(state, true, move |dir| crate::cloud::check_storage(dir, input)).await
+    cloud_command(state, true, move |dir| {
+        crate::cloud::check_storage(dir, input)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -357,7 +364,10 @@ pub async fn disconnect_storage(
     state: State<'_, AppState>,
     input: DisconnectStorageInput,
 ) -> Result<ApiResponse<DisconnectStorageResult>, String> {
-    cloud_command(state, true, move |dir| crate::cloud::disconnect_storage(dir, input)).await
+    cloud_command(state, true, move |dir| {
+        crate::cloud::disconnect_storage(dir, input)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -365,7 +375,10 @@ pub async fn list_cloud_snapshots(
     state: State<'_, AppState>,
     input: ListCloudSnapshotsInput,
 ) -> Result<ApiResponse<ListCloudSnapshotsResult>, String> {
-    cloud_command(state, false, move |dir| crate::cloud::list_cloud_snapshots(dir, input)).await
+    cloud_command(state, false, move |dir| {
+        crate::cloud::list_cloud_snapshots(dir, input)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -373,7 +386,10 @@ pub async fn list_cloud_games(
     state: State<'_, AppState>,
     input: ListCloudGamesInput,
 ) -> Result<ApiResponse<ListCloudGamesResult>, String> {
-    cloud_command(state, false, move |dir| crate::cloud::list_cloud_games(dir, input)).await
+    cloud_command(state, false, move |dir| {
+        crate::cloud::list_cloud_games(dir, input)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -381,7 +397,10 @@ pub async fn list_cloud_game_candidates(
     state: State<'_, AppState>,
     input: ListCloudGamesInput,
 ) -> Result<ApiResponse<ListCloudGameCandidatesResult>, String> {
-    cloud_command(state, false, move |dir| crate::cloud::list_cloud_game_candidates(dir, input)).await
+    cloud_command(state, false, move |dir| {
+        crate::cloud::list_cloud_game_candidates(dir, input)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -389,7 +408,10 @@ pub async fn inspect_cloud_game(
     state: State<'_, AppState>,
     input: ListCloudSnapshotsInput,
 ) -> Result<ApiResponse<CloudGameInfo>, String> {
-    cloud_command(state, false, move |dir| crate::cloud::inspect_cloud_game(dir, input)).await
+    cloud_command(state, false, move |dir| {
+        crate::cloud::inspect_cloud_game(dir, input)
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -478,6 +500,75 @@ pub fn set_auto_backup(
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSnapshotMarksInput {
+    pub game_id: String,
+}
+
+#[tauri::command]
+pub fn list_snapshot_marks(
+    state: State<'_, AppState>,
+    input: ListSnapshotMarksInput,
+) -> ApiResponse<Vec<crate::snapshot_marks::SnapshotMark>> {
+    with_service(state, |service| service.list_snapshot_marks(&input.game_id))
+}
+
+#[tauri::command]
+pub fn set_snapshot_mark(
+    state: State<'_, AppState>,
+    input: crate::snapshot_marks::SetSnapshotMarkInput,
+) -> ApiResponse<crate::snapshot_marks::SnapshotMark> {
+    with_service(state, |service| service.set_snapshot_mark(input))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoBackupAfterExitInput {
+    pub game_id: String,
+}
+
+#[tauri::command]
+pub fn create_auto_backup_after_exit(
+    state: State<'_, AppState>,
+    input: AutoBackupAfterExitInput,
+) -> ApiResponse<crate::auto_backup::AutoBackupExitResult> {
+    with_service(state, |service| {
+        service.create_exit_auto_snapshot(&input.game_id)
+    })
+}
+
+#[tauri::command]
+pub fn list_auto_backup_queue(
+    state: State<'_, AppState>,
+) -> ApiResponse<crate::auto_backup::AutoBackupQueueView> {
+    with_service(state, |service| service.list_auto_backup_queue())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachAutoBackupTaskInput {
+    pub game_id: String,
+    pub snapshot_id: String,
+    pub request_id: String,
+    pub task_id: String,
+}
+
+#[tauri::command]
+pub fn attach_auto_backup_task(
+    state: State<'_, AppState>,
+    input: AttachAutoBackupTaskInput,
+) -> ApiResponse<()> {
+    with_service(state, |service| {
+        service.attach_auto_backup_task(
+            &input.game_id,
+            &input.snapshot_id,
+            &input.request_id,
+            &input.task_id,
+        )
+    })
+}
+
 #[tauri::command]
 pub async fn prepare_auto_backup(
     state: State<'_, AppState>,
@@ -547,6 +638,40 @@ pub fn register_suggested_root(
     input: RegisterSuggestedRootInput,
 ) -> ApiResponse<crate::models::LocalSelection> {
     with_service(state, |service| service.register_suggested_root(input))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterProgramPathInput {
+    pub edit_id: String,
+    pub path: String,
+}
+
+#[tauri::command]
+pub fn register_program_path(
+    state: State<'_, AppState>,
+    input: RegisterProgramPathInput,
+) -> ApiResponse<LocalSelection> {
+    with_service(state, |service| {
+        service.register_program_path(&input.edit_id, &input.path)
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverSaveCandidatesInput {
+    pub program_path: String,
+    pub game_name: String,
+}
+
+#[tauri::command]
+pub fn discover_save_candidates(
+    state: State<'_, AppState>,
+    input: DiscoverSaveCandidatesInput,
+) -> ApiResponse<Vec<crate::game_rules::SuggestedRoot>> {
+    with_service(state, |service| {
+        Ok(service.discover_save_candidates(&input.program_path, &input.game_name))
+    })
 }
 
 #[derive(Deserialize)]
@@ -732,14 +857,20 @@ pub async fn adopt_cloud_game(
 ) -> Result<ApiResponse<GameDetail>, String> {
     let service = state.service.clone();
     cloud_command(state, true, move |dir| {
-        let binding_id = service.lock().map_err(|_| backend_unavailable())?
+        let binding_id = service
+            .lock()
+            .map_err(|_| backend_unavailable())?
             .validate_cloud_adoption(&input)?;
         let manifest = crate::cloud::read_cloud_manifest(
-            dir, Some(&binding_id), input.game_id.trim(), &input.snapshot_id,
+            dir,
+            Some(&binding_id),
+            input.game_id.trim(),
+            &input.snapshot_id,
         )?;
         let mut service = service.lock().map_err(|_| backend_unavailable())?;
         service.finish_cloud_adoption(input, &binding_id, manifest)
-    }).await
+    })
+    .await
 }
 
 async fn embedded_command(
@@ -747,7 +878,10 @@ async fn embedded_command(
     state: State<'_, AppState>,
     operation: fn(&Path, &Path) -> AppResult<EmbeddedOpenListInfo>,
 ) -> Result<ApiResponse<EmbeddedOpenListInfo>, String> {
-    cloud_command(state, true, move |dir| operation(dir, &bundled_openlist_exe(&app)?)).await
+    cloud_command(state, true, move |dir| {
+        operation(dir, &bundled_openlist_exe(&app)?)
+    })
+    .await
 }
 
 #[tauri::command]

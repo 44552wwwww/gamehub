@@ -1,0 +1,205 @@
+/**
+ * Browser verification of the built 1.0.0 frontend (dist/ via vite preview).
+ * Uses the test-only Tauri IPC mock, never touches real local app data.
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright-core'
+import { preview } from 'vite'
+import { createMockBackend } from './mock-backend.mjs'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(HERE, '..', '..')
+const EVIDENCE = path.join(ROOT, 'docs', 'evidence', '1.0')
+fs.mkdirSync(EVIDENCE, { recursive: true })
+
+const EDGE = process.env.GAMEHUB_EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+const asset = (name) => `data:image/png;base64,${fs.readFileSync(path.join(HERE, 'fixtures', name)).toString('base64')}`
+const assets = { posterUrl: asset('poster.png'), posterAltUrl: asset('poster-alt.png'), iconUrl: asset('icon.png'), iconAltUrl: asset('icon-alt.png') }
+const seed = {
+  games: [{
+    gameId: 'game-seed-1',
+    name: '雾谷纪行：重制版',
+    programPath: 'D:\\GameHubFixtures\\Games\\FogValley\\FogValley.exe',
+    poster: true,
+    icon: true,
+    roots: [{ rootId: 'root-seed-1', kind: 'DIRECTORY', path: 'D:\\GameHubFixtures\\SaveData\\FogValley' }],
+    saveState: 'LOCAL',
+  }],
+  snapshots: [{
+    snapshotId: 'snap-seed-1',
+    gameId: 'game-seed-1',
+    gameName: '雾谷纪行：重制版',
+    createdAt: '2026-12-29T22:00:00+08:00',
+    fileCount: 3,
+    totalBytes: 3072,
+  }],
+  taskStepMs: 30,
+}
+
+/** Test-only handlers missing from the older generic UI mock. */
+function extendMock(arg) {
+  const original = window.__TAURI_INTERNALS__.invoke
+  const state = { marks: [], commands: [] }
+  window.__VERIFY_STATE__ = state
+  window.__TAURI_INTERNALS__.invoke = async function (command, args) {
+    const input = args && args.input
+    state.commands.push(command)
+    switch (command) {
+      case 'get_auto_backup':
+        return { ok: true, data: { enabled: true, lastSuccessAt: null } }
+      case 'set_auto_backup':
+        return { ok: true, data: { enabled: Boolean(input && input.enabled), lastSuccessAt: null } }
+      case 'list_auto_backup_queue':
+        return { ok: true, data: { currentBindingId: null, pending: [] } }
+      case 'list_snapshot_marks':
+        return { ok: true, data: JSON.parse(JSON.stringify(state.marks)) }
+      case 'set_snapshot_mark': {
+        const existing = state.marks.find((mark) => mark.snapshotId === input.snapshotId && (mark.bindingId ?? null) === (input.bindingId ?? null))
+        if (input.note || input.keep) {
+          const mark = {
+            gameId: input.gameId,
+            snapshotId: input.snapshotId,
+            bindingId: input.bindingId ?? null,
+            note: input.note ?? '',
+            keep: Boolean(input.keep),
+            updatedAt: '2026-12-29T23:20:00+08:00',
+          }
+          if (existing) Object.assign(existing, mark)
+          else state.marks.push(mark)
+          return { ok: true, data: mark }
+        }
+        state.marks = state.marks.filter((mark) => !(mark.snapshotId === input.snapshotId && (mark.bindingId ?? null) === (input.bindingId ?? null)))
+        return { ok: true, data: null }
+      }
+      case 'get_process_statuses':
+        return { ok: true, data: { games: [{ gameId: 'game-seed-1', processState: 'STOPPED', playtimeSeconds: 0, lastPlayedAt: null }] } }
+      case 'prepare_auto_backup':
+        return { ok: true, data: { enabled: true, changed: false, fingerprint: null, lastSuccessAt: null } }
+      case 'lookup_game_rule':
+        return { ok: true, data: { selected: null, candidates: [] } }
+      case 'get_game_media':
+        return { ok: true, data: { steamId: null, fetchedAt: null, backdropUrl: null, coverUrl: null, logoUrl: null, posterUrl: null } }
+      default:
+        return original(command, args)
+    }
+  }
+  // Make the existing seed's screenshot/artwork calls deterministic with no network.
+  window.__TAURI_INTERNALS__.invoke.toString = () => 'mock invoke'
+}
+
+const checks = []
+function check(condition, message) {
+  if (!condition) throw new Error('assertion failed: ' + message)
+  checks.push(message)
+  console.log('  ok  ' + message)
+}
+async function shot(page, name) {
+  const file = path.join(EVIDENCE, name)
+  await page.screenshot({ path: file, animations: 'disabled', caret: 'hide' })
+  checks.push(`screenshot ${name}`)
+  return name
+}
+
+let server
+let browser
+let failed = null
+try {
+  server = await preview({
+    root: ROOT,
+    configFile: path.join(ROOT, 'vite.config.ts'),
+    logLevel: 'error',
+    preview: { host: '127.0.0.1', port: 4173, strictPort: false },
+  })
+  const baseUrl = server.resolvedUrls.local[0]
+  console.log('preview', baseUrl)
+  browser = await chromium.launch({ executablePath: EDGE, headless: true })
+  const context = await browser.newContext({ viewport: { width: 1120, height: 720 }, deviceScaleFactor: 1, locale: 'zh-CN', colorScheme: 'dark', reducedMotion: 'reduce' })
+  const page = await context.newPage()
+  const pageErrors = []
+  page.on('pageerror', (error) => pageErrors.push(String(error)))
+  await page.addInitScript(createMockBackend, { seed, assets })
+  await page.addInitScript(extendMock)
+  await page.goto(baseUrl, { waitUntil: 'load' })
+  await page.locator('.game-detail h1').waitFor({ state: 'visible' })
+
+  // The generic mock does not implement Tauri window events. Dismiss that
+  // mock-only toast so it cannot intercept pointer events in the screenshots.
+  const mockToastButton = page.locator('.toast button')
+  if (await mockToastButton.count()) {
+    await mockToastButton.first().click({ force: true })
+    await page.locator('.toast').waitFor({ state: 'detached' })
+  }
+  // Version is shown in settings, not necessarily in the main body.
+  await page.locator('.settings-button').click()
+  const settings = page.locator('dialog.desktop-settings[open]')
+  await settings.waitFor({ state: 'visible' })
+  check((await settings.innerText()).includes('v1.0.0'), 'settings shows v1.0.0')
+  check((await settings.innerText()).includes('大屏 UI 音效'), 'settings exposes UI sound configuration')
+  await settings.locator('[data-testid="ui-sound-settings"]').click()
+  const sound = page.locator('.ui-sound-dialog')
+  await sound.waitFor({ state: 'visible' })
+  check((await sound.locator('.ui-sound-row').count()) === 4, 'UI sound dialog has four action rows')
+  const firstSelect = sound.locator('.ui-sound-row select').first()
+  check((await firstSelect.locator('option').count()) === 30, 'UI sound dialog bundles 30 Nintendo library WAVs')
+  const defaultSelection = await firstSelect.inputValue()
+  check(defaultSelection === 'tick', 'default move sound is tick from the Nintendo library')
+  await firstSelect.selectOption('home')
+  check((await page.evaluate(() => JSON.parse(localStorage.getItem('gamehub.uiSoundSelection.v1')).move)) === 'home', 'changing a sound persists per action')
+  await sound.getByRole('button', { name: '恢复默认' }).click()
+  await sound.locator('.ui-sound-row select').first().waitFor()
+  check((await firstSelect.inputValue()) === 'tick', 'restore default resets the action selection')
+  await shot(page, '01-ui-sound-settings.png')
+  await sound.getByRole('button', { name: '完成' }).click()
+  await sound.waitFor({ state: 'detached' })
+
+  // Open the cloud connection dialog from the topbar and check the first-use copy.
+  await page.locator('.storage-chip').click()
+  const storage = page.locator('.storage-dialog')
+  await storage.waitFor({ state: 'visible' })
+  const storageText = await storage.innerText()
+  check(storageText.includes('连接夸克'), 'first-use cloud dialog offers 连接夸克')
+  check(storageText.includes('暂时跳过'), 'first-use cloud dialog offers 暂时跳过')
+  check(storageText.includes('高级设置（端口 / WebDAV）'), 'WebDAV/port fields live in advanced settings')
+  check((await storage.locator('[data-testid="embedded-start"]').innerText()).trim() === '连接夸克', 'primary embedded action label is 连接夸克')
+  await shot(page, '02-quark-connect-first-use.png')
+  await storage.locator('.icon-button').click()
+  await storage.waitFor({ state: 'detached' })
+
+  // Open local saves and write a note / toggle permanent retention.
+  await page.locator('.desktop-saves').click()
+  const localDialog = page.locator('[data-testid="local-saves-dialog"]')
+  await localDialog.waitFor({ state: 'visible' })
+  const note = localDialog.locator('.snapshot-note-input')
+  await note.waitFor({ state: 'visible' })
+  await note.fill('最终 Boss 前')
+  await localDialog.locator('.snapshot-mark button').click()
+  await page.waitForFunction(() => {
+    const state = window.__VERIFY_STATE__
+    return state && state.marks.some((mark) => mark.note === '最终 Boss 前')
+  })
+  check((await note.inputValue()) === '最终 Boss 前', 'snapshot note is saved and stays visible')
+  const keep = localDialog.locator('.snapshot-keep input')
+  await keep.check()
+  await page.waitForFunction(() => window.__VERIFY_STATE__.marks.some((mark) => mark.keep === true))
+  check(await keep.isChecked(), 'permanent keep checkbox toggles on')
+  check((await localDialog.innerText()).includes('永久保留'), 'snapshot detail shows permanent retention')
+  await shot(page, '03-local-snapshot-note-keep.png')
+  await localDialog.locator('.icon-button').click()
+  await localDialog.waitFor({ state: 'detached' })
+
+  const unexpected = await page.evaluate(() => window.__GAMEHUB_MOCK__.snapshot().unexpectedErrors)
+  check(unexpected.length === 0, 'no unexpected IPC errors in browser run')
+  check(pageErrors.length === 0, 'no page errors in browser run')
+  const report = { baseUrl, passed: checks.length, checks, screenshots: fs.readdirSync(EVIDENCE).filter((name) => name.endsWith('.png')).sort(), pageErrors, unexpected }
+  fs.writeFileSync(path.join(EVIDENCE, 'run-report.json'), JSON.stringify(report, null, 2))
+  console.log(`PASS ${checks.length} checks`)
+} catch (error) {
+  failed = error
+  console.error('FAIL', error)
+} finally {
+  if (browser) await browser.close().catch(() => {})
+  if (server) await server.close().catch(() => {})
+}
+if (failed) process.exitCode = 1
