@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 
 use super::bindings::{
     cloud_cache_root, credential_path, credentials_dir, load_bindings, now_rfc3339,
@@ -672,19 +673,88 @@ struct ValidatedCloudSnapshot {
     location: SnapshotDirectory,
 }
 
-/// Validate one cloud snapshot from its manifest and archive stat only. This never
-/// downloads the archive body and never trusts an unparseable manifest. The manifest
-/// fields are authoritative for `gameId`/`snapshotId`, but must agree with the directory
-/// name (legacy exact ID or readable `prefix__stableId`).
-fn inspect_cloud_snapshot(
+struct ListingManifest {
+    binding_id: String,
+    path: ScopedPath,
+    etag: String,
+    bytes: Vec<u8>,
+}
+
+static LISTING_MANIFESTS: Mutex<Vec<ListingManifest>> = Mutex::new(Vec::new());
+
+fn strong_etag(tag: &str) -> bool {
+    tag.len() > 2
+        && tag.starts_with('"')
+        && tag.ends_with('"')
+        && tag.as_bytes()[1..tag.len() - 1]
+            .iter()
+            .all(|byte| *byte == b'!' || (b'#'..=b'~').contains(byte) || *byte >= 128)
+}
+
+fn remember_manifest(binding_id: &str, path: &ScopedPath, etag: String, bytes: Vec<u8>) {
+    if bytes.len() > 256 * 1024 || !strong_etag(&etag) {
+        return;
+    }
+    if let Ok(mut cache) = LISTING_MANIFESTS.lock() {
+        cache.retain(|item| item.binding_id != binding_id || &item.path != path);
+        if cache.len() >= 32 {
+            cache.remove(0);
+        }
+        cache.push(ListingManifest {
+            binding_id: binding_id.to_owned(),
+            path: path.clone(),
+            etag,
+            bytes,
+        });
+    }
+}
+
+fn cached_manifest(binding_id: &str, entry: &RemoteEntry) -> Option<Vec<u8>> {
+    let cache = LISTING_MANIFESTS.lock().ok()?;
+    cache.iter()
+        .find(|item| {
+            item.binding_id == binding_id
+                && item.path == entry.path
+                && entry.kind == RemoteKind::File
+                && entry.etag.as_ref() == Some(&item.etag)
+                && entry.size == Some(item.bytes.len() as u64)
+        })
+        .map(|item| item.bytes.clone())
+}
+
+#[cfg(test)]
+#[test]
+fn manifest_cache_requires_matching_binding_size_and_strong_validator() {
+    for tag in ["", "\"\"", "weak", "W/\"weak\"", "\"one\", \"two\""] {
+        assert!(!strong_etag(tag));
+    }
+    let config = QuarkWebDavConfig::with_base_url(
+        "http://127.0.0.1:5244", "GameHubTests/cache", "cache-user",
+    ).unwrap();
+    let mut file = RemoteEntry {
+        name: SNAPSHOT_MANIFEST_FILE.to_owned(),
+        path: config.scope().resolve(SNAPSHOT_MANIFEST_FILE).unwrap(),
+        kind: RemoteKind::File,
+        size: Some(2),
+        etag: Some("\"tag\"".to_owned()),
+        last_modified: None,
+    };
+    remember_manifest("binding-a", &file.path, "\"tag\"".to_owned(), vec![1, 2]);
+    assert_eq!(cached_manifest("binding-a", &file), Some(vec![1, 2]));
+    assert_eq!(cached_manifest("binding-b", &file), None);
+    file.size = Some(3);
+    assert_eq!(cached_manifest("binding-a", &file), None);
+    file.size = Some(2);
+    file.etag = None;
+    assert_eq!(cached_manifest("binding-a", &file), None);
+}
+
+fn read_manifest_bytes(
     provider: &mut AppWebDavProvider,
-    binding_id: &str,
     location: &SnapshotDirectory,
-    expected_game_id: Option<&str>,
-    expected_snapshot_id: Option<&str>,
-) -> AppResult<ValidatedCloudSnapshot> {
-    let manifest_bytes = provider
-        .get_bounded(&location.manifest_path, 16 * 1024 * 1024)
+) -> AppResult<(Vec<u8>, Option<String>)> {
+    provider
+        .get_bounded_with_etag(&location.manifest_path, 16 * 1024 * 1024)
         .map_err(|error| {
             if error.code() == "OBJECT_NOT_FOUND" {
                 api_error(
@@ -695,7 +765,26 @@ fn inspect_cloud_snapshot(
             } else {
                 cloud_storage_error(error)
             }
-        })?;
+        })
+}
+
+fn inspect_cloud_snapshot(
+    provider: &mut AppWebDavProvider,
+    binding_id: &str,
+    location: &SnapshotDirectory,
+    expected_game_id: Option<&str>,
+    expected_snapshot_id: Option<&str>,
+    listing: Option<&[RemoteEntry]>,
+) -> AppResult<ValidatedCloudSnapshot> {
+    let listed_manifest = listing.and_then(|files| {
+        files.iter().find(|file| file.path == location.manifest_path)
+    });
+    let (manifest_bytes, fetched_etag) = match listed_manifest
+        .and_then(|entry| cached_manifest(binding_id, entry))
+    {
+        Some(bytes) => (bytes, None),
+        None => read_manifest_bytes(provider, location)?,
+    };
     let manifest = parse_manifest(&manifest_bytes, &SaveLimits::default()).map_err(|error| {
         api_error(
             "CLOUD_SNAPSHOT_INVALID",
@@ -731,17 +820,24 @@ fn inspect_cloud_snapshot(
             "REFRESH",
         ));
     }
-    let archive_meta = provider
-        .stat(&location.archive_path)
-        .map_err(cloud_storage_error)?
-        .ok_or_else(|| {
-            api_error(
-                "CLOUD_SNAPSHOT_INCOMPLETE",
-                "云端快照缺少归档文件，未列为可用版本",
-                "REFRESH",
-            )
-        })?;
-    if archive_meta.kind != RemoteKind::File || archive_meta.size != Some(manifest.archive.size) {
+    let listed_archive = listing.and_then(|files| {
+        files.iter().find(|file| file.path == location.archive_path && file.size.is_some())
+    });
+    let archive = match listed_archive {
+        Some(file) => Some((file.kind, file.size)),
+        None => provider
+            .stat(&location.archive_path)
+            .map_err(cloud_storage_error)?
+            .map(|meta| (meta.kind, meta.size)),
+    };
+    let (kind, size) = archive.ok_or_else(|| {
+        api_error(
+            "CLOUD_SNAPSHOT_INCOMPLETE",
+            "云端快照缺少归档文件，未列为可用版本",
+            "REFRESH",
+        )
+    })?;
+    if kind != RemoteKind::File || size != Some(manifest.archive.size) {
         return Err(api_error(
             "CLOUD_SNAPSHOT_INCOMPLETE",
             "云端归档不是普通文件或其大小与 manifest.json 不一致，未列为可用版本",
@@ -756,6 +852,14 @@ fn inspect_cloud_snapshot(
         )
     })?;
     let manifest_sha256 = sha256_bytes(&manifest_bytes);
+    if let (Some(entry), Some(etag)) = (listed_manifest, fetched_etag) {
+        if entry.kind == RemoteKind::File
+            && entry.etag.as_ref() == Some(&etag)
+            && entry.size == Some(manifest_bytes.len() as u64)
+        {
+            remember_manifest(binding_id, &location.manifest_path, etag, manifest_bytes);
+        }
+    }
     let info = CloudSnapshotInfo {
         snapshot_id: manifest.snapshot_id.clone(),
         game_id: manifest.game_id.clone(),
@@ -883,7 +987,13 @@ fn discover_game_directory(
             }
             Err(error) => return Err(error),
         };
-        match inspect_cloud_snapshot(provider, binding_id, &location, expected_game_id, None) {
+        let inspected = list_all_children(provider, &entry.path).and_then(|files| {
+            let files = files.ok_or_else(cloud_snapshot_not_found)?;
+            inspect_cloud_snapshot(
+                provider, binding_id, &location, expected_game_id, None, Some(&files),
+            )
+        });
+        match inspected {
             Ok(item) => items.push(item),
             Err(error) if snapshot_error_is_soft(&error) => warnings.push(
                 CloudWarning::new(&error.code, error.message)
@@ -1141,6 +1251,7 @@ fn locate_cloud_snapshot(
                 &location,
                 Some(game_id),
                 Some(snapshot_id),
+                None,
             ) {
                 Ok(item) => valid.push(item),
                 Err(error) if snapshot_error_is_soft(&error) => {

@@ -154,6 +154,39 @@ fn list_games(fixture: &CloudFixture) -> ListCloudGamesResult {
 }
 
 #[test]
+fn listing_revalidates_cached_manifests_and_archive_sizes_without_repeating_get() {
+    let fixture = CloudFixture::new();
+    let package = fixture.build("game-1", "测试", "snap-1", "2026-12-25T21:30:00+08:00");
+    fixture.seed("game-1", "snap-1", &package);
+    let manifest = fixture.snapshot_remote("game-1", "snap-1", SNAPSHOT_MANIFEST_FILE);
+    let archive = fixture.snapshot_remote("game-1", "snap-1", SNAPSHOT_ARCHIVE_FILE);
+    let reads = || {
+        fixture.server.requests().iter()
+            .filter(|request| request.method == "GET" && request.path == manifest)
+            .count()
+    };
+    let first = list_snapshots(&fixture, "game-1");
+    assert_eq!(first.snapshots.len(), 1);
+    assert_eq!(list_snapshots(&fixture, "game-1").snapshots, first.snapshots);
+    assert_eq!(reads(), 1);
+    assert_eq!(
+        read_cloud_manifest(fixture.data.path(), None, "game-1", "snap-1").unwrap(),
+        package.manifest
+    );
+    assert_eq!(reads(), 2);
+    fixture.server.add_file(&archive, b"bad");
+    let broken = list_snapshots(&fixture, "game-1");
+    assert!(broken.snapshots.is_empty());
+    assert!(!broken.warnings.is_empty());
+    fixture.seed("game-1", "snap-1", &package);
+    fixture.server.add_file(&manifest, &vec![0; package.manifest_bytes.len()]);
+    let changed = list_snapshots(&fixture, "game-1");
+    assert!(changed.snapshots.is_empty());
+    assert!(!changed.warnings.is_empty());
+    assert_eq!(reads(), 3);
+}
+
+#[test]
 fn readable_upload_round_trips_through_manifest_listing_and_cache() {
     let fixture = CloudFixture::new();
     let package = fixture.build(

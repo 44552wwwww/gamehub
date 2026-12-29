@@ -7,6 +7,12 @@ import GameEditor from '../components/GameEditor.vue'
 import type { Bootstrap, GameDetail, GameSummary, StorageStatus, TaskView } from '../ipc/contracts'
 import { formatDateTime } from '../utils/format'
 
+const host = vi.hoisted(() => ({
+  onCloseRequested: vi.fn(), minimize: vi.fn(async () => {}), unminimize: vi.fn(async () => {}),
+  setFocus: vi.fn(async () => {}), setFullscreen: vi.fn(async () => {}), destroy: vi.fn(async () => {}),
+}))
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => host }))
+
 vi.mock('../ipc/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ipc/client')>()
   return {
@@ -27,6 +33,7 @@ vi.mock('../ipc/client', async (importOriginal) => {
     launchGame: vi.fn(),
     openLocation: vi.fn(),
     listSnapshots: vi.fn(),
+    listCloudSnapshots: vi.fn(),
     listRecoveryItems: vi.fn(),
     planAction: vi.fn(),
     startAction: vi.fn(),
@@ -95,6 +102,7 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  host.onCloseRequested.mockResolvedValue(() => {})
   vi.mocked(ipc.listSnapshots).mockResolvedValue({ snapshots: [] })
   vi.mocked(ipc.listRecoveryItems).mockResolvedValue({ items: [] })
 })
@@ -349,6 +357,85 @@ describe('详情状态卡与上传反馈', () => {
 
 
 describe('退出备份与添加游戏', () => {
+  it('系统关闭遇到运行中的游戏时可取消或确认，卸载时解除监听', async () => {
+    const stop = vi.fn()
+    host.onCloseRequested.mockResolvedValue(stop)
+    const game = { ...detail('演示'), processState: 'RUNNING' as const }
+    vi.mocked(ipc.getBootstrap).mockResolvedValue(bootstrap([game]))
+    vi.mocked(ipc.getGame).mockResolvedValue({ game })
+    const wrapper = mount(App, { attachTo: document.body })
+    try {
+      await settle()
+      const request = host.onCloseRequested.mock.calls[0]![0]
+      const preventDefault = vi.fn()
+      request({ preventDefault })
+      await settle()
+      expect(preventDefault).toHaveBeenCalledOnce()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await settle()
+      expect(host.destroy).not.toHaveBeenCalled()
+      request({ preventDefault })
+      await settle()
+      document.querySelector<HTMLButtonElement>('.exit-prompt .btn-primary')!.click()
+      expect(host.destroy).toHaveBeenCalledOnce()
+    } finally { wrapper.unmount() }
+    expect(stop).toHaveBeenCalledOnce()
+  })
+
+  it.each(['CLOUD_BACKUP', 'RESTORE_AND_LAUNCH'])('任务结束刷新正确的窗口或已打开列表 %s', async action => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const active: TaskView = { taskId: 'task', gameId: GAME_ID, requestId: 'req', bindingId: 'b', snapshotId: 's',
+      action, state: 'RUNNING', seq: 1, error: null, progress: null, result: null }
+    vi.mocked(ipc.getBootstrap).mockResolvedValue({ ...bootstrap([summary('演示')]), tasks: [active],
+      storage: { ...STORAGE, state: 'CONNECTED', provider: 'WebDAV' } })
+    vi.mocked(ipc.getGame).mockResolvedValue({ game: detail('演示') })
+    vi.mocked(ipc.listCloudSnapshots).mockResolvedValue({ bindingId: 'b', snapshots: [], warnings: [], directoryPresent: true, listedAt: '' })
+    const launch = action === 'RESTORE_AND_LAUNCH'
+    vi.mocked(ipc.getTask).mockResolvedValue({ ...active, seq: 2, state: 'FINISHED', result: {
+      completedSteps: ['ok'], failedItems: [], retainedItems: [], removedBytes: 0, restoredFiles: 0, launchState: launch ? 'LAUNCHED' : '',
+    } })
+    const wrapper = mount(App, { attachTo: document.body })
+    try {
+      await settle()
+      if (launch) {
+        await wrapper.get('[data-testid=open-big-picture]').trigger('click')
+        vi.mocked(ipc.getGame).mockResolvedValue({ game: { ...detail('演示'), processState: 'RUNNING' } })
+      } else {
+        await wrapper.get('[data-testid=open-big-picture]').trigger('click')
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }))
+        await settle()
+        expect(ipc.listCloudSnapshots).toHaveBeenCalledOnce()
+      }
+      await vi.advanceTimersByTimeAsync(5000)
+      await settle()
+      if (launch) {
+        expect(host.minimize).toHaveBeenCalledOnce()
+        vi.mocked(ipc.getProcessStatuses).mockResolvedValue({ games: [{ gameId: GAME_ID, processState: 'STOPPED', playtimeSeconds: 7, lastPlayedAt: null }] })
+        vi.mocked(ipc.getGame).mockResolvedValue({ game: detail('演示') })
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(host.setFocus).toHaveBeenCalledOnce()
+      } else expect(ipc.listCloudSnapshots).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
+  it.each(['WAITING_USER', 'CHECKING', 'RUNNING'] as const)('其他游戏的云任务 %s 只在执行期间阻塞退出备份', async state => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const game = { ...detail('游戏一'), processState: 'RUNNING' as const }
+    const task: TaskView = { taskId: 'task', gameId: 'other', requestId: 'req', bindingId: 'b', snapshotId: 's',
+      action: 'CLOUD_BACKUP', state, seq: 1, error: null, progress: null, result: null }
+    vi.mocked(ipc.getBootstrap).mockResolvedValue({ ...bootstrap([game, { ...summary('游戏二'), gameId: 'other' }]), tasks: [task] })
+    vi.mocked(ipc.getGame).mockResolvedValueOnce({ game }).mockResolvedValue({ game: detail('游戏一') })
+    vi.mocked(ipc.getProcessStatuses).mockResolvedValue({ games: [{ gameId: GAME_ID, processState: 'STOPPED', playtimeSeconds: 7, lastPlayedAt: null }] })
+    vi.mocked(ipc.prepareAutoBackup).mockResolvedValue({ enabled: false, changed: false, fingerprint: null, lastSuccessAt: null })
+    const wrapper = mount(App)
+    try {
+      await settle()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(ipc.prepareAutoBackup).toHaveBeenCalledTimes(state === 'RUNNING' ? 0 : 1)
+      expect(ipc.startAction).not.toHaveBeenCalled()
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
   it.each([true, false])('稳定运行只轮询轻量状态，确认退出后仅在没有额外确认项时上传 %s', async (safe) => {
     vi.useFakeTimers({toFake:['setInterval','clearInterval']})
     let status: GameSummary['processState'] = 'RUNNING'

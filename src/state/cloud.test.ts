@@ -107,6 +107,10 @@ describe('删除结果待核对', () => {
     expect(store.state.cloudSnapshotsByGame.g1?.map((item) => item.snapshotId)).toEqual(['snap-2'])
     expect((store.state.snapshotsByScope['cloud:binding-1:g1'] as CloudSnapshotInfo[]).map((item) => item.snapshotId)).toEqual(['snap-2'])
     expect(store.state.cloudSnapshotsErrorByGame.g1).toContain('删除结果待核对，已暂停该版本操作')
+    await store.loadCloudSnapshots('g1', true)
+    expect(store.state.cloudSnapshotsByGame.g1?.map(item => item.snapshotId)).toEqual(['snap-1', 'snap-2'])
+    expect(store.state.cloudSnapshotsErrorByGame.g1).toBeNull()
+    expect(store.state.notice).toContain('仍存在')
   })
 
   it('重新列出后确认版本已不存在则解除暂停', async () => {
@@ -137,7 +141,7 @@ describe('删除结果待核对', () => {
     expect(store.state.cloudSnapshotsByGame.g1?.map((item) => item.manifestSha256)).toEqual(['c'.repeat(64)])
   })
 
-  it('云端列表不完整时保留暂停并提示只显示可用版本', async () => {
+  it.each([true, false])('云端列表不完整时保留暂停并提示只显示可用版本，强制刷新：%s', async force => {
     const listCloudSnapshots = vi.fn()
       .mockResolvedValueOnce(listWith([snapshot('snap-1')]))
       .mockResolvedValueOnce(listWith([snapshot('snap-1')], [{ code: 'UNREADABLE', message: '无法读取 snap-3', gameId: 'g1', snapshotId: 'snap-3' }]))
@@ -146,7 +150,7 @@ describe('删除结果待核对', () => {
     await store.loadCloudSnapshots('g1')
     store.markDeleteUnknown(snapshot('snap-1'))
 
-    await store.loadCloudSnapshots('g1')
+    await store.loadCloudSnapshots('g1', force)
     expect(store.state.cloudSnapshotsByGame.g1).toEqual([])
     expect(store.state.cloudSnapshotsErrorByGame.g1).toContain('部分云端版本不完整或无法读取')
     expect(store.state.cloudSnapshotsErrorByGame.g1).toContain('删除结果待核对')
@@ -165,5 +169,17 @@ describe('删除结果待核对', () => {
     expect(listCloudSnapshots).toHaveBeenCalledTimes(2)
     expect(store.state.cloudSnapshotsByGame.g1?.map((item) => item.snapshotId)).toEqual(['snap-1'])
     expect(store.state.cloudSnapshotsErrorByGame.g1).toBeNull()
+  })
+
+  it('只保留当前游戏与当前绑定的版本，混入的其他版本不显示', async () => {
+    const foreign = [
+      { ...snapshot('snap-other-game'), gameId: 'g2' },
+      { ...snapshot('snap-other-binding'), bindingId: 'binding-2' },
+    ]
+    const listCloudSnapshots = vi.fn(async () => listWith([snapshot('snap-1'), ...foreign]))
+    const store = createLibraryStore({ getBootstrap: async () => bootstrap(CONNECTED), getGame: async () => ({ game: DETAIL }), listCloudSnapshots })
+    await store.load()
+    await store.loadCloudSnapshots('g1')
+    expect(store.state.cloudSnapshotsByGame.g1?.map((item) => item.snapshotId)).toEqual(['snap-1'])
   })
 })

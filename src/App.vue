@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, watchEffect } from 'vue'
 import { backupSettingsKey, createBackupSettings } from './state/backupSettings'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import ActionConfirmDialog from './components/ActionConfirmDialog.vue'
@@ -28,7 +28,7 @@ import { actionErrorInfo, cancelErrorMessage, canResumeTask, shouldReplanAfterEr
 import { createLibraryStore } from './state/library'
 import { createTaskStore } from './state/tasks'
 import { checkReceipt, loadReceipts, pendingReceipts, submitPlan } from './state/submission'
-import { applyTheme, persistTheme, readTheme, type AppTheme } from './state/theme'
+import { applyTheme, persistTheme, readTheme, themes, readScreenTheme, readLayout, persistScreenTheme, persistLayout } from './state/theme'
 import { checkForUpdates, type UpdateInfo } from './state/updates'
 import { persistDismissedTaskIds, readDismissedTaskIds } from './state/dismissedTasks'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -36,8 +36,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 const store = createLibraryStore()
 provide(backupSettingsKey, createBackupSettings())
 const { state } = store
-const theme = ref<AppTheme>(readTheme())
-applyTheme(theme.value)
+const theme = ref(readTheme())
+const screenTheme = ref(readScreenTheme())
+const layout = ref(readLayout())
 const dismissedTaskIds = ref<Set<string>>(readDismissedTaskIds())
 const bigPictureOpen = ref(false)
 const settings = ref<HTMLDialogElement | null>(null)
@@ -78,11 +79,10 @@ async function reconcile(gameId: string): Promise<void> {
     checkingReceipt.value = false
   }
 }
-function toggleTheme(): void {
-  theme.value = theme.value === 'dark' ? 'light' : 'dark'
-  applyTheme(theme.value)
-  persistTheme(theme.value)
-}
+watch(theme, persistTheme)
+watch(screenTheme, persistScreenTheme)
+watch(layout, persistLayout)
+watchEffect(() => applyTheme(bigPictureOpen.value ? screenTheme.value : theme.value))
 async function minimizeWindow(): Promise<void> {
   await getCurrentWindow().minimize()
 }
@@ -90,14 +90,52 @@ async function toggleMaximizeWindow(): Promise<void> {
   await getCurrentWindow().toggleMaximize()
 }
 const closePrompt = ref(false)
+const exitDialog = ref<HTMLDialogElement | null>(null)
+let unlistenClose: UnlistenFn | undefined
+let disposed = false
+function needsExitPrompt(): boolean {
+  return Boolean(activeTasks.value.length || busyGames.value.length || unresolved.value.length || pendingExits.value.size ||
+    planBusy.value || confirmBusy.value || deletingCloud.value ||
+    Object.values(state.gamesById).some(game => game.processState !== 'STOPPED'))
+}
+function exitInput(action: string): void {
+  if (!closePrompt.value) return
+  if (action === 'back') closePrompt.value = false
+  else if (action === 'activate') exitDialog.value?.querySelector<HTMLButtonElement>('button:focus')?.click()
+  else if (['left', 'right', 'up', 'down'].includes(action)) {
+    exitDialog.value?.querySelector<HTMLButtonElement>(['left', 'up'].includes(action) ? '.btn-quiet-bordered' : '.btn-primary')?.focus()
+  }
+}
+function exitKey(event: KeyboardEvent): void {
+  if (!closePrompt.value) return
+  event.stopImmediatePropagation()
+  if (event.key === 'Escape' || event.key.startsWith('Arrow')) {
+    event.preventDefault()
+    exitInput(event.key === 'Escape' ? 'back' : event.key.slice(5).toLowerCase())
+  }
+}
+watch(closePrompt, async open => {
+  if (!open) {
+    exitDialog.value?.close?.()
+    return
+  }
+  await nextTick()
+  if (!closePrompt.value) return
+  exitDialog.value?.showModal?.()
+  exitDialog.value?.querySelector('button')?.focus()
+})
 async function closeWindow(confirmed = false): Promise<void> {
-  if (!confirmed && (busyGames.value.length || pendingExits.value.size || planBusy.value || confirmBusy.value || deletingCloud.value ||
-    Object.values(state.gamesById).some(game => game.processState !== 'STOPPED'))) {
+  if (!confirmed && needsExitPrompt()) {
     closePrompt.value = true
     return
   }
   closePrompt.value = false
-  await getCurrentWindow().close()
+  try {
+    if (confirmed) await getCurrentWindow().destroy()
+    else await getCurrentWindow().close()
+  } catch (error) {
+    store.setNotice(`无法关闭窗口：${ipc.errorText(error)}`)
+  }
 }
 
 async function runUpdateCheck(manual = true): Promise<void> {
@@ -239,7 +277,7 @@ const bigPictureGames = computed(() =>
 )
 const bigPictureBlocked = computed(() =>
   Boolean(
-    editor.value ||
+    closePrompt.value || editor.value ||
       unlinkTarget.value ||
       storageOpen.value ||
       deleteGameId.value,
@@ -262,6 +300,23 @@ const busyGames = computed(() => state.gameOrder.filter(id => conflict(id)).map(
 function loadCloud(gameId: string, force = false): void {
   if (!cooldown.value) void store.loadCloudSnapshots(gameId, force)
 }
+
+function cloudVisible(gameId: string): boolean {
+  return localSavesGameId.value === gameId || (!bigPictureOpen.value && state.selectedGameId === gameId)
+}
+const deferredCloud = new Set<string>()
+function refreshVisibleCloud(gameId: string): void {
+  const visible = cloudVisible(gameId) && (state.cloudSnapshotsLoadedByGame[gameId] || state.cloudSnapshotsLoadingByGame[gameId])
+  store.invalidateCloudSnapshots(gameId)
+  if (!visible) return
+  if (cooldown.value) deferredCloud.add(gameId)
+  else loadCloud(gameId)
+}
+watch(cooldown, waiting => {
+  if (waiting) return
+  for (const gameId of deferredCloud) if (cloudVisible(gameId)) loadCloud(gameId)
+  deferredCloud.clear()
+})
 
 const selectedLocalSaves = computed(() => {
   const gameId = state.selectedGameId
@@ -340,9 +395,11 @@ watch(
       const previous = lastTaskStates.get(task.taskId)
       lastTaskStates.set(task.taskId, task.state)
       if (task.state === 'FINISHED' && previous !== 'FINISHED') {
-        if (task.action === 'CLOUD_BACKUP') store.invalidateCloudSnapshots(task.gameId)
+        if (task.action === 'CLOUD_BACKUP' && !task.error) refreshVisibleCloud(task.gameId)
         if (task.action === 'RESTORE_AND_LAUNCH' && task.result?.launchState === 'LAUNCHED') {
-          sessions.add(task.gameId)
+          const game = state.gamesById[task.gameId]
+          if (game && game.processState === 'STOPPED') game.processState = 'UNKNOWN'
+          if (game) sessions.add(task.gameId)
         }
         void refreshAfterTask(task)
         if (
@@ -375,7 +432,7 @@ watch(() => new Map(Object.values(state.gamesById).map(game => [game.gameId, gam
     if (!states.has(id) || states.get(id) === 'RUNNING') pendingExits.value.delete(id)
   }
   for (const [id, status] of states) {
-    if (status === 'RUNNING' && !sessions.has(id)) {
+    if (status === 'RUNNING' && previous.get(id) !== 'RUNNING') {
       sessions.add(id)
       if (bigPictureOpen.value && previous.has(id) && !bigPictureRunningGameId) {
         bigPictureRunningGameId = id
@@ -391,7 +448,8 @@ watch(() => new Map(Object.values(state.gamesById).map(game => [game.gameId, gam
   }
 })
 
-const exitBackupBlocked = computed(() => Boolean(cooldown.value || activeTasks.value.length || unresolved.value.length ||
+const exitBackupBlocked = computed(() => Boolean(cooldown.value || taskActionBusyId.value ||
+  activeTasks.value.some(task => task.action !== 'CLOUD_BACKUP' || !canResumeTask(task)) ||
   planBusy.value || pendingConfirm.value || deletingCloud.value || deleteGameId.value || storageOpen.value))
 
 watchEffect(() => {
@@ -414,6 +472,19 @@ async function restoreWindow(): Promise<void> {
 }
 
 onMounted(async () => {
+  window.addEventListener('keydown', exitKey, true)
+  try {
+    void getCurrentWindow().onCloseRequested(event => {
+      if (!needsExitPrompt() && !closePrompt.value) return
+      event.preventDefault()
+      closePrompt.value = true
+    }).then(stop => {
+      if (disposed) stop()
+      else unlistenClose = stop
+    }).catch(() => store.setNotice('系统关闭确认不可用，请使用窗口关闭按钮'))
+  } catch {
+    store.setNotice('当前环境不支持系统窗口事件')
+  }
   // 先发起事件订阅，再拉取快照；taskStore 按 taskId + seq 合并，缺失序号会重新核对。
   const subscription = listenTaskChanged((event) => {
     void taskStore.applyEvent(event)
@@ -479,6 +550,9 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  unlistenClose?.()
+  window.removeEventListener('keydown', exitKey, true)
   unlistenTasks?.()
   unlistenCooldown?.()
   clearTimeout(cooldownTimer)
@@ -504,7 +578,8 @@ async function reloadLibrary() {
 
 async function maybeAutoBackupAfterExit(gameId: string, session: symbol): Promise<void> {
   const current = () => pendingExits.value.get(gameId) === session
-  const blocked = () => exitBackupBlocked.value || state.gamesById[gameId]?.processState !== 'STOPPED'
+  const blocked = () => exitBackupBlocked.value || state.gamesById[gameId]?.processState !== 'STOPPED' ||
+    activeTasks.value.some(task => task.gameId === gameId) || unresolved.value.some(receipt => receipt.gameId === gameId)
   autoBackupStarting.value.add(gameId)
   try {
     const auto = await ipc.prepareAutoBackup({ gameId })
@@ -624,9 +699,6 @@ async function onLaunch(gameId: string): Promise<boolean> {
 async function openBigPicture(): Promise<void> {
   if (planBusy.value || pendingConfirm.value || localSavesGameId.value) return
   bigPictureOpen.value = true
-  // Dialogs opened from the big-picture scene are styled with the dark theme; restore
-  // the user's saved desktop palette as soon as we leave the scene.
-  applyTheme('dark')
   try {
     await getCurrentWindow().setFullscreen(true)
   } catch {
@@ -638,7 +710,6 @@ async function closeBigPicture(gameId?: string, target?: 'edit' | 'storage'): Pr
   if (gameId && state.selectedGameId !== gameId) void store.selectGame(gameId)
   bigPictureOpen.value = false
   bigPictureRunningGameId = null
-  applyTheme(theme.value)
   try {
     await getCurrentWindow().setFullscreen(false)
   } catch {
@@ -1155,9 +1226,14 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       </section>
     </main>
 
-    <ActionDialog v-if="closePrompt" open title="仍有游戏或任务在运行" confirm-label="仍然退出"
-      description="退出可能中断任务、计时和自动备份。建议最小化窗口。"
-      @cancel="closePrompt = false" @confirm="closeWindow(true)" />
+    <dialog v-if="closePrompt" ref="exitDialog" class="exit-prompt action-dialog" aria-labelledby="exit-title" @cancel.prevent="closePrompt = false">
+      <h2 id="exit-title">仍有游戏或任务在运行</h2>
+      <p>退出可能中断任务、计时和自动备份。建议最小化窗口。</p>
+      <div class="action-dialog-actions">
+        <button class="btn btn-quiet-bordered" type="button" @click="closePrompt = false">取消</button>
+        <button class="btn btn-primary" type="button" @click="closeWindow(true)">仍然退出</button>
+      </div>
+    </dialog>
     <Transition name="toast">
       <div v-if="unresolved[0]" class="toast" role="alert">
         <span>{{ unresolved[0].name }} · {{ unresolved[0].error || '提交结果待核对' }}</span>
@@ -1172,8 +1248,10 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
     <dialog ref="settings" class="desktop-settings" aria-labelledby="settings-title" @click.self="settings?.close()">
       <div>
         <header class="editor-head"><h2 id="settings-title">设置</h2><button type="button" class="icon-button" aria-label="关闭设置" @click="settings?.close()">×</button></header>
-        <div class="settings-row"><UiIcon name="moon" />外观主题
-          <button type="button" class="btn btn-secondary" data-testid="theme-toggle" @click="toggleTheme">切换为{{ theme === 'dark' ? '浅色' : '深色' }}</button>
+        <div class="settings-row"><UiIcon name="moon" />桌面配色
+          <select v-model="theme" class="btn btn-secondary" aria-label="桌面配色" data-testid="theme-toggle">
+            <option v-for="choice in themes" :key="choice.id" :value="choice.id">{{ choice.label }}</option>
+          </select>
         </div>
         <div class="settings-row"><UiIcon name="cloud" />{{ storageLabel }}
           <button type="button" class="btn btn-secondary" @click="settings?.close(); storageOpen = true">管理连接</button>
@@ -1242,6 +1320,10 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
 
     <BigPicture
       v-if="bigPictureOpen"
+      v-model:theme="screenTheme"
+      v-model:layout="layout"
+      :exit-prompt="closePrompt"
+      @exit-input="exitInput"
       :games="bigPictureGames"
       :initial-game-id="state.selectedGameId"
       :version-keys="versionKeys"

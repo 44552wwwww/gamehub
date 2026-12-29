@@ -255,6 +255,27 @@ pub(crate) fn task_busy_error(task_id: &str) -> ApiError {
     .with_task_id(Some(task_id.to_owned()))
 }
 
+fn blocks_action(task: &TaskView, game_id: &str, action: JobAction, options: &Value) -> bool {
+    if task.state == TaskState::Finished {
+        return false;
+    }
+    let independent_backup = action == JobAction::CloudBackup
+        && options.get("automatic").and_then(Value::as_bool) == Some(true)
+        && task.game_id != game_id
+        && task.action == JobAction::CloudBackup.as_str()
+        && matches!(task.state, TaskState::Checking | TaskState::WaitingUser);
+    !independent_backup
+}
+
+fn ensure_worker_idle(store: &JobStore) -> AppResult<()> {
+    if let Some(active) = store.list_tasks()?.into_iter().find(|task| {
+        matches!(task.state, TaskState::Accepted | TaskState::Running | TaskState::RollingBack)
+    }) {
+        return Err(task_busy_error(&active.task_id));
+    }
+    Ok(())
+}
+
 fn display_size(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");
@@ -1213,7 +1234,7 @@ impl AppService {
         if let Some(active) = store
             .list_tasks()?
             .into_iter()
-            .find(|task| task.state != TaskState::Finished)
+            .find(|task| blocks_action(task, &game_id, action, &options))
         {
             return Err(task_busy_error(&active.task_id));
         }
@@ -1541,7 +1562,7 @@ impl AppService {
             if let Some(active) = store
                 .list_tasks()?
                 .into_iter()
-                .find(|task| task.state != TaskState::Finished)
+                .find(|task| blocks_action(task, &plan.game_id, plan.action, &plan.options))
             {
                 return Err(task_busy_error(&active.task_id));
             }
@@ -1689,7 +1710,10 @@ impl AppService {
         let store = self.job_store()?;
         let log = store.get_task_log(&input.task_id)?;
         match log.task.state {
-            TaskState::Checking | TaskState::WaitingUser => Ok(log.task),
+            TaskState::Checking | TaskState::WaitingUser => {
+                ensure_worker_idle(&store)?;
+                Ok(log.task)
+            }
             TaskState::Finished => Err(api_error(
                 jobs::ERR_TASK_STATE_CONFLICT,
                 "任务已经结束，无需恢复核对",
@@ -1834,7 +1858,10 @@ pub fn resume_action_task(
     task_id: &str,
     emit: &mut dyn FnMut(TaskChangedEvent),
 ) {
-    let store = match lock_service(service).and_then(|guard| guard.job_store()) {
+    let Ok(guard) = lock_service(service) else {
+        return;
+    };
+    let store = match guard.job_store() {
         Ok(store) => store,
         Err(_) => return,
     };
@@ -1845,11 +1872,14 @@ pub fn resume_action_task(
     if !matches!(log.task.state, TaskState::Checking | TaskState::WaitingUser) {
         return;
     }
-    // 原子认领：并发 resumeTask 只有一个能把保守状态切到 RUNNING，其余直接退出。
-    match store.transition_state(task_id, TaskState::Running, Utc::now()) {
-        Ok(event) => emit(event),
-        Err(_) => return,
+    if ensure_worker_idle(&store).is_err() {
+        return;
     }
+    let Ok(event) = store.transition_state(task_id, TaskState::Running, Utc::now()) else {
+        return;
+    };
+    drop(guard);
+    emit(event);
     let result = (|| -> AppResult<()> {
         // 旧 OFFLOAD 任务绝不进入通用核对/执行链（那里会读 OFFLOAD 步骤并可能走向删除）。
         // 直接安全失败：不调用删除、不重发上传、不改动本地存档或云端对象。
@@ -4859,6 +4889,32 @@ mod tests {
     use crate::jobs::CreatePlanInput;
     use crate::models::{LibraryFile, StoredAppearance, StoredGame, SCHEMA_VERSION};
     use tempfile::TempDir;
+
+    #[test]
+    fn automatic_backup_only_bypasses_another_games_pending_upload() {
+        let mut task = TaskView {
+            task_id: "pending".into(), game_id: "other".into(), request_id: "original".into(),
+            binding_id: None, snapshot_id: None, action: "CLOUD_BACKUP".into(),
+            state: TaskState::WaitingUser, seq: 1, progress: None, error: None, result: None,
+        };
+        let automatic = json!({"automatic": true});
+        for state in [TaskState::Checking, TaskState::WaitingUser] {
+            task.state = state;
+            assert!(!blocks_action(&task, "game", JobAction::CloudBackup, &automatic));
+            assert!(blocks_action(&task, "other", JobAction::CloudBackup, &automatic));
+            assert!(blocks_action(&task, "game", JobAction::CloudBackup, &json!({})));
+            assert!(blocks_action(&task, "game", JobAction::DeleteGame, &automatic));
+        }
+        for state in [TaskState::Accepted, TaskState::Running, TaskState::RollingBack] {
+            task.state = state;
+            assert!(blocks_action(&task, "game", JobAction::CloudBackup, &automatic));
+        }
+        task.action = "DELETE_GAME".into();
+        task.state = TaskState::WaitingUser;
+        assert!(blocks_action(&task, "game", JobAction::CloudBackup, &automatic));
+        task.state = TaskState::Finished;
+        assert!(!blocks_action(&task, "game", JobAction::CloudBackup, &automatic));
+    }
 
     struct Fixture {
         _tmp: TempDir,

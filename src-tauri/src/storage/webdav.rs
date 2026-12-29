@@ -652,6 +652,14 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
     /// 有界缓冲 GET：只读取 `max_len` 字节以内的对象，超限立即失败，不把整个
     /// 大对象读进内存。用于 manifest 这类有硬上限的小对象；成功返回原始字节。
     pub fn get_bounded(&mut self, path: &ScopedPath, max_len: u64) -> StorageResult<Vec<u8>> {
+        self.get_bounded_with_etag(path, max_len).map(|(bytes, _)| bytes)
+    }
+
+    pub(crate) fn get_bounded_with_etag(
+        &mut self,
+        path: &ScopedPath,
+        max_len: u64,
+    ) -> StorageResult<(Vec<u8>, Option<String>)> {
         self.check_scoped(path)?;
         let request = self.build_get_request(path.full_path());
         let mut retry_index: u32 = 0;
@@ -687,7 +695,7 @@ impl<T: Transport, C: CredentialSource, K: RetryClock> WebDavProvider<T, C, K> {
                                 .with_status(status));
                             }
                         }
-                        return Ok(sink.bytes);
+                        return Ok((sink.bytes, head.header("etag").map(str::to_owned)));
                     }
                     if status == 401 {
                         self.credentials.invalidate();

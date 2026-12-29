@@ -308,15 +308,19 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
         const excluded = new Set<string>()
         for (const [key, original] of pendingDeletes) {
           if (original.bindingId !== result.bindingId || original.gameId !== gameId) continue
-          const found = result.snapshots.find(item => item.snapshotId === original.snapshotId)
+          const found = result.snapshots.find(item => item.snapshotId === original.snapshotId &&
+            item.gameId === gameId && item.bindingId === original.bindingId)
           if ((!found && !incomplete) || (found && found.manifestSha256 !== original.manifestSha256)) {
             pendingDeletes.delete(key)
+          } else if (found && !incomplete && force) {
+            pendingDeletes.delete(key)
+            setNotice(`${original.gameName} · 刷新后该云端版本仍存在，未重复删除`)
           } else {
             excluded.add(original.snapshotId)
           }
         }
         if (excluded.size) messages.push('删除结果待核对，已暂停该版本操作，请稍后刷新。')
-        const available = result.snapshots.filter(item => !excluded.has(item.snapshotId))
+        const available = result.snapshots.filter(item => item.gameId === gameId && item.bindingId === result.bindingId && !excluded.has(item.snapshotId))
         state.cloudSnapshotsErrorByGame[gameId] = messages.join(' ') || null
         cloudFetchedAt.set(gameId, Date.now())
         state.cloudSnapshotsByGame[gameId] = available

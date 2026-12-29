@@ -43,6 +43,13 @@ try {
         if (command === 'plugin:event|listen' && event === 'cloudCooldown') {
           window.cooldown = payload => callbacks.get(handler)({ event, payload })
         }
+        if (command === 'plugin:event|listen' && event === 'gamepadInput') {
+          window.sendPad = action => callbacks.get(handler)({ event, payload: { action, name: 'Xbox' } })
+        }
+        if (command === 'plugin:event|listen' && event === 'tauri://close-requested') {
+          window.requestClose = () => callbacks.get(handler)({ event, payload: null })
+        }
+        if (command === 'plugin:window|destroy') window.calls.push({ command, input })
         if (command.startsWith('plugin:')) return 1
         window.calls.push({ command, input })
         const game = games.find(g => g.gameId === input?.gameId)
@@ -146,7 +153,10 @@ try {
   }
   await click('.bp-all')
   await click('.bp-return')
-  await click('.bp-more')
+  assert.equal(await el('.bp-actions button').count(), 2)
+  await click('.bp-actions [aria-label="大屏外观"]')
+  await click('.bp-return')
+  await click(hint('更多选项'))
   await click(option('关闭界面音效'))
   await click(option('开启界面音效'))
   await click('.bp-return')
@@ -346,6 +356,72 @@ try {
     await click('.bp-tools-toggle')
     await click('.bp-close-page')
   }
+  await page.setViewportSize({ width: 1280, height: 720 })
+  const pad = async action => {
+    await page.evaluate(value => window.sendPad(value), action)
+    await page.waitForTimeout(40)
+  }
+  await open('waiting')
+  await pad('up')
+  await el('.bp-appearance:focus').waitFor()
+  await page.evaluate(() => window.requestClose())
+  await el('.exit-prompt[open] .btn-quiet-bordered:focus').waitFor()
+  await pad('back')
+  await el('.bp-appearance:focus').waitFor()
+  assert.equal((await calls('plugin:window|destroy')).length, 0)
+  await page.evaluate(() => window.requestClose())
+  await pad('right')
+  await pad('activate')
+  assert.equal((await calls('plugin:window|destroy')).length, 1)
+  assert.equal((await calls('launch_game')).length, 0)
+  await open()
+  await pad('edit')
+  await pad('activate')
+  for (const layout of ['cinema', 'focus', 'cards']) {
+    await click(`[data-layout-option="${layout}"]`)
+    for (const theme of ['dark', 'light', 'paper']) {
+      await click(`[data-theme-option="${theme}"]`)
+      assert.equal(await el('.big-picture').getAttribute('data-layout'), layout)
+      assert.equal(await el('.big-picture').getAttribute('data-skin'), theme)
+      assert.equal(await el('.bp-nav button').count(), 3)
+      await el('.bp-game-card.is-active img').waitFor()
+      assert.equal(await el('.big-picture img').evaluateAll(images => images.every(image => {
+        for (let node = image; node; node = node.parentElement) {
+          if (/grayscale|saturate|sepia/.test(getComputedStyle(node).filter)) return false
+        }
+        return true
+      })), true)
+    }
+  }
+  await open()
+  assert.equal(await el('.big-picture').getAttribute('data-layout'), 'cards')
+  assert.equal(await el('.big-picture').getAttribute('data-skin'), 'paper')
+  await pad('right')
+  await pad('down')
+  assert.equal(await el('.bp-quick button:focus').innerText(), '全部游戏')
+  assert.equal(await el('.bp-quick button').count(), 4)
+  await pad('edit')
+  await el('[data-appearance]').waitFor()
+  await pad('back')
+  assert.equal(await el('.bp-quick button:focus').innerText(), '全部游戏')
+  await pad('left')
+  await pad('activate')
+  await el('[data-theme-option=paper]').waitFor()
+  await pad('back')
+  assert.equal(await el('.bp-quick button:focus').innerText(), '大屏外观')
+  await pad('up')
+  await active(1)
+  assert.equal((await calls('launch_game')).length, 0)
+  await pad('back')
+  await pad('down')
+  await pad('activate')
+  await el('.big-picture').waitFor({ state: 'detached' })
+  await click('.settings-button')
+  await el('[data-testid=theme-toggle]').selectOption('light')
+  await page.reload()
+  assert.equal(await el('html').getAttribute('data-palette'), 'light')
+  await click('[data-testid=open-big-picture]')
+  assert.equal(await el('.big-picture').getAttribute('data-skin'), 'paper')
   assert.deepEqual(errors, [])
   console.log('Waiting, loading, offline, retry, empty, long lists at four sizes OK. Total clicks:', clicks)
 } finally {

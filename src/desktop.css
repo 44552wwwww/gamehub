@@ -27,9 +27,22 @@ html[data-theme="light"] {
   --sidebar: #f8fafd;
   --panel-2: #fff;
   --panel-3: #dfebf3;
-  --green: #08745e;
-  --mint-soft: #0c967e17;
+  --green: #007e88;
+  --mint-soft: #00bac41a;
 }
+html[data-palette="light"] .btn.btn-primary { background: #db3043; color: white; }
+html[data-palette="light"] .brand-mark { color: #00aabb; }
+html[data-palette="paper"] {
+  --bg: #faf8f1; --toolbar: #fffef9; --sidebar: #fffdf6; --panel: #fffef9;
+  --panel-2: #fffdf7; --panel-3: #edeae1; --green: #232220; --blue: #292826;
+  --text: #21201e; --muted: #55534d; --line: #27251f44; --mint-soft: #27251f11;
+}
+html[data-palette="paper"] .btn:not(.btn-quiet) {
+  border: 1.5px solid currentColor; border-radius: 10px 6px 12px 7px / 6px 10px 7px 12px;
+  box-shadow: 2px 2px #242320;
+}
+html[data-palette="paper"] .btn.btn-primary { background: #22211e; color: #fffef9; border-color: #22211e; }
+.settings-row select.btn { color: var(--text); background: var(--panel-2); padding-right: .5em; }
 html[data-theme] .app-shell, .workspace { background: var(--bg); color: var(--text); }
 html[data-theme] .topbar {
   flex: 0 0 clamp(52px, 7.85vh, 88px);
@@ -127,6 +140,10 @@ html[data-theme] .modal-backdrop > section, .desktop-settings, html[data-theme] 
 .settings-row { display: flex; align-items: center; gap: 12px; padding: 18px 0; border-bottom: 1px solid var(--line); margin: 0 24px; font-size: 14px; }
 .settings-row .btn { margin-left: auto; }
 .settings-row svg { color: var(--muted); }
+dialog.exit-prompt:not([open]) { display: none; }
+dialog.exit-prompt[open] { margin: auto; color: var(--text); background: var(--panel); }
+.exit-prompt::backdrop { background: #020713ab; backdrop-filter: blur(8px); }
+.exit-prompt button:focus { outline: 3px solid var(--green); outline-offset: 3px; }
 .editor-modal { width: min(760px, 92vw); }
 .editor-modal .editor-head { padding-bottom: 12px; border-bottom: 0; }
 .editor-modal .editor-section + .editor-section { border-color: var(--line); padding-top: 15px; }

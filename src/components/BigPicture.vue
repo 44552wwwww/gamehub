@@ -21,6 +21,11 @@ import BigPictureConfirm from './BigPictureConfirm.vue'
 import AutoBackupToggle from './AutoBackupToggle.vue'
 import TaskStrip from './TaskStrip.vue'
 import { useBigPictureArt, type BigPictureGame } from './useBigPictureArt'
+import { layouts, themes, type ScreenLayout, type AppTheme } from '../state/theme'
+import PaperDoodles from './PaperDoodles.vue'
+
+const theme = defineModel<AppTheme>('theme', { default: 'dark' })
+const layout = defineModel<ScreenLayout>('layout', { default: 'cinema' })
 
 interface SavesView {
   snapshots: SnapshotInfo[]
@@ -39,6 +44,7 @@ const props = defineProps<{
   initialGameId?: string | null
   versionKeys?: Map<string, string>
   blocked?: boolean
+  exitPrompt?: boolean
   tasks?: TaskView[]
   localSavesGame?: BigPictureGame | null
   localSavesView?: SavesView | null
@@ -64,6 +70,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  exitInput: [action: string]
   close: [gameId?: string, target?: 'edit' | 'storage']
   reconcile: [gameId: string]
   retryLaunch: [taskId: string, gameId: string]
@@ -130,7 +137,13 @@ const versionKeys = props.versionKeys ?? new Map<string, string>()
 let fromDetail = false
 const initialTab = ref<'local' | 'cloud'>('local')
 const home = ref<HTMLElement | null>(null)
-const panel = ref<'全部游戏' | '游戏记录' | '游戏详情' | '更多选项' | '后台任务' | '返回桌面模式？' | null>(null)
+const quickActions = ['全部游戏', '游戏详情', '存档管理', '大屏外观'] as const
+const quickIcons = ['grid', 'info', 'cloud', 'palette'] as const
+const panel = ref<Exclude<typeof quickActions[number], '存档管理'> | '更多选项' | '游戏记录' | '后台任务' | '返回桌面模式？' | null>(null)
+const actionIndex = ref(-1)
+const cards = computed(() => layout.value === 'cards')
+let appearanceFromMore = false
+watch(layout, () => { actionIndex.value = -1 })
 const currentPage = computed(() => page.value === 'saves' ? 2 : panel.value === '游戏记录' ? 1 : 0)
 const modalOpen = computed(() => Boolean((panel.value && panel.value !== '游戏记录') || props.pendingConfirm || savesRef.value?.modal))
 let returnToRecords = false
@@ -140,7 +153,6 @@ const records = computed(() => games.value
   .filter(game => game.lastPlayedAt || game.playtimeSeconds)
   .sort((a, b) => (b.playtimeSeconds ?? 0) - (a.playtimeSeconds ?? 0)))
 const totalSeconds = computed(() => records.value.reduce((total, game) => total + (game.playtimeSeconds ?? 0), 0))
-const longest = computed(() => records.value[0]?.playtimeSeconds || 1)
 function focusPanelButton(button?: HTMLElement | null): void {
   if (!button) return
   button.focus({ preventScroll: true })
@@ -326,6 +338,7 @@ function toggleMuted(): void {
 }
 
 function choose(game: BigPictureGame): void {
+  actionIndex.value = -1
   selectedId.value = game.gameId
   panel.value = null
   nextTick(() => home.value?.focus({ preventScroll: true }))
@@ -390,17 +403,57 @@ function shortcut(action: string): boolean {
 }
 
 function showPanel(title: typeof panel.value): void {
+  const backToMore = !title && panel.value === '大屏外观' && appearanceFromMore
+  if (title === '大屏外观') appearanceFromMore = panel.value === '更多选项'
+  if (backToMore) title = '更多选项'
   const restoring = !title && panel.value === '后台任务' && returnToRecords
   if (restoring) title = '游戏记录'
   panel.value = title
   sound(title ? 'confirm' : 'back')
   nextTick(() => {
-    if (!title) home.value?.focus({ preventScroll: true })
+    if (!title) focusHome()
+    else if (backToMore) focusPanelButton(panelBody.value?.querySelector('[data-appearance]'))
     else focusPanelButton((restoring ? Array.from(panelBody.value?.querySelectorAll<HTMLElement>('[data-record]') ?? [])
       .find(button => button.dataset.record === focusedRecord) : null)
       ?? panelBody.value?.querySelector<HTMLElement>('button[aria-current="true"]')
       ?? panelBody.value?.querySelector<HTMLElement>('button:not(:disabled)'))
   })
+}
+
+function focusHome(index = actionIndex.value): void {
+  const button = home.value?.querySelector<HTMLButtonElement>(`[data-action="${index}"]:enabled`)
+  actionIndex.value = button ? index : -1
+  const target = button ?? home.value
+  target?.focus({ preventScroll: true })
+}
+
+function runQuick(index: number): void {
+  const choice = quickActions[index]
+  if (!choice) return
+  actionIndex.value = index
+  if (choice === '存档管理') openSaves()
+  else showPanel(choice)
+}
+
+function moveHome(action: string): boolean {
+  const enter = layout.value === 'cinema' ? 'up' : 'down'
+  const index = actionIndex.value
+  if (index < 0) {
+    if (action !== enter) return false
+    focusHome(!cards.value && !primary.value.enabled ? 1 : 0)
+  } else if (action === 'activate') {
+    home.value?.querySelector<HTMLButtonElement>(`[data-action="${index}"]`)?.click()
+    return true
+  } else if (action === 'left' || action === 'right') {
+    const first = !cards.value && !primary.value.enabled ? 1 : 0
+    const count = (cards.value ? quickActions.length : 2) - first
+    focusHome(first + (index - first + count + (action === 'left' ? -1 : 1)) % count)
+  } else if (action === 'back' || action === 'down' || action === 'up') {
+    if (action === enter) return true
+    focusHome(-1)
+  } else return false
+  sound('move')
+  return true
 }
 
 function cycleFocus(container: HTMLElement | null, step: number): void {
@@ -424,7 +477,9 @@ function handleHome(action: string): void {
     }
     return
   }
-  if (!selected.value && (action === 'activate' || action === 'back')) close()
+  if (selected.value && moveHome(action)) return
+  if (!selected.value && action === 'edit') showPanel('大屏外观')
+  else if (!selected.value && (action === 'activate' || action === 'back')) close()
   else if (action === 'activate') runPrimary()
   else if (action === 'back') showPanel('返回桌面模式？')
   else if (!selected.value) return
@@ -432,7 +487,7 @@ function handleHome(action: string): void {
   else if (action === 'edit') showPanel('更多选项')
   else if (action === 'select') showPanel('全部游戏')
   else if (action === 'up') showPanel('全部游戏')
-  else if (action === 'down' && selected.value) showPanel('游戏详情')
+  else if (action === 'down') showPanel('游戏详情')
   else if (action === 'left') move(-1)
   else if (action === 'right') move(1)
 }
@@ -445,7 +500,7 @@ function closeSaves(restoreDetail = true): void {
   if (restoreDetail && fromDetail) {
     showPanel('游戏详情')
     nextTick(() => focusPanelButton(panelBody.value?.querySelector('[data-open-saves]')))
-  } else nextTick(() => home.value?.focus())
+  } else nextTick(() => focusHome())
 }
 
 function close(target?: 'edit' | 'storage'): void {
@@ -522,6 +577,7 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
     return
   }
   if (name) gamepadName.value = name
+  if (props.exitPrompt && !document.hidden && document.hasFocus()) return emit('exitInput', action)
   if (props.blocked) return
   // While a game owns the controller, the launcher must not react to its ordinary
   // buttons (only connection state above remains live).
@@ -649,13 +705,16 @@ function taskStatus(task: TaskView): string {
 
 <template>
   <Teleport to="body">
-    <div class="big-picture" :class="{ 'is-saves': page === 'saves', 'is-playing': gameRunning }" role="dialog" aria-modal="true" aria-label="GameHub 大屏模式">
+    <div class="big-picture" :data-layout="layout" :data-skin="theme"
+      :class="{ 'is-saves': page === 'saves', 'is-playing': gameRunning, 'has-action': actionIndex >= 0 }"
+      role="dialog" aria-modal="true" aria-label="GameHub 大屏模式">
       <Transition name="bp-bg">
         <div :key="backdrop.url" class="bp-backdrop" aria-hidden="true">
           <img v-if="backdrop.url" :src="backdrop.url" :style="{ objectPosition: backdrop.position }" alt="" draggable="false" />
         </div>
       </Transition>
       <div class="bp-vignette"></div>
+      <PaperDoodles v-if="theme === 'paper' && cards && page === 'home' && selected" />
 
         <header class="bp-header" :inert="modalOpen || locked">
           <div class="bp-brand">
@@ -686,7 +745,7 @@ function taskStatus(task: TaskView): string {
       <div v-if="page === 'home'" ref="home" class="bp-home" tabindex="-1" :inert="Boolean(panel || pendingConfirm)">
         <main v-if="selected" class="bp-main">
           <div :key="selected.gameId" class="bp-identity" aria-live="polite">
-            <template v-if="logo">
+            <template v-if="logo && !cards">
               <img class="bp-logo" :src="logo" alt="" draggable="false" />
               <h1 class="bp-caption"><span>{{ selected.name }}</span></h1>
             </template>
@@ -700,16 +759,17 @@ function taskStatus(task: TaskView): string {
               {{ cloudLabel(selected) }}
             </span>
           </p>
-          <div class="bp-actions">
-            <button class="bp-action" type="button" :disabled="!primary.enabled" @click="runPrimary">
+          <div v-if="!cards" class="bp-actions">
+            <button class="bp-action" data-action="0" type="button" :disabled="!primary.enabled" @click="runPrimary">
               <i v-if="primary.enabled" class="bp-key" aria-hidden="true">{{ glyphs.a }}</i>{{ primary.label }}
             </button>
-            <button class="bp-more" type="button" aria-label="更多选项" @click="showPanel('更多选项')">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3" /></svg>
-            </button>
+            <button class="bp-appearance" data-action="1" type="button" title="大屏外观" aria-label="大屏外观" @click="showPanel('大屏外观')"><UiIcon name="palette" /></button>
           </div>
         </main>
-        <main v-else class="bp-main"><h1 class="bp-title">游戏库是空的</h1><button class="bp-action" type="button" @click="close()">返回桌面模式</button></main>
+        <main v-else class="bp-main bp-empty"><h1 class="bp-title">游戏库是空的</h1>
+          <button class="bp-action" type="button" @click="close()">返回桌面模式</button>
+          <button type="button" @click="showPanel('大屏外观')"><i class="bp-key">{{ glyphs.y }}</i>大屏外观</button>
+        </main>
 
         <div v-if="panel !== '后台任务' && unresolved?.[0]" class="bp-taskbar" role="status"><span>{{ unresolved[0].name }}</span>按 {{ glyphs.menu }} 核对结果</div>
         <div v-else-if="panel !== '后台任务' && focusedTask" class="bp-taskbar" role="status">
@@ -719,7 +779,7 @@ function taskStatus(task: TaskView): string {
         <div v-else-if="cloudWait" class="bp-taskbar" role="status">{{ cloudWait }}</div>
         <div v-else-if="noticeText" class="bp-taskbar" role="status"><span>{{ noticeText }}</span></div>
         <footer v-if="selected" class="bp-footer">
-          <div class="bp-rail-head">
+          <div v-if="layout === 'cinema'" class="bp-rail-head">
             <h2>{{ railTitle }}</h2>
             <button class="bp-all" type="button" @click="showPanel('全部游戏')">全部游戏<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></button>
           </div>
@@ -734,12 +794,30 @@ function taskStatus(task: TaskView): string {
               <span v-else class="bp-cover-fallback">{{ game.name }}</span>
               <span v-if="game.processState === 'RUNNING'" class="bp-live" aria-label="正在游戏"></span>
             </button>
+            <button v-if="layout === 'focus'" class="bp-all" type="button" aria-label="全部游戏" @click="showPanel('全部游戏')"><UiIcon name="grid" /></button>
+          </div>
+          <div v-if="cards" class="bp-quick">
+            <button v-for="(choice, index) in quickActions" :key="choice" type="button" :data-action="index"
+              :class="{ 'is-focused': actionIndex === index }" @click="runQuick(index)">
+              <span><UiIcon :name="quickIcons[index]!" /></span>{{ choice }}
+            </button>
           </div>
           <div class="bp-hints">
-            <button type="button" @click="showPanel('游戏详情')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7" /></svg>游戏详情</button>
+            <template v-if="actionIndex >= 0">
+              <span>← →　选择操作</span>
+              <button type="button" @click="showPanel('更多选项')"><i class="bp-key">{{ glyphs.y }}</i>更多选项</button>
+              <button type="button" @click="focusHome(-1)"><i class="bp-key">{{ glyphs.b }}</i>返回游戏</button>
+              <button type="button" @click="moveHome('activate')"><i class="bp-key">{{ glyphs.a }}</i>确认</button>
+            </template>
+            <template v-else>
+            <button v-if="cards" type="button" @click="focusHome(0)">← →　选择游戏　　↓　快捷操作</button>
+            <button v-else-if="layout === 'focus'" type="button" @click="moveHome('down')">↓　快捷操作</button>
+            <button v-else type="button" @click="showPanel('游戏详情')">↓ 游戏详情</button>
             <button type="button" @click="openSaves()"><i class="bp-key">{{ glyphs.x }}</i>管理存档</button>
             <button type="button" @click="showPanel('更多选项')"><i class="bp-key">{{ glyphs.y }}</i>更多选项</button>
             <button type="button" @click="showPanel('返回桌面模式？')"><i class="bp-key">{{ glyphs.b }}</i>退出大屏</button>
+            <button v-if="cards" type="button" :disabled="!primary.enabled" @click="runPrimary"><i class="bp-key">{{ glyphs.a }}</i>{{ primary.label }}</button>
+            </template>
           </div>
         </footer>
       </div>
@@ -755,6 +833,18 @@ function taskStatus(task: TaskView): string {
           <template v-if="panel === '返回桌面模式？'">
             <button type="button" @click="showPanel(null)">留在大屏</button>
             <button type="button" @click="close()">返回桌面模式</button>
+          </template>
+          <template v-else-if="panel === '大屏外观'">
+            <h3>主页布局</h3>
+            <button v-for="choice in layouts" :key="choice.id" type="button" :data-layout-option="choice.id"
+              :aria-current="layout === choice.id" @click="layout = choice.id">
+              <UiIcon :name="choice.id === 'cards' ? 'grid' : 'screen'" />{{ choice.label }}<span>{{ layout === choice.id ? '✓' : '' }}</span>
+            </button>
+            <h3>大屏配色</h3>
+            <button v-for="choice in themes" :key="choice.id" type="button" :aria-pressed="theme === choice.id"
+              :data-theme-option="choice.id" @click="theme = choice.id">
+              <i class="bp-swatch"></i>{{ choice.label }}<span>{{ theme === choice.id ? '✓' : '' }}</span>
+            </button>
           </template>
           <template v-else-if="panel === '后台任务'">
             <p v-if="!tasks?.length && !unresolved?.length">暂无任务</p>
@@ -785,7 +875,6 @@ function taskStatus(task: TaskView): string {
                   <small v-if="panel === '游戏记录'">{{ formatPlaytime(game.playtimeSeconds) }}</small>
                   <svg v-else-if="game.gameId === selected?.gameId" viewBox="0 0 24 24" aria-label="当前游戏"><path d="m5 12 5 5L20 7" /></svg>
                 </span>
-                <span v-if="panel === '游戏记录'" class="bp-bar" aria-hidden="true"><i :style="{ transform: `scaleX(${(game.playtimeSeconds ?? 0) / longest})` }"></i></span>
                 <small v-if="game.lastPlayedAt">上次游玩　{{ lastPlayedText(game.lastPlayedAt) }}</small>
               </span>
             </button>
@@ -806,6 +895,8 @@ function taskStatus(task: TaskView): string {
               <button type="button" data-open-saves @click="openSaves()">管理存档<UiIcon name="drive" /></button>
             </template>
             <template v-else>
+              <button type="button" data-appearance @click="showPanel('大屏外观')">大屏外观<UiIcon name="palette" /></button>
+              <button type="button" @click="showPanel('游戏详情')">游戏详情<UiIcon name="info" /></button>
               <AutoBackupToggle v-if="selected.saveState !== 'NOT_CONFIGURED'" :game-id="selected.gameId" :connected="cloudConnected" controller />
               <button type="button" @click="toggleMuted">{{ muted ? '开启界面音效' : '关闭界面音效' }}<UiIcon :name="muted ? 'muted' : 'sound'" /></button>
               <button v-if="!cloudConnected" type="button" @click="close('storage')">返回桌面连接网盘</button>
@@ -957,11 +1048,11 @@ function taskStatus(task: TaskView): string {
 .bp-subtitle svg { width: 1em; height: 1em; }
 .bp-subtitle span:last-child svg { color: #bceede; width: 1.23em; height: 1.23em; }
 .bp-actions { gap: calc(21 * var(--u)); margin-top: calc(38 * var(--u)); }
-.bp-home .bp-action, .bp-home .bp-more { height: calc(82 * var(--u)); border-radius: calc(42 * var(--u)); box-shadow: 0 6px 24px #0003; text-shadow: none; }
+.bp-home .bp-action, .bp-home .bp-appearance { height: calc(82 * var(--u)); border-radius: calc(42 * var(--u)); box-shadow: 0 6px 24px #0003; text-shadow: none; }
 .bp-home .bp-action { min-width: calc(279 * var(--u)); gap: calc(17 * var(--u)); color: #101319; background: var(--mint); font-size: calc(29 * var(--u)); font-weight: 650; }
-.bp-home .bp-more { width: calc(82 * var(--u)); font-size: calc(31 * var(--u)); background: #ffffff1c; border: 1px solid #ffffff26; backdrop-filter: blur(14px); }
+.bp-home .bp-appearance { width: calc(82 * var(--u)); font-size: calc(31 * var(--u)); background: #ffffff1c; border: 1px solid #ffffff26; backdrop-filter: blur(14px); }
 .bp-home .bp-action:enabled:hover { background: #cafff0; color: #081512; transform: scale(1.04); }
-.bp-home .bp-more:hover { background: #ffffff30; transform: scale(1.06); }
+.bp-home .bp-appearance:hover { background: #ffffff30; transform: scale(1.06); }
 .bp-key { display: inline-grid; width: calc(33 * var(--u)); height: calc(33 * var(--u)); place-items: center; border-radius: 50%; color: #11151a; background: #f2f6fa; font-size: calc(18 * var(--u)); line-height: 1; font-weight: 700; font-style: normal; text-shadow: none; }
 .bp-action .bp-key { background: #101216; color: white; }
 
@@ -1026,7 +1117,6 @@ function taskStatus(task: TaskView): string {
 .bp-task :deep(.task-strip-row *) { font-size: inherit; }
 .bp-task :deep(button:focus) { outline: 2px solid var(--mint); }
 .bp-chart { width: min(88vw, calc(1040 * var(--u))); }
-.bp-chart .bp-bar { height: .52em; margin: .1em 0; }
 .bp-chart .bp-thumb { width: 6em; height: 3.6em; }
 .bp-chart .bp-library-line small { font-variant-numeric: tabular-nums; color: var(--mint); opacity: 1; }
 .bp-panel .bp-library-item { gap: .9em; padding: .7em; }
@@ -1038,8 +1128,6 @@ function taskStatus(task: TaskView): string {
 .bp-library-line strong { min-width: 0; font-weight: 590; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bp-library-line svg { flex-shrink: 0; }
 .bp-library-copy > small { font-size: .75em; color: #c2cedc; }
-.bp-bar, .bp-bar i { display: block; height: .38em; background: #ffffff1c; border-radius: 1em; overflow: hidden; }
-.bp-bar i { transform-origin: left; background: linear-gradient(90deg, #4ec6b1, var(--mint)); }
 .bp-no-play { padding: 1.8em .8em; line-height: 1.75; }
 .bp-game-summary { display: flex; align-items: center; gap: .9em; padding: .5em; overflow-wrap: anywhere; font-size: 1.08em; }
 .bp-game-summary img { width: 5.6em; aspect-ratio: 1.95; object-fit: cover; border-radius: .4em; }
@@ -1066,3 +1154,4 @@ function taskStatus(task: TaskView): string {
   .big-picture *, .big-picture *::after { transition: none !important; animation: none !important; }
 }
 </style>
+<style src="./bigPictureAppearance.css"></style>

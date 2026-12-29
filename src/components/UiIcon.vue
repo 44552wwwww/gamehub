@@ -1,5 +1,8 @@
 ﻿<script setup lang="ts">
 const paths = {
+  grid: 'M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3Zm11 0h7v7h-7Z',
+  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 11v6m0-10v.5',
+  palette: 'M12 2a10 10 0 1 0 0 20c4 0-1-6 4-6h2a4 4 0 0 0 4-4A10 10 0 0 0 12 2ZM6 12v.3M9 7v.3M14 6v.3M18 10v.3',
   sound: 'M3 9v6h4l5 4V5L7 9ZM16 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12',
   muted: 'M3 9v6h4l5 4V5L7 9Zm13 1 5 5m0-5-5 5',
   play: 'M6 4v16l13-8Z',
