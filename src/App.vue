@@ -32,8 +32,10 @@ import { applyTheme, persistTheme, readTheme, themes, readScreenTheme, readLayou
 import { checkForUpdates, type UpdateInfo } from './state/updates'
 import { persistDismissedTaskIds, readDismissedTaskIds } from './state/dismissedTasks'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { provideArtCache } from './components/useBigPictureArt'
 
 const store = createLibraryStore()
+const artCache = provideArtCache()
 provide(backupSettingsKey, createBackupSettings())
 const { state } = store
 const theme = ref(readTheme())
@@ -236,6 +238,12 @@ const selectedGame = computed<GameSummary | null>(() =>
 const selectedDetail = computed<GameDetailModel | null>(() =>
   state.selectedGameId ? (state.detailsById[state.selectedGameId] ?? null) : null,
 )
+const displayedGame = computed(() => selectedDetail.value ??
+  (state.detailLoadingId === state.selectedGameId ? selectedGame.value : null))
+const detailPane = ref<HTMLElement | null>(null)
+watch(() => state.selectedGameId, () => {
+  if (detailPane.value) detailPane.value.scrollTop = 0
+})
 const allTasks = computed<TaskView[]>(() =>
   Object.values(taskStore.state.tasksById).filter(
     (task) => task.state !== 'FINISHED' || !dismissedTaskIds.value.has(task.taskId),
@@ -257,6 +265,7 @@ const bigPictureGames = computed(() =>
       const detail = state.detailsById[gameId]
       return {
         gameId,
+        revision: summary.revision,
         name: summary.name,
         iconUrl: summary.iconUrl,
         posterUrl: detail?.posterUrl ?? null,
@@ -661,10 +670,14 @@ async function openEdit(gameId: string, artwork = false): Promise<void> {
 }
 
 async function refreshArtwork(gameId: string, downloaded: Promise<unknown>): Promise<void> {
-  if (await downloaded) artRevision.value[gameId] = (artRevision.value[gameId] ?? 0) + 1
+  if (await downloaded) {
+    artCache.invalidate(gameId)
+    artRevision.value[gameId] = (artRevision.value[gameId] ?? 0) + 1
+  }
 }
 
 async function onSaved(gameId: string): Promise<void> {
+  artCache.invalidate(gameId)
   editor.value = null
   await reloadLibrary()
   await store.selectGame(gameId)
@@ -1179,23 +1192,18 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
         @edit="openEdit"
         @change-icon="(id) => openEdit(id, true)"
       />
-      <section :key="state.selectedGameId ?? undefined" class="detail-pane" aria-live="polite">
-        <div v-if="state.detailLoadingId === state.selectedGameId && !selectedDetail" class="detail-loading">
-          <div class="skeleton skeleton-hero"></div>
-          <div class="skeleton skeleton-line wide"></div>
-          <div class="skeleton skeleton-line"></div>
-        </div>
+      <section ref="detailPane" class="detail-pane" aria-live="polite" :aria-busy="!!displayedGame && !selectedDetail">
         <GameDetail
-          v-else-if="selectedDetail"
-          :key="`${selectedDetail.gameId}:${selectedDetail.revision}:${artRevision[selectedDetail.gameId] ?? 0}`"
-          :game="selectedDetail"
+          v-if="displayedGame"
+          :art-revision="artRevision[displayedGame.gameId] ?? 0"
+          :game="displayedGame"
           :storage="state.storage"
           v-bind="selectedLocalSaves"
           :active-task="selectedActiveTask"
           @launch="onLaunch"
           @edit="openEdit"
-          :operation="saveOperation || cloudWait || conflict(selectedDetail.gameId)"
-          :busy-label="conflict(selectedDetail.gameId)"
+          :operation="saveOperation || cloudWait || conflict(displayedGame.gameId)"
+          :busy-label="conflict(displayedGame.gameId)"
           @refresh-cloud="(id) => loadCloud(id, true)"
           @preview-cloud="previewCloud"
           @open-location="onOpenLocation"

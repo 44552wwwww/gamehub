@@ -1,16 +1,46 @@
-import { computed, onScopeDispose, shallowReactive, shallowRef, watch, watchEffect, type Ref } from 'vue'
+import { computed, inject, onScopeDispose, provide, shallowReactive, shallowRef, watch, watchEffect, type Ref } from 'vue'
 import * as ipc from '../ipc/client'
 import type { GameDetail, GameMediaView, GameSummary } from '../ipc/contracts'
+import { prefersReducedMotion } from './useMotion'
 
 export type BigPictureGame = Pick<GameSummary,
   'gameId' | 'name' | 'iconUrl' | 'installState' | 'processState' | 'saveState' | 'cloudState' |
   'cloudLatestBackupAt' | 'primaryAction' | 'allowedActions' | 'playtimeSeconds' | 'lastPlayedAt'
-> & Partial<Pick<GameDetail, 'programPath' | 'posterUrl' | 'posterFocus'>>
+> & Partial<Pick<GameDetail, 'programPath' | 'posterUrl' | 'posterFocus' | 'revision'>>
 
-// The IPC returns full data URLs. Keep only the rail and adjacent games in memory.
-export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<BigPictureGame | null>, discover = true) {
+function createArtCache() {
+  const entries = new Map<string, { revision?: number; result: Promise<GameMediaView | null> }>()
+  function read({ gameId, revision }: BigPictureGame) {
+    const cached = entries.get(gameId)
+    if (cached && cached.revision === revision) {
+      entries.delete(gameId)
+      entries.set(gameId, cached)
+      return cached.result
+    }
+    const result = ipc.getGameMedia({ gameId }).catch(() => {
+      if (entries.get(gameId)?.result === result) entries.delete(gameId)
+      return null
+    })
+    entries.set(gameId, { revision, result })
+    if (entries.size > 8) entries.delete(entries.keys().next().value!)
+    return result
+  }
+  return { read, invalidate: (gameId: string) => entries.delete(gameId) }
+}
+
+const artCacheKey = Symbol('game-art')
+export function provideArtCache() {
+  const cache = createArtCache()
+  provide(artCacheKey, cache)
+  return cache
+}
+
+export function useBigPictureArt(
+  nearby: Ref<BigPictureGame[]>, selected: Ref<BigPictureGame | null>, scene?: Ref<'home' | 'saves' | 'hidden'>,
+) {
   const media = shallowReactive(new Map<string, GameMediaView | null>())
-  const loading = new Set<string>()
+  const cache = inject(artCacheKey, createArtCache, true)
+  const requests = new Map<string, Promise<GameMediaView | null>>()
   const attempted = new Set<string>()
   const decoded = shallowReactive(new Map<string, HTMLImageElement | null>())
   const pending = new Set<string>()
@@ -19,13 +49,18 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
 
   watch(nearby, (games) => {
     const ids = new Set(games.map(game => game.gameId))
-    for (const id of media.keys()) if (!ids.has(id)) media.delete(id)
-    for (const { gameId } of games) {
-      if (media.has(gameId) || loading.has(gameId)) continue
-      loading.add(gameId)
-      void ipc.getGameMedia({ gameId }).catch(() => null).then(result => {
-        loading.delete(gameId)
-        if (!disposed && nearby.value.some(game => game.gameId === gameId)) media.set(gameId, result)
+    for (const id of requests.keys()) {
+      if (ids.has(id)) continue
+      requests.delete(id)
+      media.delete(id)
+    }
+    for (const game of games) {
+      const { gameId } = game
+      const request = cache.read(game)
+      if (requests.get(gameId) === request) continue
+      requests.set(gameId, request)
+      void request.then(result => {
+        if (!disposed && requests.get(gameId) === request) media.set(gameId, result)
       })
     }
   }, { immediate: true })
@@ -33,7 +68,7 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
   // Give local reads priority. Remote discovery runs only after the user settles on a game.
   watchEffect((onCleanup) => {
     const { gameId, programPath } = selected.value ?? {}
-    if (!discover || !gameId || !programPath || attempted.has(gameId)) return
+    if (!scene || !gameId || !programPath || attempted.has(gameId)) return
     const art = media.get(gameId)
     if (!art || art.backdropUrl || art.coverUrl || art.posterUrl || art.logoUrl) return
     const timer = setTimeout(async () => {
@@ -46,7 +81,8 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
           return
         }
         const result = await ipc.fetchGameMedia({ gameId, steamId: match.steamId })
-        if (!disposed && media.has(gameId)) media.set(gameId, result)
+        cache.invalidate(gameId)
+        if (!disposed && media.get(gameId) === art) media.set(gameId, result)
       } catch { /* Local posters remain usable offline. */ }
     }, 650)
     onCleanup(() => clearTimeout(timer))
@@ -56,17 +92,31 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
   // candidate instead of ever exposing a broken image in the scene.
   const wanted = computed(() => {
     const urls = new Set<string>()
-    for (const game of nearby.value) {
+    for (const [index, game] of nearby.value.entries()) {
       const art = media.get(game.gameId)
-      for (const url of [art?.backdropUrl, art?.coverUrl, art?.logoUrl, game.posterUrl, art?.posterUrl]) {
-        if (url) urls.add(url)
+      const covers = [art?.coverUrl, game.posterUrl, art?.posterUrl, art?.backdropUrl]
+      const includeFirst = (sources: Array<string | null | undefined>) => {
+        for (const url of sources) {
+          if (!url) continue
+          urls.add(url)
+          if (decoded.get(url) !== null) break
+        }
       }
+      if (index < 3 && scene?.value !== 'hidden') {
+        const backgrounds = scene ? [art?.backdropUrl, game.posterUrl] : [game.posterUrl, art?.backdropUrl]
+        includeFirst([...backgrounds, art?.posterUrl, art?.coverUrl])
+        if (art?.logoUrl) urls.add(art.logoUrl)
+      }
+      if (scene) includeFirst(covers)
     }
     return urls
   })
-  watch(wanted, urls => {
+  function decodeNext() {
+    if (disposed) return
+    const urls = wanted.value
     for (const url of decoded.keys()) if (!urls.has(url)) decoded.delete(url)
     for (const url of urls) {
+      if (pending.size >= 3) break
       if (pending.has(url) || decoded.has(url)) continue
       pending.add(url)
       const image = new Image()
@@ -74,9 +124,11 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
       void image.decode().then(() => image, () => null).then(result => {
         pending.delete(url)
         if (!disposed && wanted.value.has(url)) decoded.set(url, result)
+        decodeNext()
       })
     }
-  }, { immediate: true })
+  }
+  watch(wanted, decodeNext, { immediate: true })
 
   function ready(url?: string | null) {
     return url && decoded.get(url) ? url : undefined
@@ -86,18 +138,46 @@ export function useBigPictureArt(nearby: Ref<BigPictureGame[]>, selected: Ref<Bi
     return ready(art?.coverUrl) ?? ready(game.posterUrl) ?? ready(art?.posterUrl) ?? ready(art?.backdropUrl)
   }
   const logo = computed(() => ready(media.get(selected.value?.gameId ?? '')?.logoUrl))
-  const backdrop = shallowRef({ url: '', position: 'center' })
+  const backdrop = shallowRef({ url: '', position: 'center', id: 0, gameId: '' })
+  const previous = shallowRef<typeof backdrop.value>()
+  let lastChange = -Infinity
+  const browsing = shallowRef(false)
+  watch(() => selected.value?.gameId, (id, previousId, onCleanup) => {
+    const now = performance.now()
+    browsing.value = !!id && !!previousId && now - lastChange < 200 && (browsing.value || !!previous.value)
+      && !prefersReducedMotion()
+    lastChange = now
+    if (!browsing.value) return
+    const timer = setTimeout(() => { browsing.value = false }, 185)
+    onCleanup(() => clearTimeout(timer))
+  })
+  let fadeTimer: ReturnType<typeof setTimeout> | undefined
+  onScopeDispose(() => clearTimeout(fadeTimer))
   watchEffect(() => {
+    if (scene?.value === 'hidden' || (scene?.value !== 'saves' && browsing.value)) return
     const game = selected.value
     const art = game && media.get(game.gameId)
-    const backgrounds = discover ? [art?.backdropUrl, game?.posterUrl] : [game?.posterUrl, art?.backdropUrl]
+    const backgrounds = scene ? [art?.backdropUrl, game?.posterUrl] : [game?.posterUrl, art?.backdropUrl]
     const url = [...backgrounds, art?.posterUrl, art?.coverUrl]
       .find(src => src && decoded.get(src) !== null)
     if (url && !ready(url)) return
     if (game && !url && !media.has(game.gameId)) return
     const focus = game?.posterFocus
     const position = focus && url === game?.posterUrl ? `${focus.x * 100}% ${focus.y * 100}%` : 'center'
-    backdrop.value = { url: url || '', position }
+    const next = url || ''
+    const gameId = game?.gameId ?? ''
+    if (backdrop.value.url === next && backdrop.value.position === position) {
+      if (backdrop.value.gameId !== gameId) backdrop.value = { ...backdrop.value, gameId }
+      return
+    }
+    clearTimeout(fadeTimer)
+    previous.value = game && backdrop.value.url && !prefersReducedMotion() ? backdrop.value : undefined
+    backdrop.value = { url: next, position, gameId, id: backdrop.value.id + 1 }
+    if (previous.value) fadeTimer = setTimeout(() => { previous.value = undefined }, 300)
   })
-  return { logo, backdrop, cover }
+  const layers = computed(() => {
+    if (scene?.value === 'saves') return backdrop.value.gameId === selected.value?.gameId ? [backdrop.value] : []
+    return previous.value ? [backdrop.value, previous.value] : [backdrop.value]
+  })
+  return { logo, layers, cover }
 }

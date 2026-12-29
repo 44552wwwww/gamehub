@@ -4,6 +4,7 @@ import type {
   CloudSnapshotInfo,
   GameAction,
   GameDetail,
+  GameSummary,
   PrimaryAction,
   RecoveryItem,
   SnapshotInfo,
@@ -12,11 +13,13 @@ import type {
 } from '../ipc/contracts'
 import UiIcon from './UiIcon.vue'
 import { useBigPictureArt } from './useBigPictureArt'
+import { useTitleMotion } from './useMotion'
 import { formatBytes, formatDateTime, formatPlaytime, cloudSource } from '../utils/format'
 import AutoBackupToggle from './AutoBackupToggle.vue'
 
 const props = defineProps<{
-  game: GameDetail
+  game: GameSummary & Partial<GameDetail>
+  artRevision: number
   storage: StorageStatus
   snapshots?: SnapshotInfo[]
   recoveryItems?: RecoveryItem[]
@@ -53,7 +56,9 @@ const moreMenu = ref<HTMLElement | null>(null)
 const connected = computed(() => props.storage.state === 'CONNECTED')
 const recent = computed(() => [...(props.cloudSnapshots ?? [])]
   .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 3))
-const { backdrop, logo } = useBigPictureArt(computed(() => [props.game]), computed(() => props.game), false)
+const artGame = computed(() => ({ ...props.game, artRevision: props.artRevision }))
+const { layers, logo } = useBigPictureArt(computed(() => [artGame.value]), artGame)
+const title = useTitleMotion(() => props.game.gameId)
 
 watch(() => props.game.gameId, closeMenu)
 
@@ -108,7 +113,7 @@ const localProgressText = computed(() => {
     case 'NOT_CONFIGURED':
       return '未配置存档位置'
     case 'LOCAL':
-      return `${props.game.roots.length} 个位置`
+      return `${props.game.roots?.length ?? 0} 个位置`
     case 'NEW_GAME':
       return '已清空'
     case 'OFFLOADED':
@@ -161,7 +166,7 @@ const playtimeHint = computed(() =>
 const localSavesSummary = computed(() => {
   if (props.localSavesError) return '快照读取失败'
   if (props.localSavesLoading && !props.localSavesLoaded) return '正在读取…'
-  if (!props.localSavesLoaded || !props.game.roots.length) return ''
+  if (!props.localSavesLoaded || !props.game.roots?.length) return ''
   return props.snapshots?.length ? `${props.snapshots.length} 份快照` : ''
 })
 
@@ -279,27 +284,24 @@ function pick(action: 'edit' | 'location' | 'unlink' | 'delete'): void {
 <template>
   <article class="game-detail">
     <div class="hero">
-      <img
-        v-if="backdrop.url"
-        class="hero-poster"
-        :src="backdrop.url"
-        :style="{ objectPosition: backdrop.position }"
-        alt=""
-        draggable="false"
-      />
-      <div v-else class="hero-fallback" aria-hidden="true">
-        <span class="hero-orbit"></span>
-        <span class="hero-letter">{{ glyph }}</span>
+      <div class="hero-scenes" aria-hidden="true">
+        <template v-for="layer in layers" :key="layer.id">
+          <img v-if="layer.url" class="hero-poster" :src="layer.url" :style="{ objectPosition: layer.position }" alt="" draggable="false" />
+          <div v-else class="hero-fallback">
+            <span class="hero-orbit"></span>
+            <span class="hero-letter">{{ glyph }}</span>
+          </div>
+        </template>
       </div>
       <div class="hero-shade"></div>
-      <div class="hero-content">
+      <div ref="title" class="hero-content">
         <img v-if="logo" :src="logo" class="desktop-logo" alt="" />
         <h1 :class="{ 'has-logo': logo }" :title="game.name">{{ game.name }}</h1>
         <div class="desktop-meta">
           <span :title="playtimeHint"><UiIcon name="clock" /><b data-testid="playtime-total">{{ playtimeText }}</b></span>
           <span v-if="game.lastPlayedAt"><UiIcon name="history" />上次游玩 {{ formatDateTime(game.lastPlayedAt) }}</span>
         </div>
-        <div class="hero-actions">
+        <div v-if="game.roots" class="hero-actions">
           <button
             class="btn btn-primary btn-launch"
             :class="{ 'is-disabled': primaryDisabled }"
@@ -326,7 +328,7 @@ function pick(action: 'edit' | 'location' | 'unlink' | 'delete'): void {
         <p v-if="primaryNote" class="desktop-warning">{{ primaryNote }}</p>
       </div>
     </div>
-    <section class="desktop-content">
+    <section v-if="game.roots" class="desktop-content">
       <div class="save-overview">
         <button class="save-tile" type="button" :title="game.roots.map(root => root.path).join('\n')" @click="emit('openLocalSaves', game.gameId, true)">
           <UiIcon name="drive" />
@@ -365,6 +367,7 @@ function pick(action: 'edit' | 'location' | 'unlink' | 'delete'): void {
       </section>
     </section>
 
+    <div v-else class="detail-loading"><div class="skeleton skeleton-line wide"></div></div>
     <Teleport to="body">
       <div v-if="moreOpen && hasMoreActions" ref="moreMenu" class="more-menu more-menu-floating" role="menu" :style="moreMenuStyle">
         <button v-if="allows('EDIT')" type="button" role="menuitem" @click="pick('edit')">编辑游戏</button>

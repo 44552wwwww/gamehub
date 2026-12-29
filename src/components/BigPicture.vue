@@ -23,6 +23,7 @@ import TaskStrip from './TaskStrip.vue'
 import { useBigPictureArt, type BigPictureGame } from './useBigPictureArt'
 import { layouts, themes, type ScreenLayout, type AppTheme } from '../state/theme'
 import PaperDoodles from './PaperDoodles.vue'
+import { useTitleMotion } from './useMotion'
 
 const theme = defineModel<AppTheme>('theme', { default: 'dark' })
 const layout = defineModel<ScreenLayout>('layout', { default: 'cinema' })
@@ -106,6 +107,7 @@ const games = computed(() => {
 const selectedId = ref(props.initialGameId)
 const selectedIndex = computed(() => Math.max(0, games.value.findIndex(game => game.gameId === selectedId.value)))
 const selected = computed(() => games.value[selectedIndex.value] ?? null)
+const title = useTitleMotion(() => selected.value?.gameId)
 const railStart = computed(() => Math.max(0, Math.min(selectedIndex.value - 2, games.value.length - 5)))
 const rail = computed(() => games.value.slice(railStart.value, railStart.value + 5))
 const nearby = computed(() => {
@@ -124,7 +126,6 @@ watch(nearby, list => {
     emit('requestDetail', gameId)
   }
 }, { immediate: true })
-const { backdrop, cover, logo } = useBigPictureArt(nearby, selected)
 const railTitle = computed(() => rail.value.every(game => game.lastPlayedAt) ? '最近游玩' : '游戏库')
 const gameRunning = computed(() => props.games.some((game) => game.processState === 'RUNNING'))
 const now = ref(new Date())
@@ -142,6 +143,8 @@ const quickIcons = ['grid', 'info', 'cloud', 'palette'] as const
 const panel = ref<Exclude<typeof quickActions[number], '存档管理'> | '更多选项' | '游戏记录' | '后台任务' | '返回桌面模式？' | null>(null)
 const actionIndex = ref(-1)
 const cards = computed(() => layout.value === 'cards')
+const scene = computed(() => page.value === 'saves' ? 'saves' : cards.value ? 'hidden' : 'home')
+const { layers, cover, logo } = useBigPictureArt(nearby, selected, scene)
 let appearanceFromMore = false
 watch(layout, () => { actionIndex.value = -1 })
 const currentPage = computed(() => page.value === 'saves' ? 2 : panel.value === '游戏记录' ? 1 : 0)
@@ -708,11 +711,11 @@ function taskStatus(task: TaskView): string {
     <div class="big-picture" :data-layout="layout" :data-skin="theme"
       :class="{ 'is-saves': page === 'saves', 'is-playing': gameRunning, 'has-action': actionIndex >= 0 }"
       role="dialog" aria-modal="true" aria-label="GameHub 大屏模式">
-      <Transition name="bp-bg">
-        <div :key="backdrop.url" class="bp-backdrop" aria-hidden="true">
-          <img v-if="backdrop.url" :src="backdrop.url" :style="{ objectPosition: backdrop.position }" alt="" draggable="false" />
+      <div v-if="scene !== 'hidden'" class="bp-scenes" aria-hidden="true">
+        <div v-for="layer in layers" :key="layer.id" class="bp-backdrop">
+          <img v-if="layer.url" :src="layer.url" :style="{ objectPosition: layer.position }" alt="" draggable="false" />
         </div>
-      </Transition>
+      </div>
       <div class="bp-vignette"></div>
       <PaperDoodles v-if="theme === 'paper' && cards && page === 'home' && selected" />
 
@@ -744,7 +747,7 @@ function taskStatus(task: TaskView): string {
 
       <div v-if="page === 'home'" ref="home" class="bp-home" tabindex="-1" :inert="Boolean(panel || pendingConfirm)">
         <main v-if="selected" class="bp-main">
-          <div :key="selected.gameId" class="bp-identity" aria-live="polite">
+          <div ref="title" class="bp-identity" aria-live="polite">
             <template v-if="logo && !cards">
               <img class="bp-logo" :src="logo" alt="" draggable="false" />
               <h1 class="bp-caption"><span>{{ selected.name }}</span></h1>
@@ -783,7 +786,7 @@ function taskStatus(task: TaskView): string {
             <h2>{{ railTitle }}</h2>
             <button class="bp-all" type="button" @click="showPanel('全部游戏')">全部游戏<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></button>
           </div>
-          <div class="bp-games" :aria-label="railTitle" @wheel.prevent="onWheel">
+          <div class="bp-games" :style="{ '--slots': rail.length }" :aria-label="railTitle" @wheel.prevent="onWheel">
             <button
               v-for="(game, slot) in rail" :key="game.gameId" class="bp-game-card" type="button"
               :class="{ 'is-active': game.gameId === selected.gameId, 'is-after': slot + railStart > selectedIndex }"
@@ -981,12 +984,10 @@ function taskStatus(task: TaskView): string {
   isolation: isolate;
 }
 .bp-backdrop, .bp-vignette, .bp-home, .bp-overlay, .bp-saves-loading { position: absolute; inset: 0; }
+.bp-scenes { position: absolute; inset: 0; isolation: isolate; }
 .bp-backdrop { background: var(--scene); }
+.bp-backdrop:first-child { z-index: 1; animation: scene-in 280ms var(--motion-out); }
 .bp-backdrop img, .bp-game-card img { display: block; width: 100%; height: 100%; object-fit: cover; }
-/* Keep the outgoing layer opaque until its replacement covers it. */
-.bp-bg-enter-active { transition: opacity 380ms ease-in-out; }
-.bp-bg-leave-active { transition: opacity 380ms step-end; }
-.bp-bg-enter-from, .bp-bg-leave-to { opacity: 0; }
 .bp-vignette {
   background:
     linear-gradient(0deg, #070a10 0%, #060c10fa 10%, #050e12c4 19%, #05111542 35%, transparent 54%),
@@ -1035,9 +1036,9 @@ function taskStatus(task: TaskView): string {
 .bp-pad::after, .bp-live { content: ''; width: .32em; height: .32em; border-radius: 50%; background: var(--mint); box-shadow: 0 0 .5em #93ffda8c; }
 
 .bp-main { bottom: 41.3%; }
-.bp-identity { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; height: calc(218 * var(--u)); animation: bp-reveal 280ms ease-out both; }
+.bp-identity { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; height: calc(218 * var(--u)); }
 @keyframes bp-reveal { from { opacity: 0; transform: translateY(calc(10 * var(--u))); } to { opacity: 1; transform: none; } }
-.bp-logo { display: block; width: calc(688 * var(--u)); height: calc(164 * var(--u)); object-fit: contain; object-position: left bottom; filter: drop-shadow(0 5px 12px #0006); animation: bp-reveal 280ms ease-out both; }
+.bp-logo { display: block; width: calc(688 * var(--u)); height: calc(164 * var(--u)); object-fit: contain; object-position: left bottom; filter: drop-shadow(0 5px 12px #0006); }
 .bp-caption { width: calc(688 * var(--u)); gap: .75em; margin-top: calc(17 * var(--u)); font-family: SimSun, 'Songti SC', serif; font-size: calc(31 * var(--u)); font-weight: 500; line-height: 1.2; letter-spacing: .48em; }
 .bp-caption span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: -.48em; }
 .bp-caption::before, .bp-caption::after { content: ''; flex: 1 0 8%; height: max(1px, calc(1.4 * var(--u))); background: linear-gradient(90deg, transparent, #f1fffcc7); }
@@ -1077,7 +1078,7 @@ function taskStatus(task: TaskView): string {
   box-shadow: 0 6px 20px #0005;
   transform-origin: left center;
   transform: translateX(calc(var(--slot) * 107.143% + var(--shift))) scale(var(--scale));
-  transition: transform 260ms cubic-bezier(.2,.75,.2,1), box-shadow 230ms ease;
+  transition: transform 180ms var(--motion-out);
 }
 .bp-game-card.is-after { --shift: 21%; }
 .bp-game-card::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px #ffffff1f; background: #050a101a; transition: opacity 200ms ease; }
@@ -1149,7 +1150,7 @@ function taskStatus(task: TaskView): string {
 @media (min-aspect-ratio: 2/1) {
   .big-picture { --edge: max(5.21vw, (100vw - 184vh) / 2); }
 }
-.big-picture.is-playing * { animation-play-state: paused !important; transition: none !important; }
+.big-picture.is-playing * { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .big-picture *, .big-picture *::after { transition: none !important; animation: none !important; }
 }

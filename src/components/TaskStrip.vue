@@ -270,7 +270,7 @@ const rows = computed(() =>
           >
             <span
               class="task-progress-fill"
-              :style="row.displayPercent === null ? undefined : { width: `${row.displayPercent}%` }"
+              :style="row.displayPercent === null ? undefined : { transform: `scaleX(${row.displayPercent / 100})` }"
             ></span>
           </div>
         </div>
@@ -499,7 +499,8 @@ const rows = computed(() =>
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, #3b82f6, #67d7ff 55%, #8cf0c7);
-  transition: width 240ms ease;
+  transform-origin: left;
+  transition: transform 180ms var(--motion-out);
 }
 
 .task-progress-track.is-indeterminate .task-progress-fill {

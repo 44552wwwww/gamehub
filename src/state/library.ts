@@ -129,10 +129,10 @@ export function createLibraryStore(overrides: Partial<LibraryDependencies> = {})
     if (!state.gamesById[gameId]) return null
     const cached = state.detailsById[gameId]
     if (!force && cached) return cached
+    if (!cached && state.selectedGameId === gameId) state.detailLoadingId = gameId
     const pending = detailRequests.get(gameId)
     if (!force && pending) return pending
 
-    if (!cached) state.detailLoadingId = gameId
     const request: Promise<GameDetail | null> = deps.getGame({ gameId }).then(({ game }) => {
       const summary = state.gamesById[gameId]
       if (detailRequests.get(gameId) !== request || !summary || game.gameId !== gameId || game.revision < summary.revision) return null

@@ -396,6 +396,30 @@ h3 {
   }
 }
 
+:root { --motion-out: cubic-bezier(.2,.8,.2,1); }
+@keyframes scene-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes surface-in {
+  from { opacity: 0; transform: translateY(6px) scale(.986); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell, .workspace, .game-list, .topbar, .desktop-settings, .big-picture .bp-header {
+    transition: background-color 170ms var(--motion-out), color 150ms ease, border-color 150ms ease;
+  }
+  .btn:not(:disabled):active, .big-picture .bp-home .bp-action:not(:disabled):active { scale: .975; }
+  .btn:not(:disabled), .big-picture .bp-home .bp-action:not(:disabled) {
+    transition: scale 100ms var(--motion-out), transform 140ms var(--motion-out), background-color 140ms ease,
+      color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  }
+  .more-menu-floating, .context-menu, .desktop-settings[open], .bp-confirm, .bp-delete-confirm {
+    animation: surface-in 155ms var(--motion-out);
+  }
+  .bp-saves, .bp-home { animation: rise 185ms var(--motion-out); }
+  .bp-confirm-backdrop, .bp-delete-backdrop, .bp-overlay { animation: scene-in 125ms ease-out; }
+  .bp-panel-scroll, .bp-save-actions, .bp-confirm { scroll-behavior: smooth; }
+  .bp-confirm-choice, .bp-delete-actions button { transition: background-color 110ms ease, border-color 110ms ease; }
+}
+
 /* Workspace */
 .workspace {
   display: flex;
@@ -425,9 +449,6 @@ h3 {
   animation: shimmer 1.4s linear infinite;
 }
 
-.skeleton-hero {
-  height: 280px;
-}
 
 .skeleton-line {
   width: 52%;

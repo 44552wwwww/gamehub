@@ -54,7 +54,7 @@ html[data-theme] .brand-mark { width: 1.35em; height: 1.25em; background: none; 
 .top-actions { margin-left: auto; gap: calc(9 * var(--step)); }
 html[data-theme] .storage-chip { display: inline-flex; align-items: center; gap: .6em; background: transparent; border: none; border-radius: 7px; color: var(--muted); font-size: var(--small); }
 html[data-theme] .storage-chip.is-connected { color: var(--green); }
-html[data-theme] .storage-chip:hover, .topbar [data-testid="open-big-picture"] { background: var(--panel-3); color: var(--text); }
+html[data-theme] .storage-chip:hover { background: var(--panel-3); color: var(--text); }
 .topbar .settings-button { padding: 0 .7em; font-size: calc(16 * var(--step)); }
 .btn { min-height: calc(36 * var(--step)); padding: 0 1.05em; border-radius: calc(7 * var(--step)); font-size: calc(13 * var(--step)); font-weight: 550; }
 .btn.btn-small { min-height: calc(31 * var(--step)); font-size: var(--small); }
@@ -69,7 +69,12 @@ html[data-theme] .list-heading { padding: 0 .75em 1.25em; font-size: var(--copy)
 .list-heading .count-badge { font-size: .85em; color: var(--muted); background: var(--panel-3); }
 .list-scroll { gap: calc(4 * var(--step)); padding: 3px; }
 html[data-theme] .game-item { flex-shrink: 0; min-height: calc(62 * var(--step)); font-size: var(--copy); padding: .59em .54em; gap: .64em; border-radius: var(--radius); color: var(--text); }
-html[data-theme] .game-item.selected { background: linear-gradient(100deg, var(--mint-soft), transparent 180%), var(--mint-soft); border-color: #7de7c52b; box-shadow: none; color: var(--green); }
+html[data-theme] .game-item.selected { background: transparent; border-color: transparent; box-shadow: none; color: var(--green); isolation: isolate; }
+.selection-indicator { position: absolute; pointer-events: none; transform-origin: top left; }
+.game-item .selection-indicator {
+  inset: -1px; z-index: -1; border: 1px solid #7de7c52b; border-radius: inherit;
+  background: linear-gradient(100deg, var(--mint-soft), transparent 180%), var(--mint-soft);
+}
 html[data-theme] .game-item.selected .game-item-name { color: var(--green); }
 .game-item .game-icon { flex: 0 0 2.95em; width: 2.95em; height: 2.95em; border-radius: .55em; }
 .game-item .game-item-copy { flex: 1; gap: .25em; }
@@ -82,6 +87,9 @@ html[data-theme] .game-item.selected .game-item-name { color: var(--green); }
 .library-actions .btn:first-child:hover { background: #53d9af30; }
 /* The image and text sit on a single continuous surface. */
 .detail-pane { scrollbar-width: thin; }
+.hero-scenes { position: absolute; inset: 0; isolation: isolate; }
+.hero-scenes > :first-child { z-index: 1; animation: scene-in 220ms var(--motion-out); }
+.game-detail .detail-loading { animation: scene-in 140ms 100ms both; }
 .workspace .game-detail { margin: 0; max-width: none; padding: 0; animation: none; }
 html[data-theme] .game-detail .hero {
   min-height: 0; height: clamp(260px, 44vh, 740px); border: 0; border-radius: 0; box-shadow: none; color: #fff; background: #111f30;

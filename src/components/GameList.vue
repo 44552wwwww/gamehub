@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import UiIcon from './UiIcon.vue'
+import { useSelectionMotion } from './useMotion'
 import { formatPlaytime } from '../utils/format'
 import type { GameSummary, TaskView } from '../ipc/contracts'
 
@@ -18,6 +19,7 @@ const emit = defineEmits<{
   changeIcon: [gameId: string]
 }>()
 
+const list = useSelectionMotion(() => props.selectedId)
 const menu = ref<{ gameId: string; x: number; y: number } | null>(null)
 const menuGame = computed(() => props.games.find((game) => game.gameId === menu.value?.gameId) ?? null)
 
@@ -123,7 +125,7 @@ onBeforeUnmount(() => {
       <span>我的游戏</span>
       <span class="count-badge">{{ games.length }}</span>
     </div>
-    <div class="list-scroll">
+    <div ref="list" class="list-scroll">
       <button
         v-for="game in games"
         :key="game.gameId"
@@ -135,6 +137,7 @@ onBeforeUnmount(() => {
         :title="game.name"
         @contextmenu="openMenu($event, game.gameId)"
       >
+        <span v-if="game.gameId === selectedId" class="selection-indicator" aria-hidden="true"></span>
         <span class="game-icon">
           <img
             v-if="game.iconUrl"

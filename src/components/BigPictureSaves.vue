@@ -4,6 +4,7 @@ import UiIcon from './UiIcon.vue'
 import type { CloudSnapshotInfo, GameSummary, RecoveryItem, SnapshotInfo, TaskView } from '../ipc/contracts'
 import { cloudSource, formatBytes, formatDateTime } from '../utils/format'
 import { canResumeTask } from '../state/actions'
+import { useSelectionMotion } from './useMotion'
 
 interface SavesView {
   snapshots: SnapshotInfo[]
@@ -65,6 +66,7 @@ interface Action {
 
 const phaseLabels: Record<string,string> = {PACKING:'打包中',UPLOADING:'上传中',VERIFYING:'校验中',DOWNLOADING:'下载中',RESTORING:'恢复中'}
 const tab = ref<Tab>(props.initialTab ?? (props.cloudConnected ? 'cloud' : 'local'))
+const tabs = useSelectionMotion(tab)
 const focus = ref(0)
 const tools = ref(false)
 const modal = computed(() => tools.value || Boolean(deleteCandidate.value))
@@ -353,9 +355,15 @@ defineExpose({ handleAction, handleKey, modal })
   <section class="bp-saves" aria-label="存档管理">
     <header class="bp-page-head" :inert="Boolean(deleteCandidate)">
       <button class="bp-close-page" type="button" @click="back"><i class="bp-mini-key">{{ glyphs.b }}</i>返回</button>
-      <nav class="bp-page-tabs" aria-label="存档类型" :inert="tools || locked">
-        <button type="button" :aria-pressed="tab === 'local'" @click="switchTab('local')"><UiIcon name="drive" />本地存档 <span v-if="view.loaded">{{ view.snapshots.length }}</span></button>
-        <button type="button" :aria-pressed="tab === 'cloud'" @click="switchTab('cloud')"><UiIcon name="cloud" />云端存档 <span v-if="cloudConnected && view.cloudLoaded">{{ view.cloudSnapshots.length }}</span></button>
+      <nav ref="tabs" class="bp-page-tabs" aria-label="存档类型" :inert="tools || locked">
+        <button type="button" :aria-pressed="tab === 'local'" @click="switchTab('local')">
+          <span v-if="tab === 'local'" class="selection-indicator" aria-hidden="true"></span>
+          <UiIcon name="drive" />本地存档 <span v-if="view.loaded">{{ view.snapshots.length }}</span>
+        </button>
+        <button type="button" :aria-pressed="tab === 'cloud'" @click="switchTab('cloud')">
+          <span v-if="tab === 'cloud'" class="selection-indicator" aria-hidden="true"></span>
+          <UiIcon name="cloud" />云端存档 <span v-if="cloudConnected && view.cloudLoaded">{{ view.cloudSnapshots.length }}</span>
+        </button>
       </nav>
       <button v-if="versions.length" class="bp-tools-toggle" type="button" :disabled="locked" @click="toggleTools">
         <i class="bp-mini-key">{{ glyphs.y }}</i>{{ tools ? '返回版本' : '更多操作' }}
@@ -433,7 +441,7 @@ defineExpose({ handleAction, handleKey, modal })
 .bp-page-tabs { gap: 2em; border-left: 1px solid #ffffff47; padding-left: 2em; }
 .bp-page-tabs button { position: relative; }
 .bp-page-tabs button[aria-pressed=true] { color: var(--mint); font-weight: 650; }
-.bp-page-tabs button[aria-pressed=true]::after { content: ''; position: absolute; inset: -.45em -.75em; background: #9bf6dd16; border: 1px solid #9bf6dd45; border-radius: .6em; }
+.bp-page-tabs .selection-indicator { inset: -.45em -.75em; background: #9bf6dd16; border: 1px solid #9bf6dd45; border-radius: .6em; font-size: inherit; }
 .bp-page-tabs span { color: var(--mint); font-size: .85em; }
 .bp-save-layout { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0, 32fr) minmax(0, 64fr); gap: 4%; padding: 6vh 0 4vh; }
 .bp-save-info { align-self: center; max-height: 100%; overflow: auto; scrollbar-width: thin; padding-right: 1em; overflow-wrap: anywhere; }
