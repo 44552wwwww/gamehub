@@ -2,6 +2,7 @@
   "name": "gamehub",
   "private": true,
   "version": "1.0.0",
+  "releaseTag": "v1.0.1",
   "description": "GameHub — Windows 本地游戏库与存档管理桌面端",
   "type": "module",
   "packageManager": "pnpm@10.15.1",

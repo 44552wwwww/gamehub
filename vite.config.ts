@@ -5,6 +5,7 @@ import packageJson from './package.json'
 export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(packageJson.version),
+    __APP_RELEASE_TAG__: JSON.stringify(packageJson.releaseTag ?? ''),
   },
   plugins: [vue()],
   clearScreen: false,

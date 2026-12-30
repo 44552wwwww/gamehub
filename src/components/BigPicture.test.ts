@@ -384,9 +384,6 @@ describe('大屏影院主页', () => {
     expect(view.emitted('launch')).toEqual([['1']])
     await view.setProps({ games: [{ ...game(1), processState: 'RUNNING' }] })
     controller.send('backup')
-    expect(view.emitted('openLocalSaves')).toBeUndefined()
-    await view.setProps({ games: [game(1)] })
-    controller.send('backup')
     expect(view.emitted('openLocalSaves')).toEqual([['1']])
   })
   it('compares actual playtime and returns to the selected game without launching it', async () => {

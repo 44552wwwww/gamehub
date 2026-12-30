@@ -54,7 +54,7 @@ const dismissedTaskIds = ref<Set<string>>(readDismissedTaskIds())
 const bigPictureOpen = ref(false)
 const bigPicture = ref<InstanceType<typeof BigPicture> | null>(null)
 const settings = ref<HTMLDialogElement | null>(null)
-const version = __APP_VERSION__
+const version = (__APP_RELEASE_TAG__ || __APP_VERSION__).replace(/^v/, '')
 const updateOpen = ref(false)
 const updateStatus = ref<'checking' | 'ready' | 'error'>('checking')
 const updateInfo = ref<UpdateInfo | null>(null)
@@ -164,7 +164,7 @@ async function runUpdateCheck(manual = true): Promise<void> {
     updateError.value = null
   }
   try {
-    const info = await checkForUpdates(__APP_VERSION__)
+    const info = await checkForUpdates(version)
     updateInfo.value = info
     updateStatus.value = 'ready'
     if (!manual && info.hasUpdate) {

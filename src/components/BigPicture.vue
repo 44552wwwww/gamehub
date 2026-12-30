@@ -135,12 +135,6 @@ watch(nearby, list => {
 }, { immediate: true })
 const railTitle = computed(() => rail.value.every(game => game.lastPlayedAt) ? '最近游玩' : '游戏库')
 const gameRunning = computed(() => props.games.some((game) => game.processState === 'RUNNING'))
-const controllerClaimed = ref(false)
-const controllerLocked = computed(() => gameRunning.value && !controllerClaimed.value)
-function releaseController(): void {
-  controllerClaimed.value = false
-}
-watch(() => props.games.filter(game => game.processState === 'RUNNING').map(game => game.gameId).sort().join('|'), releaseController)
 const now = ref(new Date())
 const gamepadName = ref('')
 const muted = ref(false)
@@ -706,20 +700,15 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
     return
   }
   if (action === 'disconnected' || action === 'no-gamepad') {
-    releaseController()
     if (gamepadName.value) showNotice('手柄已断开，可重新连接或使用键鼠')
     gamepadName.value = ''
     return
   }
   if (name) gamepadName.value = name
-  if (document.hidden || !document.hasFocus()) return releaseController()
+  if (document.hidden || !document.hasFocus()) return
   if (props.exitPrompt) return emit('exitInput', action)
   if (props.blocked) return
   if (props.pathPrompt) return emit('pathInput', action)
-  if (controllerLocked.value) {
-    if (action === 'start') controllerClaimed.value = true
-    return
-  }
   if (soundSettingsOpen.value) {
     soundSettingsRef.value?.handleAction(action)
     return
@@ -775,7 +764,6 @@ onMounted(() => {
     if (Math.floor(date.getTime() / 60000) !== Math.floor(now.value.getTime() / 60000)) now.value = date
   }, 1000)
   window.addEventListener('keydown', onKeydown, true)
-  window.addEventListener('blur', releaseController)
   void startGamepadListener()
 })
 
@@ -786,7 +774,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', unlockAudio, true)
   window.removeEventListener('keydown', unlockAudio, true)
   window.removeEventListener('keydown', onKeydown, true)
-  window.removeEventListener('blur', releaseController)
   if (clockTimer) clearInterval(clockTimer)
   void audioContext?.close()
   audioContext = null
@@ -910,8 +897,7 @@ function taskStatus(task: TaskView): string {
           <button type="button" @click="showPanel('外观与音效')"><i class="bp-key">{{ glyphs.y }}</i>外观与音效</button>
         </main>
 
-        <div v-if="controllerLocked && gamepadName" class="bp-taskbar" role="status">按 {{ glyphs.menu }} 用手柄操作 GameHub</div>
-        <div v-else-if="panel !== '后台任务' && unresolved?.[0]" class="bp-taskbar" role="status"><span>{{ unresolved[0].name }}</span>按 {{ glyphs.menu }} 核对结果</div>
+        <div v-if="panel !== '后台任务' && unresolved?.[0]" class="bp-taskbar" role="status"><span>{{ unresolved[0].name }}</span>按 {{ glyphs.menu }} 核对结果</div>
         <div v-else-if="panel !== '后台任务' && focusedTask" class="bp-taskbar" role="status">
           <strong>{{ taskLabel(focusedTask) }}</strong>{{ taskStatus(focusedTask) }}
           <span>{{ games.find(game => game.gameId === focusedTask!.gameId)?.name }}</span>
