@@ -61,7 +61,10 @@ export const UI_SOUND_PRESETS: ReadonlyArray<UiSoundPreset> = [
     move: 'klick', game: 'turnoff', page: 'border', confirm: 'enter & back', back: 'nock',
     launch: 'jig1', success: 'jig0', failure: 'error',
   } },
-  { id: 'starlight', label: '星澜', hint: '清亮、空灵的长尾泛音', selection: originalSet('starlight') },
+  { id: 'starlight', label: '星澜', hint: '清亮、空灵的长尾泛音', selection: {
+    move: 'starlight-move', game: 'starlight-game', page: 'starlight-page', confirm: 'starlight-confirm',
+    back: 'ps5-menu-out', launch: 'starlight-launch', success: 'ps5-toast', failure: 'starlight-failure',
+  } },
 ]
 
 const STORAGE_KEY = 'gamehub.uiSoundSelection.v1'
