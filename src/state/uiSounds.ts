@@ -9,7 +9,7 @@
  */
 export type UiSoundKind = string
 export type UiSoundSelection = Record<string, string>
-export type UiSoundPresetId = 'switch' | 'retro' | 'harbor' | 'starlight' | 'custom'
+export type UiSoundPresetId = 'switch' | 'retro' | 'harbor' | 'starlight' | 'ps5' | 'custom'
 
 export interface UiSoundAction {
   kind: UiSoundKind
@@ -44,6 +44,11 @@ function originalSet(series: 'harbor' | 'starlight'): UiSoundSelection {
 
 export const DEFAULT_UI_SOUNDS = originalSet('harbor')
 
+export const PS5_UI_SOUNDS: UiSoundSelection = {
+  move: 'ps5-move', game: 'ps5-menu-in', page: 'ps5-page', confirm: 'ps5-activate',
+  back: 'ps5-close', launch: 'ps5-open', success: 'ps5-success', failure: 'ps5-edge',
+}
+
 export interface UiSoundPreset {
   id: Exclude<UiSoundPresetId, 'custom'>
   label: string
@@ -53,6 +58,7 @@ export interface UiSoundPreset {
 
 export const UI_SOUND_PRESETS: ReadonlyArray<UiSoundPreset> = [
   { id: 'harbor', label: '雾港', hint: '温润、低沉的空间回响', selection: DEFAULT_UI_SOUNDS },
+  { id: 'ps5', label: 'PS5 系统', hint: '轻盈短促的主机系统提示音', selection: PS5_UI_SOUNDS },
   { id: 'switch', label: 'Switch 清脆', hint: '短促明亮，适合快速浏览', selection: {
     move: 'tick', game: 'select', page: 'enter & back', confirm: 'thisone', back: 'nock',
     launch: 'turnon', success: 'bing', failure: 'error',
@@ -76,6 +82,11 @@ const soundNames: Record<string, string> = {
   'starlight-move': '星澜 · 轻触', 'starlight-game': '星澜 · 星跳', 'starlight-page': '星澜 · 掠空',
   'starlight-confirm': '星澜 · 确认', 'starlight-back': '星澜 · 返回', 'starlight-launch': '星澜 · 启动',
   'starlight-success': '星澜 · 星辉', 'starlight-failure': '星澜 · 沉音',
+  'ps5-move': 'PS5 · 移动', 'ps5-page': 'PS5 · 切页', 'ps5-activate': 'PS5 · 确认',
+  'ps5-close': 'PS5 · 关闭', 'ps5-open': 'PS5 · 打开', 'ps5-menu-in': 'PS5 · 菜单滑入',
+  'ps5-menu-out': 'PS5 · 菜单滑出', 'ps5-success': 'PS5 · 成功', 'ps5-toast': 'PS5 · 提示',
+  'ps5-bumper': 'PS5 · 轻碰', 'ps5-edge': 'PS5 · 到头', 'ps5-toggle-on': 'PS5 · 开关开',
+  'ps5-toggle-off': 'PS5 · 开关关', 'ps5-slider-up': 'PS5 · 加', 'ps5-slider-down': 'PS5 · 减',
   tick: '轻滴', select: '短点选', 'enter & back': '进退轻响', klick: '按键轻击', nock: '短叩',
   border: '边界轻碰', thisone: '选中提示', turnon: '开机短音', turnoff: '关机短音', error: '错误提示',
   bing: '清脆双铃', dada0: '低音双响', dada1: '明快双响', dada2: '上行双响', dada3: '下行双响',
@@ -84,7 +95,7 @@ const soundNames: Record<string, string> = {
   news: '资讯双音', 'popup+runtitle': '弹窗启动', settings: '设置连击', standby: '待机提示', user: '用户切换',
 }
 
-const soundModules = import.meta.glob('../assets/sounds/{switch,original}/*.wav', {
+const soundModules = import.meta.glob('../assets/sounds/{switch,original,ps5}/*.wav', {
   eager: true,
   query: '?url',
   import: 'default',
@@ -179,6 +190,7 @@ const legacyPresets = {
   starlight: legacySet('starlight-move', 'starlight-confirm', 'starlight-back', 'starlight-launch', 'starlight-confirm', 'starlight-back'),
   switch: legacySet('tick', 'bing', 'nock', 'turnon'),
   retro: legacySet('klick', 'dada1', 'enter & back', 'jig1'),
+  ps5: PS5_UI_SOUNDS,
 }
 
 function readProfiles(): Profiles {
