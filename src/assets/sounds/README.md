@@ -1,6 +1,6 @@
 # GameHub UI sounds
 
-`switch/` 包含用户提供的 **Nintendo Switch Sound Effects Library by GammelSami**（30 个 WAV）。`original/` 包含「雾港」和「星澜」两组原创合成音效，每组 8 个 WAV。所有素材均随应用离线分发。
+`switch/` 包含用户提供的 **Nintendo Switch Sound Effects Library by GammelSami**（30 个 WAV）。`original/` 包含「雾港」和「星澜」两组原创合成音效，每组 8 个 WAV，由 `scripts/generate_ui_sounds.py` 合成，可随时重新生成。所有素材均随应用离线分发。
 
 界面使用中文名称，持久化使用不含扩展名的文件名。首次使用选用「雾港」。每套出厂预设的八项动作分别使用不同的音效，用户可以为任意动作选择素材或「无」（`none`）。
 
