@@ -3,10 +3,8 @@
 //! to the big-picture frontend through a Tauri event.
 use gilrs::{Axis, Button, EventType, Gilrs};
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter};
 
 fn is_virtual(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -91,16 +89,6 @@ fn emit_action(app: &AppHandle, action: &str, name: &str) {
 }
 
 pub fn spawn(app: AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    let focused = Arc::new(AtomicBool::new(window.is_focused().unwrap_or(false)));
-    let window_focus = Arc::clone(&focused);
-    window.on_window_event(move |event| {
-        if let WindowEvent::Focused(value) = event {
-            window_focus.store(*value, Ordering::Release);
-        }
-    });
     std::thread::Builder::new()
         .name("gamehub-gamepad".to_owned())
         .spawn(move || {
@@ -113,9 +101,6 @@ pub fn spawn(app: AppHandle) {
             let mut armed = false;
             let mut repeat_at = Instant::now();
             loop {
-                if !focused.load(Ordering::Acquire) {
-                    armed = false;
-                }
                 while let Some(event) = gilrs.next_event() {
                     let name = pad_name(&gilrs.gamepad(event.id));
                     if is_virtual(&name) {
@@ -161,8 +146,7 @@ pub fn spawn(app: AppHandle) {
                 });
                 if !armed {
                     held = None;
-                    armed = focused.load(Ordering::Acquire)
-                        && direction.is_none()
+                    armed = direction.is_none()
                         && gilrs.gamepads().all(|(_, pad)| {
                             !pad.is_connected()
                                 || is_virtual(pad.name())

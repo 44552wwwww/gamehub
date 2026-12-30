@@ -705,7 +705,6 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
     return
   }
   if (name) gamepadName.value = name
-  if (document.hidden || !document.hasFocus()) return
   if (props.exitPrompt) return emit('exitInput', action)
   if (props.blocked) return
   if (props.pathPrompt) return emit('pathInput', action)

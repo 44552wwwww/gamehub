@@ -172,6 +172,17 @@ describe('大屏影院主页', () => {
     expect(view.emitted('launch')).toEqual([['1']])
   })
 
+  it('handles controller input while the launcher is in the background', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    const view = scene([game(0), game(1)])
+    await view.setProps({ layout: 'cinema' })
+    await flushPromises()
+    controller.send('right')
+    await nextTick()
+    expect(view.get('.bp-game-card.is-active').attributes('title')).toBe(game(1).name)
+    expect(view.emitted('launch')).toBeUndefined()
+  })
+
   it.each(['cinema', 'focus'] as const)('%s 操作区只在启动和外观间循环，返回后不误启动', async layout => {
     const view = scene([game(0)])
     await view.setProps({ layout })
@@ -234,7 +245,7 @@ describe('大屏影院主页', () => {
     await view.setProps({ unresolved: [] })
     expect(view.find('.bp-task-link strong').exists()).toBe(false)
   })
-  it('失焦时忽略输入，恢复后肩键切换一级页面，任务关闭后返回原页面', async () => {
+  it('rebinds pages after an interrupted saves view and returns to the original page', async () => {
     const current = { ...game(0), allowedActions: ['BACKUP' as const] }
     const view = scene([current, { ...game(1), processState: 'UNKNOWN' }])
     await view.setProps({ localSavesGame: current, cloudWait: '限流', localSavesView: {
@@ -243,12 +254,6 @@ describe('大屏影院主页', () => {
     } })
     await flushPromises()
     const send = async (action: string) => { controller.send(action); await flushPromises() }
-    vi.mocked(document.hasFocus).mockReturnValue(false)
-    await send('right')
-    await send('activate')
-    expect(view.emitted('launch')).toBeUndefined()
-    expect(view.get('.is-active').attributes('title')).toBe('游戏 0')
-    vi.mocked(document.hasFocus).mockReturnValue(true)
     await send('tab-next')
     expect(view.get('.play-records').text()).toContain('游戏记录')
     await send('down')
