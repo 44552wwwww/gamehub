@@ -28,6 +28,8 @@ fn action_for_button(button: Button) -> Option<&'static str> {
         Button::DPadRight => Some("right"),
         Button::LeftTrigger => Some("tab-prev"),
         Button::RightTrigger => Some("tab-next"),
+        Button::LeftTrigger2 => Some("period-prev"),
+        Button::RightTrigger2 => Some("period-next"),
         Button::Start => Some("start"),
         Button::Select => Some("select"),
         _ => None,
@@ -171,6 +173,8 @@ pub fn spawn(app: AppHandle) {
                                     Button::North,
                                     Button::LeftTrigger,
                                     Button::RightTrigger,
+                                    Button::LeftTrigger2,
+                                    Button::RightTrigger2,
                                     Button::Select,
                                     Button::Start,
                                 ]
@@ -201,8 +205,8 @@ mod tests {
     fn only_shoulders_change_pages() {
         assert_eq!(action_for_button(Button::LeftTrigger), Some("tab-prev"));
         assert_eq!(action_for_button(Button::RightTrigger), Some("tab-next"));
-        assert_eq!(action_for_button(Button::LeftTrigger2), None);
-        assert_eq!(action_for_button(Button::RightTrigger2), None);
+        assert_eq!(action_for_button(Button::LeftTrigger2), Some("period-prev"));
+        assert_eq!(action_for_button(Button::RightTrigger2), Some("period-next"));
     }
 
     #[test]

@@ -111,6 +111,7 @@ pub fn run() {
             commands::get_game_media,
             commands::fetch_game_media,
             commands::get_process_statuses,
+            commands::get_play_history,
             commands::get_auto_backup,
             commands::set_auto_backup,
             commands::prepare_auto_backup,

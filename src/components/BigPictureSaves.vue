@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
+import GamepadDirection from './GamepadDirection.vue'
 import type { CloudSnapshotInfo, GameSummary, RecoveryItem, SnapshotInfo, SnapshotMark, TaskView } from '../ipc/contracts'
 import * as ipc from '../ipc/client'
 import { cloudSource, formatBytes, formatDateTime } from '../utils/format'
@@ -37,7 +38,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   tab: [tab: Tab]
   close: []
-  feedback: [kind: 'move' | 'confirm' | 'back']
+  feedback: [kind: 'move' | 'page' | 'confirm' | 'back']
   backupLocal: []
   clearLocal: []
   undoClear: [recoveryId: string]
@@ -334,7 +335,7 @@ function switchTab(next: Tab): void {
   tab.value = next
   emit('tab', next)
   focus.value = 0
-  emit('feedback', 'move')
+  emit('feedback', 'page')
   if (next === 'cloud' && props.cloudConnected && !props.cloudWait) {
     emit('loadCloud')
   }
@@ -350,7 +351,7 @@ function focusAction(index: number): void {
 function run(index = focus.value): void {
   const action = actions.value[index]
   if (!action || action.disabled) return
-  emit('feedback', 'confirm')
+  if (action.key !== 'open-local') emit('feedback', 'confirm')
   action.run()
 }
 
@@ -367,7 +368,6 @@ function requestDeleteCloud(action: Action): void {
   if (!snapshot) return
   deleteCandidate.value = snapshot
   deleteFocus.value = 'cancel'
-  emit('feedback', 'confirm')
 }
 
 function finishDelete(confirmed: boolean): void {
@@ -476,8 +476,8 @@ defineExpose({ handleAction, handleKey, modal })
       </div>
     </div>
     <footer class="bp-page-hints" :inert="Boolean(deleteCandidate)">
-      <span v-if="!tools">← →　切换来源</span>
-      <span>↑ ↓　选择</span>
+      <span v-if="!tools"><GamepadDirection direction="horizontal" />切换来源</span>
+      <span><GamepadDirection direction="vertical" />选择</span>
       <span v-if="versionPosition && !focused?.disabled"><i class="bp-mini-key">{{ glyphs.a }}</i>恢复预览</span>
       <span v-if="versionPosition">{{ versionPosition }}</span>
     </footer>
@@ -549,8 +549,8 @@ defineExpose({ handleAction, handleKey, modal })
 .bp-save-row.is-danger.is-focused { border-color: #ffafb4; background: #562932de; }
 .bp-save-row.is-disabled .bp-save-main { opacity: .58; }
 .bp-page-hints { gap: 2em; color: #dbe4ed; font-size: .96em; }
-.bp-page-hints span { gap: .7em; }
-.bp-page-hints span:nth-child(2) { margin-right: auto; }
+.bp-page-hints > span { gap: .55em; }
+.bp-page-hints > span:nth-child(2) { margin-right: auto; }
 .bp-mini-key { display: inline-grid; width: 1.85em; height: 1.85em; place-items: center; border-radius: 50%; color: #10151a; background: #f3f7fa; font-size: .8em; font-style: normal; font-weight: 700; text-shadow: none; }
 .bp-delete-backdrop { position: absolute; z-index: 4; inset: 0; display: grid; place-items: center; padding: calc(24 * var(--tv)); background: rgba(2, 8, 17, 0.78); backdrop-filter: blur(calc(10 * var(--tv))); }
 .bp-delete-confirm { width: min(calc(570 * var(--tv)), 100%); padding: calc(28 * var(--tv)); border: 1px solid rgba(255, 148, 154, 0.33); border-radius: calc(22 * var(--tv)); background: #101a28; box-shadow: 0 calc(26 * var(--tv)) calc(70 * var(--tv)) rgba(0, 0, 0, 0.4); text-align: center; }

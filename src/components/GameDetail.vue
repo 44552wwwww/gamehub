@@ -32,6 +32,7 @@ const props = defineProps<{
   cloudError?: string | null
   operation?: string
   busyLabel?: string
+  terminating?: boolean
   activeTask?: TaskView | null
 }>()
 
@@ -75,7 +76,9 @@ const labels: Record<PrimaryAction, string> = {
   CONNECT_STORAGE: '重新连接网盘',
 }
 
+const stopAction = computed(() => props.terminating || props.game.processState === 'RUNNING')
 const primaryLabel = computed(() => {
+  if (props.terminating) return '正在结束…'
   if (props.busyLabel) return props.busyLabel
   if (props.game.processState === 'RUNNING') return '结束游戏'
   if (props.game.primaryAction === 'CONNECT_STORAGE' && connected.value) return '查看备份'
@@ -83,6 +86,7 @@ const primaryLabel = computed(() => {
   return labels[props.game.primaryAction]
 })
 const primaryDisabled = computed(() => {
+  if (props.terminating) return true
   if (props.game.processState === 'RUNNING') return Boolean(props.activeTask || props.busyLabel)
   return props.game.primaryAction === 'RUNNING' ||
     Boolean(props.activeTask || props.busyLabel) ||
@@ -309,15 +313,14 @@ function pick(action: 'edit' | 'location' | 'unlink' | 'delete'): void {
         </div>
         <div class="hero-actions" :inert="!game.roots">
           <button
-            class="btn btn-primary btn-launch"
-            :class="{ 'is-disabled': primaryDisabled }"
+            class="btn btn-launch"
+            :class="[stopAction ? 'is-stop' : 'btn-primary', { 'is-disabled': primaryDisabled }]"
+            :aria-busy="terminating || undefined"
             type="button"
             :disabled="primaryDisabled"
             @click="onPrimary"
           >
-            <svg v-if="game.primaryAction === 'RUNNING'" viewBox="0 0 24 24" width="17" height="17" fill="none" aria-hidden="true">
-              <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
-            </svg>
+            <UiIcon v-if="stopAction" class="stop-icon" :name="terminating ? 'refresh' : 'stop'" />
             <svg v-else-if="game.primaryAction === 'START_NEW' || game.primaryAction === 'RESTORE_AND_LAUNCH'" viewBox="0 0 24 24" width="17" height="17" fill="none" aria-hidden="true">
               <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
             </svg>
@@ -335,6 +338,7 @@ function pick(action: 'edit' | 'location' | 'unlink' | 'delete'): void {
       </div>
     </div>
     <section v-if="game.roots" class="desktop-content">
+      <slot name="beforeSaves" />
       <div class="save-overview">
         <button class="save-tile" type="button" :title="game.roots.map(root => root.path).join('\n')" @click="emit('openLocalSaves', game.gameId, true)">
           <UiIcon name="drive" />

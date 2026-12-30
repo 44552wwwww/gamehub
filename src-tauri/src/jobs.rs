@@ -1795,7 +1795,7 @@ fn orphaned_dir(data_dir: &Path) -> PathBuf {
 
 /// Writes through a uniquely named same-directory temp file, fsyncs it, then atomically
 /// replaces the destination. On Windows the rename replaces an existing destination file.
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,

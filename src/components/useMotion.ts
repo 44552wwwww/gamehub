@@ -10,6 +10,24 @@ function canAnimate(element: HTMLElement | null): element is HTMLElement {
   return !!element?.animate && !prefersReducedMotion() && !document.hidden
 }
 
+const edgeOffsets = { up: '0 -5px', down: '0 5px' }
+const edgeMotions = new WeakMap<HTMLElement, { direction: string; time: number; animation: Animation }>()
+
+export function edgeFeedback(direction: keyof typeof edgeOffsets, target: Element | null = document.activeElement) {
+  if (!(target instanceof HTMLElement) || target === document.body || !canAnimate(target)) return
+  const previous = edgeMotions.get(target)
+  const time = performance.now()
+  if (previous?.direction === direction && time - previous.time < 220) {
+    previous.time = time
+    return
+  }
+  previous?.animation.cancel()
+  const animation = target.animate([
+    { translate: '0 0' }, { translate: edgeOffsets[direction], offset: .35 }, { translate: '0 0' },
+  ], { duration: 150, easing, composite: 'add' })
+  edgeMotions.set(target, { direction, time, animation })
+}
+
 export function useTitleMotion(selection: WatchSource<string | undefined>) {
   const title = ref<HTMLElement | null>(null)
   watch(selection, (_, previous, onCleanup) => {

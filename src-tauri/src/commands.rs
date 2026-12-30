@@ -473,6 +473,11 @@ pub async fn lookup_game_rule(input: LookupGameRuleInput) -> ApiResponse<GameRul
 }
 
 #[tauri::command]
+pub fn get_play_history(state: State<'_, AppState>) -> ApiResponse<crate::playtime::PlayHistory> {
+    with_service(state, AppService::get_play_history)
+}
+
+#[tauri::command]
 pub fn get_process_statuses(state: State<'_, AppState>) -> ApiResponse<ProcessStatusResult> {
     with_service(state, |service| service.get_process_statuses())
 }

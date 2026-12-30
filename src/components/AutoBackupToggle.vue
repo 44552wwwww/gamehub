@@ -28,7 +28,7 @@ watch(setting, load, { immediate: true })
       <strong>退出时自动备份</strong>
       <small v-if="error">{{ error }}</small>
       <small v-else-if="status">{{ status }}</small>
-      <small v-else-if="!connected">本地仍可备份，联网后补传</small>
+      <small v-else-if="!connected">本地备份，连接网盘后可补传</small>
       <small v-else>退出后先本地备份，再上传网盘</small>
     </span>
     <i class="auto-backup-switch" aria-hidden="true"><b></b></i>

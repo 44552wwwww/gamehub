@@ -6,6 +6,7 @@ const paths = {
   sound: 'M3 9v6h4l5 4V5L7 9ZM16 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12',
   muted: 'M3 9v6h4l5 4V5L7 9Zm13 1 5 5m0-5-5 5',
   play: 'M6 4v16l13-8Z',
+  stop: 'M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z',
   chart: 'M4 4v16h16M9 15V9m5 6V4m5 11v-4',
   trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
   clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
@@ -27,7 +28,9 @@ const paths = {
 defineProps<{ name: keyof typeof paths }>()
 </script>
 <template>
-  <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" :stroke-width="name === 'more' ? 3.5 : 1.7" stroke-linecap="round" stroke-linejoin="round"><path :d="paths[name]" /></svg>
+  <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" :stroke-width="name === 'more' ? 3.5 : 1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path :d="paths[name]" :fill="name === 'stop' ? 'currentColor' : 'none'" />
+  </svg>
 </template>
 <style scoped>
 .ui-icon { width: 1.18em; height: 1.18em; flex-shrink: 0; vertical-align: middle; }

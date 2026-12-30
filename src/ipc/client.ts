@@ -351,6 +351,10 @@ export function fetchGameMedia(input: { gameId: string; steamId: number }): Prom
   return request
 }
 
+export function getPlayHistory() {
+  return invokeLogical('getPlayHistory', {})
+}
+
 export async function getProcessStatuses(): Promise<ProcessStatusResult> {
   return invokeLogical('getProcessStatuses', {})
 }

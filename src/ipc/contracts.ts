@@ -333,6 +333,8 @@ export interface GameProcessStatus {
   lastPlayedAt: string | null
 }
 
+export type PlayHistory = Record<string, { startedAt: string; endedAt: string }[]>
+
 export interface ProcessStatusResult {
   games: GameProcessStatus[]
 }
@@ -775,6 +777,7 @@ export const COMMAND_NAMES = {
   getGameMedia: 'get_game_media',
   fetchGameMedia: 'fetch_game_media',
   getProcessStatuses: 'get_process_statuses',
+  getPlayHistory: 'get_play_history',
   getAutoBackup: 'get_auto_backup',
   setAutoBackup: 'set_auto_backup',
   prepareAutoBackup: 'prepare_auto_backup',
@@ -832,6 +835,7 @@ export interface CommandInputMap {
   getGameMedia: { gameId: string }
   fetchGameMedia: { gameId: string; steamId: number }
   getProcessStatuses: Record<string, never>
+  getPlayHistory: Record<string, never>
   getAutoBackup: { gameId: string }
   setAutoBackup: { gameId: string; enabled: boolean }
   prepareAutoBackup: { gameId: string }
@@ -887,6 +891,7 @@ export interface CommandResultMap {
   getGameMedia: GameMediaView
   fetchGameMedia: GameMediaView
   getProcessStatuses: ProcessStatusResult
+  getPlayHistory: PlayHistory
   getAutoBackup: AutoBackupSettingView
   setAutoBackup: AutoBackupSettingView
   prepareAutoBackup: AutoBackupState

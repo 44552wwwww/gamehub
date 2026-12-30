@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, onBeforeUnmount, ref } from 'vue'
 import type { SuggestedRoot } from '../ipc/contracts'
 import UiIcon from './UiIcon.vue'
 
@@ -8,10 +8,32 @@ const props = defineProps<{
   programPath: string
   candidates: SuggestedRoot[]
   busy?: boolean
+  controller?: boolean
   error?: string | null
 }>()
 const emit = defineEmits<{ confirm: [roots: SuggestedRoot[]]; skip: [] }>()
 const checked = ref<boolean[]>(props.candidates.map((_, index) => index === 0))
+const dialog = ref<HTMLElement | null>(null)
+const previousFocus = document.activeElement
+
+function handleAction(action: string): void {
+  if (!props.controller || props.busy || !dialog.value) return
+  if (action === 'back') return emit('skip')
+  const controls = Array.from(dialog.value.querySelectorAll<HTMLElement>('input:enabled, footer button:enabled'))
+  const index = controls.findIndex(control => document.activeElement === control)
+  if (action === 'activate' && index >= 0) controls[index]?.click()
+  else if (['up', 'down', 'left', 'right', 'activate'].includes(action)) {
+    const step = action === 'up' || action === 'left' ? -1 : 1
+    const next = index < 0 ? 0 : (index + step + controls.length) % controls.length
+    controls[next]?.focus()
+  }
+}
+
+defineExpose({ handleAction })
+onMounted(() => { if (props.controller) handleAction('down') })
+onBeforeUnmount(() => {
+  if (props.controller && previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true })
+})
 
 function confirm(): void {
   const roots = props.candidates.filter((_, index) => checked.value[index])
@@ -22,7 +44,7 @@ function confirm(): void {
 <template>
   <Teleport to="body">
     <div class="modal-backdrop" @mousedown.self="!busy && emit('skip')">
-      <section class="missing-save-dialog" role="dialog" aria-modal="true" aria-labelledby="missing-save-title">
+      <section ref="dialog" class="missing-save-dialog" role="dialog" aria-modal="true" aria-labelledby="missing-save-title">
         <header class="editor-head">
           <div>
             <p class="eyebrow">首次退出 · 还没有存档位置</p>
@@ -35,7 +57,7 @@ function confirm(): void {
           <p class="missing-save-program"><span>程序</span>{{ programPath }}</p>
           <div v-if="candidates.length" class="missing-save-candidates">
             <label v-for="(candidate, index) in candidates" :key="candidate.path" class="missing-save-candidate">
-              <input v-model="checked[index]" type="checkbox" />
+              <input v-model="checked[index]" type="checkbox" :disabled="busy" />
               <span class="missing-save-candidate-kind">{{ candidate.kind === 'DIRECTORY' ? '目录' : '文件' }}</span>
               <span class="missing-save-candidate-path">{{ candidate.path }}</span>
             </label>
@@ -65,6 +87,7 @@ function confirm(): void {
 .missing-save-candidate { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: rgba(5, 16, 28, .28); cursor: pointer; }
 .missing-save-candidate:has(input:checked) { border-color: rgba(66, 223, 138, .5); background: rgba(26, 87, 64, .16); }
 .missing-save-candidate input { accent-color: var(--green); }
+.missing-save-candidate:focus-within, .missing-save-footer button:focus { outline: 2px solid var(--text); outline-offset: 2px; }
 .missing-save-candidate-kind { color: var(--muted); font-size: 11px; }
 .missing-save-candidate-path { font-size: 12px; line-height: 1.5; word-break: break-all; }
 .missing-save-empty { margin-top: 16px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: 10px; color: var(--muted); font-size: 12px; line-height: 1.7; }

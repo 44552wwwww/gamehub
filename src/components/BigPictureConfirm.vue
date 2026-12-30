@@ -98,7 +98,7 @@ function moveFocus(index: number): void {
 function activate(index = focus.value): void {
   const choice = choices.value[index]
   if (!choice || choice.disabled) return
-  emit('feedback', 'confirm')
+  emit('feedback', choice.key === 'cancel' ? 'back' : 'confirm')
   choice.run()
 }
 
@@ -106,7 +106,7 @@ function handleAction(action: string): void {
   if (action === 'up') moveFocus(focus.value - 1)
   else if (action === 'down') moveFocus(focus.value + 1)
   else if (action === 'activate') activate()
-  else if (action === 'back' && !props.busy) emit('cancel')
+  else if (action === 'back') activate(choices.value.findIndex(choice => choice.key === 'cancel'))
 }
 
 defineExpose({ handleAction })

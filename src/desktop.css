@@ -110,6 +110,9 @@ html[data-theme="light"] .game-detail .hero-shade { background: linear-gradient(
 }
 .game-detail .hero-actions .btn { min-height: calc(45 * var(--step)); font-size: var(--copy); }
 .game-detail .hero-actions .btn-launch { min-width: calc(145 * var(--step)); padding: 0 1.55em; font-weight: 670; }
+.game-detail .btn-launch.is-stop { background: var(--stop-bg); color: var(--stop-ink); border-color: transparent; }
+.game-detail .btn-launch.is-stop:enabled:hover { background: var(--stop-hover); }
+html[data-palette="paper"] .btn-launch.is-stop { border-color: var(--stop-ink); }
 .game-detail .hero-actions .desktop-saves, .game-detail .hero-actions .desktop-more { background: #182537c9; color: #f3f7ff; border-color: #ffffff1a; backdrop-filter: blur(12px); }
 .game-detail .hero-actions .desktop-more { padding: 0; width: calc(45 * var(--step)); }
 .game-detail .hero-actions .desktop-saves:hover, .game-detail .hero-actions .desktop-more:hover { background: #324359e8; }

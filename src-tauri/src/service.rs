@@ -737,6 +737,17 @@ impl AppService {
         crate::cloud::inspect_cloud_game(&self.data_dir, input)
     }
 
+    pub fn get_play_history(&mut self) -> AppResult<crate::playtime::PlayHistory> {
+        self.check_ready()?;
+        let library = self.library.as_ref().expect("checked ready");
+        let ids: Vec<_> = library
+            .games
+            .iter()
+            .map(|game| game.game_id.clone())
+            .collect();
+        self.playtime.history(&ids)
+    }
+
     /// Lightweight status poll: no images, paths, poster/icon base64 or detail cloning.
     pub fn get_process_statuses(&mut self) -> AppResult<ProcessStatusResult> {
         self.check_ready()?;
@@ -3459,6 +3470,43 @@ mod tests {
             fs::read(tmp.path().join("library.json")).unwrap(),
             b"{ broken".to_vec()
         );
+    }
+
+    #[test]
+    fn play_history_persists_completed_launch_and_matches_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = create_fake_exe(&tmp.path().join("Game"), "Demo.exe");
+        let saves = tmp.path().join("Saves");
+        fs::create_dir_all(&saves).unwrap();
+        let data_dir = tmp.path().join("data");
+        let (fake, state) = FakeProcessService::new();
+        let mut service =
+            AppService::open_at_with_process_service(data_dir.clone(), Box::new(fake));
+        let game = add_game_to(&mut service, &program, &saves, "游玩统计");
+        let request = |request_id: &str| RequestInput {
+            game_id: game.game_id.clone(),
+            request_id: request_id.to_owned(),
+        };
+        service.launch_game(request("launch")).unwrap();
+        assert!(service.get_play_history().unwrap()[&game.game_id].is_empty());
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        service.terminate_game(request("stop")).unwrap();
+        let status = service.get_process_statuses().unwrap().games.remove(0);
+        assert_eq!(status.process_state, ProcessState::Stopped);
+        assert!(status.playtime_seconds >= 1);
+        drop(service);
+        let mut reopened = AppService::open_at_with_process_service(
+            data_dir,
+            Box::new(FakeProcessService::from_state(state)),
+        );
+        let history = serde_json::to_value(reopened.get_play_history().unwrap()).unwrap();
+        let sessions = history[&game.game_id].as_array().unwrap();
+        assert_eq!(sessions.len(), 1);
+        let session = &sessions[0];
+        let start = chrono::DateTime::parse_from_rfc3339(session["startedAt"].as_str().unwrap()).unwrap();
+        let end = chrono::DateTime::parse_from_rfc3339(session["endedAt"].as_str().unwrap()).unwrap();
+        assert_eq!((end - start).num_seconds() as u64, status.playtime_seconds);
+        assert_eq!(session["endedAt"], status.last_played_at.unwrap());
     }
 
     #[test]

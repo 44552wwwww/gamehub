@@ -6,6 +6,7 @@ import ActionConfirmDialog from './components/ActionConfirmDialog.vue'
 import ActionDialog from './components/ActionDialog.vue'
 import GameDetail from './components/GameDetail.vue'
 import GameEditor from './components/GameEditor.vue'
+import GuideHint from './components/GuideHint.vue'
 import UiIcon from './components/UiIcon.vue'
 import GameList from './components/GameList.vue'
 import LocalSaveDialog from './components/LocalSaveDialog.vue'
@@ -13,6 +14,7 @@ import DeleteGameDialog from './components/DeleteGameDialog.vue'
 import StorageDialog from './components/StorageDialog.vue'
 import TaskStrip from './components/TaskStrip.vue'
 import BigPicture from './components/BigPicture.vue'
+import PlayRecords from './components/PlayRecords.vue'
 import UpdateDialog from './components/UpdateDialog.vue'
 import UiSoundSettingsDialog from './components/UiSoundSettingsDialog.vue'
 import MissingSavePathPrompt from './components/MissingSavePathPrompt.vue'
@@ -42,13 +44,15 @@ import { provideArtCache } from './components/useBigPictureArt'
 
 const store = createLibraryStore()
 const artCache = provideArtCache()
-provide(backupSettingsKey, createBackupSettings())
+const backupSettings = createBackupSettings()
+provide(backupSettingsKey, backupSettings)
 const { state } = store
 const theme = ref(readTheme())
 const screenTheme = ref(readScreenTheme())
 const layout = ref(readLayout())
 const dismissedTaskIds = ref<Set<string>>(readDismissedTaskIds())
 const bigPictureOpen = ref(false)
+const bigPicture = ref<InstanceType<typeof BigPicture> | null>(null)
 const settings = ref<HTMLDialogElement | null>(null)
 const version = __APP_VERSION__
 const updateOpen = ref(false)
@@ -60,7 +64,7 @@ let updateTimer: number | null = null
 let bigPictureRunningGameId: string | null = null
 const autoBackupStarting = ref(new Set<string>())
 const launching = ref(new Set<string>())
-const terminatingGames = new Set<string>()
+const terminatingGames = ref(new Set<string>())
 const checkingReceipt = ref(false)
 const receiptErrors = ref(new Map<string, string>())
 const unresolved = computed(() => pendingReceipts().map(({ gameId, requestId }) => ({
@@ -188,6 +192,7 @@ const taskStore = createTaskStore({ getTask: (taskId) => ipc.getTask({ taskId })
 const artRevision = ref<Record<string, number>>({})
 const editor = ref<{ key: number; gameId: string | null; game: GameDetailModel | null; artwork?: boolean; dropPath?: string } | null>(null)
 const missingSavePrompt = ref<{ detail: GameDetailModel; candidates: SuggestedRoot[] } | null>(null)
+const pathPromptDialog = ref<InstanceType<typeof MissingSavePathPrompt> | null>(null)
 const missingSaveBusy = ref(false)
 const missingSaveError = ref<string | null>(null)
 const missingSaveSeenKey = 'gamehub.missingSavePrompted.v1'
@@ -270,6 +275,69 @@ const selectedDetail = computed<GameDetailModel | null>(() =>
 )
 const displayedGame = computed(() => selectedDetail.value ??
   (state.detailLoadingId === state.selectedGameId ? selectedGame.value : null))
+const guideKey = 'gamehub.guideSeen.v1'
+const guide = ref<{ gameId: string | null; localOnly: boolean } | null>(null)
+let guideInitialized = false
+
+function startGuide(gameId: string | null): void {
+  guide.value = { gameId, localOnly: false }
+}
+
+function initGuide(): void {
+  if (guideInitialized) return
+  guideInitialized = true
+  try {
+    if (localStorage.getItem(guideKey)) return
+    if (!state.gameOrder.length) startGuide(null)
+    else localStorage.setItem(guideKey, '1')
+  } catch {
+    if (!state.gameOrder.length) startGuide(null)
+  }
+}
+
+function finishGuide(): void {
+  guide.value = null
+  try {
+    localStorage.setItem(guideKey, '1')
+  } catch {
+    return
+  }
+}
+
+const guideStep = computed(() => {
+  const game = selectedDetail.value
+  if (!guide.value || !game || game.gameId !== guide.value.gameId || game.processState !== 'STOPPED') return null
+  const launchable = ['LAUNCH', 'LAUNCH_ONLY', 'START_NEW'].includes(game.primaryAction)
+  if (!game.roots.length) return launchable ? 'path' : 'configure'
+  const setting = backupSettings(game.gameId).state
+  if (!setting.loaded) return setting.error ? 'retry' : null
+  if (!setting.enabled) return 'backup'
+  if (state.storage.state !== 'CONNECTED' && !guide.value.localOnly) return 'cloud'
+  return launchable ? 'launch' : null
+})
+const backupTarget = ref<string | null>(null)
+const guidedBackup = computed(() => {
+  const game = selectedDetail.value
+  return game && game.gameId === backupTarget.value && game.gameId === guide.value?.gameId &&
+    game.roots.length && backupSettings(game.gameId).state.enabled ? game : null
+})
+
+function openStorageForGame(): void {
+  backupTarget.value = state.selectedGameId
+  storageOpen.value = true
+}
+
+function startFirstBackup(): void {
+  const game = guidedBackup.value
+  if (!game || state.storage.state !== 'CONNECTED' || !game.allowedActions.includes('CLOUD_BACKUP')) return
+  storageOpen.value = false
+  beginCloudBackup(game.gameId)
+}
+
+watch(storageOpen, open => { if (!open) backupTarget.value = null })
+watch(() => state.selectedGameId, id => {
+  if (guide.value?.gameId && guide.value.gameId !== id) finishGuide()
+})
 const detailPane = ref<HTMLElement | null>(null)
 watch(() => state.selectedGameId, () => {
   if (detailPane.value) detailPane.value.scrollTop = 0
@@ -434,6 +502,13 @@ watch(
       const previous = lastTaskStates.get(task.taskId)
       lastTaskStates.set(task.taskId, task.state)
       if (task.state === 'FINISHED' && previous !== 'FINISHED') {
+        const backupDone = (task.action === 'BACKUP' || task.action === 'CLOUD_BACKUP') && !task.error &&
+          task.result && task.result.failedItems.length === 0 && task.result.completedSteps.length > 0
+        if (backupDone) bigPicture.value?.playResult('success')
+        else if ((task.error || task.result?.failedItems.length) && task.error?.code !== 'TASK_CANCELLED' &&
+          !task.error?.code.endsWith('OUTCOME_UNKNOWN') && task.result?.launchState !== 'UNKNOWN') {
+          bigPicture.value?.playResult('failure')
+        }
         if (task.action === 'CLOUD_BACKUP' && !task.error) refreshVisibleCloud(task.gameId)
         if (task.action === 'RESTORE_AND_LAUNCH' && task.result?.launchState === 'LAUNCHED') {
           const game = state.gamesById[task.gameId]
@@ -449,13 +524,7 @@ watch(
           }
           void drainAutoBackupQueue()
         }
-        if (
-          task.action === 'CLOUD_BACKUP' &&
-          !task.error &&
-          task.result &&
-          task.result.failedItems.length === 0 &&
-          task.result.completedSteps.length > 0
-        ) {
+        if (task.action === 'CLOUD_BACKUP' && backupDone) {
           // Successful uploads are already visible in the detail status; don't leave the
           // technical task strip pinned on screen. Failures/WAITING_USER stay until handled.
           window.setTimeout(() => dismissTask(task.taskId), 6000)
@@ -480,6 +549,7 @@ watch(() => new Map(Object.values(state.gamesById).map(game => [game.gameId, gam
   }
   for (const [id, status] of states) {
     if (status === 'RUNNING' && previous.get(id) !== 'RUNNING') {
+      if (guide.value?.gameId === id) finishGuide()
       sessions.add(id)
       if (bigPictureOpen.value && previous.has(id) && !bigPictureRunningGameId) {
         bigPictureRunningGameId = id
@@ -629,6 +699,7 @@ onBeforeUnmount(() => {
 async function reloadLibrary() {
   const boot = await store.load()
   if (boot) {
+    initGuide()
     // Historical finished tasks must not replay completion notices or network requests.
     for (const task of boot.tasks) {
       if (task.state === 'FINISHED' && !taskStore.getTask(task.taskId)) lastTaskStates.set(task.taskId, task.state)
@@ -848,12 +919,14 @@ async function maybeAutoBackupAfterExit(gameId: string, session: symbol): Promis
     } else {
       setAutoBackupStatus(gameId, '本地已备份')
       store.setNotice(`${name} · 本地已备份`)
+      bigPicture.value?.playResult('success')
     }
     void drainAutoBackupQueue()
   } catch (error) {
     if (current()) {
       if (blocked()) return
       pendingExits.value.delete(gameId)
+      if (!(error instanceof ipc.IpcTransportError)) bigPicture.value?.playResult('failure')
     }
     store.setNotice(`自动备份检查失败：${ipc.errorText(error)}`)
   } finally {
@@ -942,10 +1015,12 @@ async function refreshArtwork(gameId: string, downloaded: Promise<unknown>): Pro
 }
 
 async function onSaved(gameId: string): Promise<void> {
+  const adding = editor.value?.gameId === null && guide.value?.gameId === null
   artCache.invalidate(gameId)
   editor.value = null
   await reloadLibrary()
   await store.selectGame(gameId)
+  if (adding && guide.value?.gameId === null && state.selectedGameId === gameId) startGuide(gameId)
   void store.loadLocalSaves(gameId, true)
   store.setNotice('游戏已保存到本地库')
 }
@@ -959,6 +1034,7 @@ async function onLaunch(gameId: string): Promise<boolean> {
     if (result.launched && state.gamesById[gameId]) state.gamesById[gameId].processState = result.processState
     await store.refreshGame(gameId)
     const stopped = state.gamesById[gameId]?.processState === 'STOPPED'
+    if (!result.launched && stopped) bigPicture.value?.playResult('failure')
     store.setNotice(result.launched ? (stopped ? '游戏已退出' : '游戏已启动') : '游戏未启动，请检查运行状态')
     return result.launched
   } catch (error) {
@@ -966,7 +1042,7 @@ async function onLaunch(gameId: string): Promise<boolean> {
       game.processState = 'UNKNOWN'
       const refreshed = await store.refreshGame(gameId)
       if (refreshed?.processState === 'RUNNING') return true
-    }
+    } else bigPicture.value?.playResult('failure')
     store.setNotice(ipc.errorText(error))
     return false
   } finally {
@@ -976,8 +1052,8 @@ async function onLaunch(gameId: string): Promise<boolean> {
 
 async function terminateGame(gameId: string): Promise<void> {
   const game = state.gamesById[gameId]
-  if (!game || game.processState !== 'RUNNING' || terminatingGames.has(gameId)) return
-  terminatingGames.add(gameId)
+  if (!game || game.processState !== 'RUNNING' || terminatingGames.value.has(gameId)) return
+  terminatingGames.value.add(gameId)
   try {
     const result = await ipc.terminateGame({ gameId, requestId: ipc.createRequestId() })
     await store.refreshGame(gameId)
@@ -986,12 +1062,19 @@ async function terminateGame(gameId: string): Promise<void> {
     store.setNotice(`结束游戏失败：${ipc.errorText(error)}`)
     await store.refreshGame(gameId).catch(() => null)
   } finally {
-    terminatingGames.delete(gameId)
+    terminatingGames.value.delete(gameId)
   }
+}
+
+const recordsOpen = ref(false)
+function openLibraryGame(gameId: string | null) {
+  recordsOpen.value = false
+  void store.selectGame(gameId)
 }
 
 async function openBigPicture(): Promise<void> {
   if (planBusy.value || pendingConfirm.value || localSavesGameId.value) return
+  recordsOpen.value = false
   bigPictureOpen.value = true
   try {
     await getCurrentWindow().setFullscreen(true)
@@ -1180,6 +1263,7 @@ async function requestPlan(request: PlanRequest): Promise<void> {
     const quickCloudRequest = localSavesGameId.value === null && request.action === 'CLOUD_BACKUP'
     if (!(dialogRequest || quickCloudRequest)) return
     const info = actionErrorInfo(error)
+    bigPicture.value?.playResult('failure')
     if (quickCloudRequest && !dialogRequest) {
       store.setNotice(info.message)
       return
@@ -1255,6 +1339,7 @@ async function onStorageChanged(): Promise<void> {
 }
 
 async function onCloudAdopted(gameId: string): Promise<void> {
+  if (guide.value) finishGuide()
   storageOpen.value = false
   await reloadLibrary()
   await store.selectGame(gameId)
@@ -1291,6 +1376,7 @@ async function confirmPlan(confirmations: string[]): Promise<void> {
       return
     }
     const info = actionErrorInfo(error)
+    bigPicture.value?.playResult('failure')
     confirmError.value = info.message
     // 过期 / 目标变化 / 预览过期 / 确认项不符：显示“重新预检”，用同一份参数重新取计划。
     confirmErrorCanReplan.value = shouldReplanAfterError(info)
@@ -1377,7 +1463,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
 <template>
 <div class="app-shell" :class="{ 'is-big-picture': bigPictureOpen }">
     <header class="topbar" data-tauri-drag-region>
-      <button class="brand" type="button" aria-label="GameHub 首页" @click="store.selectGame(state.selectedGameId ?? state.gameOrder[0] ?? null)">
+      <button class="brand" type="button" aria-label="GameHub 首页" @click="openLibraryGame(state.selectedGameId ?? state.gameOrder[0] ?? null)">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none">
             <path d="M7.5 8.2h9a3.5 3.5 0 0 1 3.4 2.7l1 4.3a2.3 2.3 0 0 1-4 2l-2-1.7h-5.8l-2 1.7a2.3 2.3 0 0 1-4-2l1-4.3a3.5 3.5 0 0 1 3.4-2.7Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
@@ -1387,16 +1473,17 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
         <span>Game<span class="brand-accent">Hub</span></span>
       </button>
 
+      <nav v-if="state.gameOrder.length" class="records-nav" aria-label="桌面模式">
+        <button :aria-current="!recordsOpen ? 'page' : undefined" @click="recordsOpen = false">游戏库</button>
+        <button :aria-current="recordsOpen ? 'page' : undefined" @click="recordsOpen = true">游戏记录</button>
+      </nav>
       <div class="top-actions" data-tauri-drag-region>
-        <template v-if="!state.gameOrder.length">
-          <button class="btn btn-quiet" type="button" @click="storageOpen = true"><UiIcon name="cloud" />从网盘找回</button>
-        </template>
         <button
           class="storage-chip"
           :class="`is-${state.storage.state.toLowerCase()}`"
           type="button"
           :title="state.storage.message"
-          @click="storageOpen = true"
+          @click="openStorageForGame"
         >
           <UiIcon :name="state.storage.state === 'CONNECTED' ? 'saved' : 'cloud'" />{{ storageLabel }}
         </button>
@@ -1456,13 +1543,23 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           </svg>
         </div>
         <h1>添加第一款游戏</h1>
-        <p class="empty-copy">选择本机游戏程序，GameHub 会尝试识别游戏和存档目录。</p>
-        <button class="btn btn-primary btn-large" data-testid="add-game" type="button" @click="openAdd">
-          <span aria-hidden="true">＋</span> 添加游戏
-        </button>
+        <p class="empty-copy">把游戏程序（.exe）或快捷方式（.lnk）拖到这里，每次一个。</p>
+        <div class="empty-actions">
+          <button class="btn btn-primary btn-large" data-testid="add-game" type="button" @click="openAdd">
+            <UiIcon name="plus" />添加游戏
+          </button>
+          <button class="btn btn-secondary btn-large" type="button" @click="storageOpen = true"><UiIcon name="cloud" />从网盘找回</button>
+        </div>
+        <ul v-if="guide" class="onboarding-steps">
+          <li><UiIcon name="grid" /><strong>统一启动</strong><small>集中管理不同硬盘上的游戏</small></li>
+          <li><UiIcon name="history" /><strong>自动备份</strong><small>开启后，退出游戏时备份进度</small></li>
+          <li><UiIcon name="cloud" /><strong>跨设备恢复</strong><small>连接网盘，在新电脑上接着玩</small></li>
+        </ul>
+        <button v-if="guide" type="button" class="btn btn-quiet btn-small" @click="finishGuide">跳过引导</button>
       </div>
     </main>
 
+    <PlayRecords v-else-if="recordsOpen" :games="bigPictureGames" @back="recordsOpen = false" @game="openLibraryGame" />
     <main v-else class="workspace">
       <GameList
         :games="state.gameOrder.map((id) => state.gamesById[id]).filter((game): game is GameSummary => Boolean(game))"
@@ -1474,7 +1571,7 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
         @edit="openEdit"
         @change-icon="(id) => openEdit(id, true)"
       />
-      <section ref="detailPane" class="detail-pane" aria-live="polite" :aria-busy="!!displayedGame && !selectedDetail">
+      <section ref="detailPane" class="detail-pane" :data-guide="guideStep" aria-live="polite" :aria-busy="!!displayedGame && !selectedDetail">
         <GameDetail
           v-if="displayedGame"
           :art-revision="artRevision[displayedGame.gameId] ?? 0"
@@ -1487,15 +1584,21 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           @edit="openEdit"
           :operation="saveOperation || cloudWait || conflict(displayedGame.gameId)"
           :busy-label="conflict(displayedGame.gameId)"
+          :terminating="terminatingGames.has(displayedGame.gameId)"
           @refresh-cloud="(id) => loadCloud(id, true)"
           @preview-cloud="previewCloud"
           @open-location="onOpenLocation"
           @unlink="askUnlink"
           @open-local-saves="openLocalSaves"
-          @open-storage="storageOpen = true"
+          @open-storage="openStorageForGame"
           @delete-game="openDeleteGame"
           @cloud-backup="beginCloudBackup"
         >
+          <template #beforeSaves>
+            <GuideHint v-if="guideStep === 'launch' || guideStep === 'path'" :step="guideStep" @skip="finishGuide" />
+          </template>
+          <GuideHint v-if="guide && (guideStep === 'backup' || guideStep === 'cloud' || guideStep === 'configure' || guideStep === 'retry')"
+            :step="guideStep" @skip="finishGuide" @connect="openStorageForGame" @local="guide.localOnly = true" />
           <TaskStrip
             v-if="selectedGameTasks.length"
             :tasks="selectedGameTasks"
@@ -1545,7 +1648,10 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
           </select>
         </div>
         <div class="settings-row"><UiIcon name="sound" />大屏 UI 音效
-          <button type="button" class="btn btn-secondary" data-testid="ui-sound-settings" @click="settings?.close(); soundSettingsOpen = true">自定义四个音效</button>
+          <button type="button" class="btn btn-secondary" data-testid="ui-sound-settings" @click="settings?.close(); soundSettingsOpen = true">音效设置</button>
+        </div>
+        <div class="settings-row"><UiIcon name="info" />新手引导
+          <button type="button" class="btn btn-secondary" data-testid="replay-guide" @click="settings?.close(); startGuide(state.selectedGameId)">重新查看</button>
         </div>
         <div class="settings-row"><UiIcon name="cloud" />{{ storageLabel }}
           <button type="button" class="btn btn-secondary" @click="settings?.close(); storageOpen = true">管理连接</button>
@@ -1557,6 +1663,9 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
     </dialog>
     <MissingSavePathPrompt
       v-if="missingSavePrompt"
+      ref="pathPromptDialog"
+      :key="missingSavePrompt.detail.gameId"
+      :controller="bigPictureOpen"
       :game-name="missingSavePrompt.detail.name"
       :program-path="missingSavePrompt.detail.programPath"
       :candidates="missingSavePrompt.candidates"
@@ -1571,6 +1680,8 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
       :game="editor.game"
       :drop-path="editor.dropPath"
       :start-artwork="editor.artwork"
+      :guided="guide?.gameId === null && editor.gameId === null"
+      @skip="finishGuide"
       @media-pending="refreshArtwork"
       @saved="onSaved"
       @cancel="editor = null"
@@ -1590,6 +1701,9 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
     <StorageDialog
       :open="storageOpen"
       :storage="state.storage"
+      :backup-game="guidedBackup?.name"
+      :can-backup="Boolean(guidedBackup?.allowedActions.includes('CLOUD_BACKUP') && !selectedActiveTask && !saveOperation && !cloudWait && !conflict(guidedBackup.gameId))"
+      @backup="startFirstBackup"
       @close="storageOpen = false"
       @changed="onStorageChanged"
       @adopted="onCloudAdopted"
@@ -1626,16 +1740,20 @@ async function onRetryLaunch(taskId: string, gameId: string): Promise<void> {
 
     <BigPicture
       v-if="bigPictureOpen"
+      ref="bigPicture"
       v-model:theme="screenTheme"
       v-model:layout="layout"
       :exit-prompt="closePrompt"
       @exit-input="exitInput"
+      :path-prompt="Boolean(missingSavePrompt)"
+      @path-input="pathPromptDialog?.handleAction($event)"
       :games="bigPictureGames"
       :initial-game-id="state.selectedGameId"
       :version-keys="versionKeys"
       :blocked="bigPictureBlocked"
       :tasks="allTasks"
       :busy-games="busyGames"
+      :terminating-games="terminatingGames"
       :unresolved="unresolved"
       :checking-receipt="checkingReceipt"
       :action-busy-task-id="taskActionBusyId"

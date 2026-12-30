@@ -394,7 +394,7 @@ pub fn storage_status_from_disk(data_dir: &Path) -> StorageStatus {
             state: StorageState::Connected,
             provider: Some(STORAGE_PROVIDER_DISPLAY.to_owned()),
             message:
-                "已配置并验证，启动时未联网；实时状态以 checkStorage 只读检查为准（身份未识别）"
+                "上次连接验证通过，未识别网盘账号。启动时未联网，请点击「重新检查连接」确认当前状态。"
                     .to_owned(),
             connected_at: Some(verified_at.clone()),
         },
@@ -953,6 +953,8 @@ mod tests {
         assert_eq!(status.state, StorageState::Connected);
         assert_eq!(status.provider.as_deref(), Some(STORAGE_PROVIDER_DISPLAY));
         assert!(status.message.contains("启动时未联网"));
+        assert!(status.message.contains("重新检查连接"));
+        assert!(status.message.contains("未识别网盘账号"));
         assert_eq!(
             status.connected_at.as_deref(),
             Some("2026-12-25T20:00:01+08:00")

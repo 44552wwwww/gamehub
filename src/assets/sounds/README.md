@@ -1,16 +1,20 @@
 # GameHub UI sounds
 
-The WAVs in `switch/` are the **Nintendo Switch Sound Effects Library by GammelSami**, supplied by the user. All 30 files are bundled locally and are available as choices in the desktop Settings → UI 音效 dialog.
+`switch/` 包含用户提供的 **Nintendo Switch Sound Effects Library by GammelSami**（30 个 WAV）。`original/` 包含「雾港」和「星澜」两组原创合成音效，每组 8 个 WAV。所有素材均随应用离线分发。
 
-The four action slots can be configured independently. The current defaults are:
+界面使用中文名称，持久化使用不含扩展名的文件名。首次使用选用「雾港」。每套出厂预设的八项动作分别使用不同的音效，用户可以为任意动作选择素材或「无」（`none`）。
 
-- `move` → `tick.wav`
-- `confirm` → `select.wav`
-- `back` → `enter & back.wav`
-- `launch` → `turnon.wav`
+| 动作 | 雾港 | 星澜 | Switch 清脆 | 复古街机 |
+| --- | --- | --- | --- | --- |
+| 焦点移动 `move` | 轻触 | 轻触 | 轻滴 | 按键轻击 |
+| 游戏切换 `game` | 拨动 | 星跳 | 短点选 | 关机短音 |
+| 页面切换 `page` | 潮涌 | 掠空 | 进退轻响 | 边界轻碰 |
+| 确认 `confirm` | 确认 | 确认 | 选中提示 | 进退轻响 |
+| 返回 `back` | 返回 | 返回 | 短叩 | 短叩 |
+| 启动 `launch` | 启动 | 启动 | 开机短音 | 跳步上行 |
+| 备份成功 `success` | 归航 | 星辉 | 清脆双铃 | 跳步短拍 |
+| 操作失败 `failure` | 低鸣 | 沉音 | 错误提示 | 错误提示 |
 
-The mapping is stored per-user in the webview localStorage (`gamehub.uiSoundSelection.v1`). Add new actions to `src/state/uiSounds.ts` (`UI_SOUND_ACTIONS` + `DEFAULT_UI_SOUNDS`) and call `sound('your-action-id')` in `BigPicture.vue`; the settings dialog, preload and persistence pick them up automatically.
+WebView 使用 `gamehub.uiSoundProfiles.v2` 保存当前配置、各套独立搭配和自定义初始值。微调即时保存，不切换到自定义。「恢复默认」只还原当前配置；自定义还原为首次复制或迁移的搭配。兼容读取 `gamehub.uiSoundSelection.v1`、`gamehub.uiSoundPreset.v1` 和 `gamehub.uiSoundCustom.v1`。
 
-Only the big-picture UI plays sounds. The desktop UI does not play automatic UI sounds.
-
-`BigPicture.vue` also keeps a Web Audio synthesized fallback for the original four action kinds when a selected sample cannot be decoded.
+仅大屏模式自动播放反馈。桌面模式可手动试听。素材解码失败时使用 Web Audio 合成提示音；选「无」时不加载、不试听，也不合成该动作的声音。

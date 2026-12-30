@@ -13,7 +13,9 @@ import type {
 } from '../ipc/contracts'
 import { UI_SOUND_ACTIONS, loadUiSoundSelection, uiSoundUrlForAction, type UiSoundKind } from '../state/uiSounds'
 import UiIcon from './UiIcon.vue'
+import { edgeFeedback } from './useMotion'
 import BigPictureSaves from './BigPictureSaves.vue'
+import PlayRecords from './PlayRecords.vue'
 import BigPictureConfirm from './BigPictureConfirm.vue'
 import AutoBackupToggle from './AutoBackupToggle.vue'
 import TaskStrip from './TaskStrip.vue'
@@ -43,6 +45,7 @@ const props = defineProps<{
   versionKeys?: Map<string, string>
   blocked?: boolean
   exitPrompt?: boolean
+  pathPrompt?: boolean
   tasks?: TaskView[]
   localSavesGame?: BigPictureGame | null
   detailError?: string
@@ -58,6 +61,7 @@ const props = defineProps<{
   locked?: boolean
   cloudWait?: string
   busyGames?: { gameId: string; label: string }[]
+  terminatingGames?: ReadonlySet<string>
   unresolved?: { gameId: string; name: string; error?: string }[]
   checkingReceipt?: boolean
   actionBusyTaskId?: string | null
@@ -70,6 +74,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   exitInput: [action: string]
+  pathInput: [action: string]
   close: [gameId?: string, target?: 'edit' | 'storage']
   reconcile: [gameId: string]
   retryLaunch: [taskId: string, gameId: string]
@@ -106,6 +111,10 @@ const games = computed(() => {
 const selectedId = ref(props.initialGameId)
 const selectedIndex = computed(() => Math.max(0, games.value.findIndex(game => game.gameId === selectedId.value)))
 const selected = computed(() => games.value[selectedIndex.value] ?? null)
+const terminating = computed(() => Boolean(selected.value && props.terminatingGames?.has(selected.value.gameId)))
+const stopAction = computed(() => terminating.value || selected.value?.processState === 'RUNNING')
+const stopIcon = computed(() => terminating.value ? 'refresh' : 'stop')
+const stopAttrs = computed(() => ({ class: { 'is-stop': stopAction.value }, 'aria-busy': terminating.value || undefined }))
 const railStart = computed(() => Math.max(0, Math.min(selectedIndex.value - 2, games.value.length - 5)))
 const rail = computed(() => games.value.slice(railStart.value, railStart.value + 5))
 const nearby = computed(() => {
@@ -126,37 +135,38 @@ watch(nearby, list => {
 }, { immediate: true })
 const railTitle = computed(() => rail.value.every(game => game.lastPlayedAt) ? '最近游玩' : '游戏库')
 const gameRunning = computed(() => props.games.some((game) => game.processState === 'RUNNING'))
-const controllerLocked = computed(() => gameRunning.value)
+const controllerClaimed = ref(false)
+const controllerLocked = computed(() => gameRunning.value && !controllerClaimed.value)
+function releaseController(): void {
+  controllerClaimed.value = false
+}
+watch(() => props.games.filter(game => game.processState === 'RUNNING').map(game => game.gameId).sort().join('|'), releaseController)
 const now = ref(new Date())
 const gamepadName = ref('')
 const muted = ref(false)
 const soundSettingsOpen = ref(false)
 const soundSettingsRef = ref<InstanceType<typeof UiSoundSettingsDialog> | null>(null)
 const pages = ['游戏', '游戏记录', '存档管理'] as const
-const page = ref<'home' | 'saves'>('home')
+const page = ref<'home' | 'records' | 'saves'>('home')
+const recordsRef = ref<InstanceType<typeof PlayRecords>>()
 const rememberedTabs = new Map<string, 'local' | 'cloud'>()
 const versionKeys = props.versionKeys ?? new Map<string, string>()
 let fromDetail = false
 const initialTab = ref<'local' | 'cloud'>('local')
 const home = ref<HTMLElement | null>(null)
-const quickActions = ['全部游戏', '游戏详情', '存档管理', '大屏外观'] as const
+const header = ref<HTMLElement | null>(null)
+const quickActions = ['全部游戏', '游戏详情', '存档管理', '外观与音效'] as const
 const quickIcons = ['grid', 'info', 'cloud', 'palette'] as const
-const panel = ref<Exclude<typeof quickActions[number], '存档管理'> | '更多选项' | '游戏记录' | '后台任务' | '返回桌面模式？' | null>(null)
+const panel = ref<Exclude<typeof quickActions[number], '存档管理'> | '更多选项' | '后台任务' | '返回桌面模式？' | null>(null)
 const actionIndex = ref(-1)
 const cards = computed(() => layout.value === 'cards')
 const scene = computed(() => page.value === 'saves' ? 'saves' : cards.value ? 'hidden' : 'home')
 const { layers, cover, logo } = useBigPictureArt(nearby, selected, scene)
 let appearanceFromMore = false
 watch(layout, () => { actionIndex.value = -1 })
-const currentPage = computed(() => page.value === 'saves' ? 2 : panel.value === '游戏记录' ? 1 : 0)
-const modalOpen = computed(() => Boolean(soundSettingsOpen.value || (panel.value && panel.value !== '游戏记录') || props.pendingConfirm || savesRef.value?.modal))
-let returnToRecords = false
-let focusedRecord: string | null = null
+const currentPage = computed(() => page.value === 'saves' ? 2 : page.value === 'records' ? 1 : 0)
+const modalOpen = computed(() => Boolean(soundSettingsOpen.value || panel.value || props.pendingConfirm || savesRef.value?.modal))
 const panelBody = ref<HTMLElement | null>(null)
-const records = computed(() => games.value
-  .filter(game => game.lastPlayedAt || game.playtimeSeconds)
-  .sort((a, b) => (b.playtimeSeconds ?? 0) - (a.playtimeSeconds ?? 0)))
-const totalSeconds = computed(() => records.value.reduce((total, game) => total + (game.playtimeSeconds ?? 0), 0))
 function focusPanelButton(button?: HTMLElement | null): void {
   if (!button) return
   button.focus({ preventScroll: true })
@@ -183,6 +193,7 @@ const orderedTasks = computed(() => [...(props.tasks ?? [])].sort((first, second
 const primary = computed(() => {
   const game = selected.value
   if (!game) return { label: '', enabled: false }
+  if (terminating.value) return { label: '正在结束…', enabled: false }
   if (game.processState === 'UNKNOWN') return { label: '运行状态待确认', enabled: false }
   if (game.processState === 'RUNNING') return { label: '结束游戏', enabled: true }
   const busy = props.busyGames?.find(item => item.gameId === game.gameId)
@@ -218,7 +229,7 @@ const uiSoundSelection = loadUiSoundSelection()
 const sampleUrls: Record<SoundKind, string> = Object.fromEntries(
   UI_SOUND_ACTIONS.map(action => [action.kind, uiSoundUrlForAction(action.kind, uiSoundSelection)]),
 ) as Record<SoundKind, string>
-const sampleBuffers: Partial<Record<SoundKind, AudioBuffer>> = {}
+const sampleBuffers = new Map<string, AudioBuffer>()
 let samplesRequested = false
 
 function ensureAudio(): AudioContext | null {
@@ -248,14 +259,13 @@ async function preloadSamples(): Promise<void> {
   const context = ensureAudio()
   if (!context) return
   await Promise.all(
-    (Object.keys(sampleUrls) as SoundKind[]).map(async (kind) => {
+    [...new Set(Object.values(sampleUrls))].map(async url => {
+      if (!url || sampleBuffers.has(url)) return
       try {
-        const url = sampleUrls[kind]
-        if (!url) return
         const response = await fetch(url)
         const bytes = await response.arrayBuffer()
         const buffer = await context.decodeAudioData(bytes)
-        if (sampleUrls[kind] === url) sampleBuffers[kind] = buffer
+        if (Object.values(sampleUrls).includes(url)) sampleBuffers.set(url, buffer)
       } catch {
         // Synthesized fallback remains available.
       }
@@ -268,7 +278,9 @@ function refreshUiSoundSelection(): void {
   for (const action of UI_SOUND_ACTIONS) {
     sampleUrls[action.kind] = uiSoundUrlForAction(action.kind, selection)
   }
-  for (const kind of Object.keys(sampleBuffers) as SoundKind[]) delete sampleBuffers[kind]
+  for (const url of sampleBuffers.keys()) {
+    if (!Object.values(sampleUrls).includes(url)) sampleBuffers.delete(url)
+  }
   samplesRequested = false
   void preloadSamples()
 }
@@ -283,7 +295,7 @@ function playSample(kind: SoundKind, volume: number): boolean {
   if (muted.value) return false
   try {
     const context = ensureAudio()
-    const buffer = sampleBuffers[kind]
+    const buffer = sampleBuffers.get(sampleUrls[kind] ?? '')
     if (!context || !buffer) return false
     if (context.state === 'suspended') void context.resume().catch(() => {})
     const source = context.createBufferSource()
@@ -328,9 +340,16 @@ function tone(
 }
 
 function sound(kind: SoundKind): void {
-  const sampleVolume = kind === 'move' ? 0.38 : kind === 'launch' ? 0.62 : 0.5
+  if (muted.value || !sampleUrls[kind]) return
+  const moving = kind === 'move' || kind === 'game' || kind === 'page'
+  const sampleVolume = moving ? 0.38 : kind === 'launch' ? 0.62 : 0.5
   if (playSample(kind, sampleVolume)) return
   if (kind === 'move') tone(620, 0.05, 0, { type: 'triangle', volume: 0.05, to: 560 })
+  if (kind === 'game') tone(330, 0.085, 0, { volume: 0.055, to: 494 })
+  if (kind === 'page') {
+    tone(262, 0.12, 0, { to: 392 })
+    tone(523, 0.15, 0.04, { to: 659 })
+  }
   if (kind === 'confirm') {
     tone(610, 0.075, 0, { type: 'sine', volume: 0.065, to: 660 })
     tone(920, 0.12, 0.055, { type: 'sine', volume: 0.052 })
@@ -339,6 +358,15 @@ function sound(kind: SoundKind): void {
     tone(560, 0.075, 0, { type: 'sine', volume: 0.06, to: 500 })
     tone(370, 0.12, 0.055, { type: 'sine', volume: 0.047 })
   }
+  if (kind === 'success') {
+    tone(494, 0.13)
+    tone(622, 0.17, 0.075)
+    tone(740, 0.28, 0.15)
+  }
+  if (kind === 'failure') {
+    tone(247, 0.11, 0, { type: 'triangle', volume: 0.06 })
+    tone(185, 0.19, 0.115, { type: 'triangle', volume: 0.055 })
+  }
   if (kind === 'launch') {
     tone(523.25, 0.12, 0, { type: 'sine', volume: 0.06, to: 545 })
     tone(659.25, 0.16, 0.08, { type: 'triangle', volume: 0.055 })
@@ -346,6 +374,12 @@ function sound(kind: SoundKind): void {
     tone(1046.5, 0.22, 0.2, { type: 'sine', volume: 0.03 })
   }
 }
+
+function playResult(kind: 'success' | 'failure'): void {
+  if (!gameRunning.value && !soundSettingsOpen.value) sound(kind)
+}
+
+defineExpose({ playResult })
 
 function toggleMuted(): void {
   if (muted.value) {
@@ -359,11 +393,12 @@ function toggleMuted(): void {
 }
 
 function choose(game: BigPictureGame): void {
+  const changed = selected.value?.gameId !== game.gameId
   actionIndex.value = -1
   selectedId.value = game.gameId
   panel.value = null
   nextTick(() => home.value?.focus({ preventScroll: true }))
-  sound('move')
+  if (changed) sound('game')
 }
 
 function move(delta: number): void {
@@ -392,52 +427,65 @@ function runPrimary(): void {
   emit('launch', selected.value.gameId)
 }
 
-function openSaves(tab?: 'local' | 'cloud'): void {
+function openSaves(tab?: 'local' | 'cloud', feedback: SoundKind = 'confirm'): void {
   if (!selected.value) return
   fromDetail = panel.value === '游戏详情'
   panel.value = null
   initialTab.value = props.cloudConnected ? tab ?? rememberedTabs.get(selected.value.gameId) ?? 'cloud' : 'local'
-  sound('confirm')
+  sound(feedback)
   page.value = 'saves'
   emit('openLocalSaves', selected.value.gameId)
 }
 
+function returnFromRecords(gameId?: string): void {
+  page.value = 'home'
+  const game = games.value.find(item => item.gameId === gameId)
+  if (!game || game.gameId === selected.value?.gameId) sound(game ? 'confirm' : 'back')
+  if (game) choose(game)
+  else nextTick(() => focusHome(-1))
+}
+
 function navigate(index: number): void {
-  if (!selected.value || index === currentPage.value || modalOpen.value || props.locked) return
-  if (page.value === 'saves') closeSaves(false)
-  if (index === 2) openSaves()
-  else showPanel(index === 1 ? '游戏记录' : null)
+  if (!selected.value || index === currentPage.value || modalOpen.value || props.locked || props.deleting) return
+  if (page.value === 'saves') leaveSaves()
+  header.value?.querySelector<HTMLElement>(':focus')?.blur()
+  if (index === 2) return openSaves(undefined, 'page')
+  page.value = index === 1 ? 'records' : 'home'
+  sound('page')
+  if (page.value === 'home') nextTick(() => focusHome())
 }
 
 function shortcut(action: string): boolean {
   if (modalOpen.value) return false
   if (action === 'tab-prev' || action === 'tab-next') {
-    navigate((currentPage.value + (action === 'tab-prev' ? 2 : 1)) % pages.length)
+    const index = currentPage.value + (action === 'tab-prev' ? -1 : 1)
+    if (index >= 0 && index < pages.length) navigate(index)
     return true
   }
   if (action === 'start' && !props.locked) {
-    returnToRecords = panel.value === '游戏记录'
-    focusedRecord = panelBody.value?.querySelector<HTMLElement>('[data-record]:focus')?.dataset.record ?? null
     showPanel('后台任务')
     return true
   }
   return false
 }
 
-function showPanel(title: typeof panel.value): void {
-  const backToMore = !title && panel.value === '大屏外观' && appearanceFromMore
-  if (title === '大屏外观') appearanceFromMore = panel.value === '更多选项'
+function handleLibraryClick(event: MouseEvent, game?: BigPictureGame): void {
+  if (panel.value === '全部游戏' && event.detail > 1) return
+  if (game) choose(game)
+  else showPanel(null)
+}
+
+function showPanel(title: typeof panel.value, feedback: SoundKind = title ? 'confirm' : 'back'): void {
+  const backToMore = !title && panel.value === '外观与音效' && appearanceFromMore
+  if (title === '外观与音效') appearanceFromMore = panel.value === '更多选项'
   if (backToMore) title = '更多选项'
-  const restoring = !title && panel.value === '后台任务' && returnToRecords
-  if (restoring) title = '游戏记录'
   panel.value = title
-  sound(title ? 'confirm' : 'back')
+  sound(feedback)
   nextTick(() => {
-    if (!title) focusHome()
+    if (!title && page.value === 'records') recordsRef.value?.focus()
+    else if (!title) focusHome()
     else if (backToMore) focusPanelButton(panelBody.value?.querySelector('[data-appearance]'))
-    else focusPanelButton((restoring ? Array.from(panelBody.value?.querySelectorAll<HTMLElement>('[data-record]') ?? [])
-      .find(button => button.dataset.record === focusedRecord) : null)
-      ?? panelBody.value?.querySelector<HTMLElement>('button[aria-current="true"]')
+    else focusPanelButton(panelBody.value?.querySelector<HTMLElement>('button[aria-current="true"]:enabled')
       ?? panelBody.value?.querySelector<HTMLElement>('button:not(:disabled)'))
   })
 }
@@ -457,21 +505,30 @@ function runQuick(index: number): void {
   else showPanel(choice)
 }
 
+const firstAction = computed(() => !cards.value && !primary.value.enabled ? 1 : 0)
+
 function moveHome(action: string): boolean {
-  const enter = layout.value === 'cinema' ? 'up' : 'down'
   const index = actionIndex.value
-  if (index < 0) {
-    if (action !== enter) return false
-    focusHome(!cards.value && !primary.value.enabled ? 1 : 0)
+  if (action === 'up' || action === 'down') {
+    const onButtons = index >= 0
+    const onUpperRow = layout.value === 'cinema' ? onButtons : !onButtons
+    if (action === 'up' && onUpperRow && !props.locked) {
+      actionIndex.value = -1
+      focusPanelButton(header.value?.querySelector('button[aria-current]'))
+    } else if ((action === 'up' && onUpperRow) || (action === 'down' && !onUpperRow)) {
+      edgeFeedback(action, onButtons ? document.activeElement : home.value?.querySelector('.bp-game-card.is-active') ?? null)
+      return true
+    } else focusHome(onButtons ? -1 : firstAction.value)
+  } else if (index < 0) {
+    return false
   } else if (action === 'activate') {
     home.value?.querySelector<HTMLButtonElement>(`[data-action="${index}"]`)?.click()
     return true
   } else if (action === 'left' || action === 'right') {
-    const first = !cards.value && !primary.value.enabled ? 1 : 0
-    const count = (cards.value ? quickActions.length : 2) - first
-    focusHome(first + (index - first + count + (action === 'left' ? -1 : 1)) % count)
-  } else if (action === 'back' || action === 'down' || action === 'up') {
-    if (action === enter) return true
+    const next = index + (action === 'left' ? -1 : 1)
+    if (next < firstAction.value || next >= (cards.value ? quickActions.length : 3)) return true
+    focusHome(next)
+  } else if (action === 'back') {
     focusHome(-1)
   } else return false
   sound('move')
@@ -499,8 +556,32 @@ function handleHome(action: string): void {
     }
     return
   }
+  if (header.value?.contains(document.activeElement)) {
+    if (action === 'left' || action === 'right') {
+      const buttons = Array.from(header.value.querySelectorAll<HTMLButtonElement>('button:enabled'))
+      const index = buttons.findIndex(button => button === document.activeElement)
+      const next = buttons[index + (action === 'left' ? -1 : 1)]
+      if (!next) return
+      focusPanelButton(next)
+      sound('move')
+    } else if (action === 'up') {
+      edgeFeedback(action)
+    } else if (action === 'activate' && document.activeElement instanceof HTMLButtonElement) {
+      document.activeElement.click()
+    } else if (action === 'down' || action === 'back') {
+      if (page.value === 'records') recordsRef.value?.focus()
+      else focusHome(action === 'down' && layout.value === 'cinema' ? firstAction.value : -1)
+      sound(action === 'back' ? 'back' : 'move')
+    } else if (page.value === 'records') recordsRef.value?.handleAction(action)
+    else if (action === 'select' && selected.value) showPanel('全部游戏')
+    else if (action === 'edit') showPanel(selected.value ? '更多选项' : '外观与音效')
+    else if (action === 'backup') openSaves()
+    return
+  }
+  if (page.value === 'records') return recordsRef.value?.handleAction(action)
   if (selected.value && moveHome(action)) return
-  if (!selected.value && action === 'edit') showPanel('大屏外观')
+  if (!selected.value && action === 'up') focusPanelButton(header.value?.querySelector('button'))
+  else if (!selected.value && action === 'edit') showPanel('外观与音效')
   else if (!selected.value && (action === 'activate' || action === 'back')) close()
   else if (action === 'activate') runPrimary()
   else if (action === 'back') showPanel('返回桌面模式？')
@@ -508,8 +589,6 @@ function handleHome(action: string): void {
   else if (action === 'backup') openSaves()
   else if (action === 'edit') showPanel('更多选项')
   else if (action === 'select') showPanel('全部游戏')
-  else if (action === 'up') showPanel('全部游戏')
-  else if (action === 'down') showPanel('游戏详情')
   else if (action === 'left') move(-1)
   else if (action === 'right') move(1)
 }
@@ -521,15 +600,18 @@ function retryDetail(): void {
   }
 }
 
-function closeSaves(restoreDetail = true): void {
-  if (props.deleting) return
-  sound('back')
+function leaveSaves(): void {
   page.value = 'home'
   emit('closeSaves')
-  if (restoreDetail && fromDetail) {
-    showPanel('游戏详情')
+}
+
+function closeSaves(): void {
+  if (props.deleting) return
+  leaveSaves()
+  if (fromDetail) {
+    showPanel('游戏详情', 'back')
     nextTick(() => focusPanelButton(panelBody.value?.querySelector('[data-open-saves]')))
-  } else nextTick(() => focusHome())
+  } else showPanel(null)
 }
 
 function close(target?: 'edit' | 'storage'): void {
@@ -539,6 +621,15 @@ function close(target?: 'edit' | 'storage'): void {
 
 function onKeydown(event: KeyboardEvent): void {
   if (props.blocked) return
+  if (props.pathPrompt) {
+    const action = event.key === 'Tab' ? (event.shiftKey ? 'up' : 'down') : keyActions[event.key.toLowerCase()]
+    if (action) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat || event.key.startsWith('Arrow')) emit('pathInput', action)
+    }
+    return
+  }
   if (soundSettingsOpen.value) {
     const key = event.key.toLowerCase()
     const action = key === 'tab' ? (event.shiftKey ? 'up' : 'down') : keyActions[key]
@@ -588,6 +679,7 @@ function onKeydown(event: KeyboardEvent): void {
   event.preventDefault()
   event.stopPropagation()
   if (key === 'tab') {
+    if (page.value === 'records' && !panel.value) return handleHome(event.shiftKey ? 'up' : 'down')
     cycleFocus(panelBody.value ?? home.value, event.shiftKey ? -1 : 1)
     return
   }
@@ -614,16 +706,20 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
     return
   }
   if (action === 'disconnected' || action === 'no-gamepad') {
+    releaseController()
     if (gamepadName.value) showNotice('手柄已断开，可重新连接或使用键鼠')
     gamepadName.value = ''
     return
   }
   if (name) gamepadName.value = name
-  if (props.exitPrompt && !document.hidden && document.hasFocus()) return emit('exitInput', action)
+  if (document.hidden || !document.hasFocus()) return releaseController()
+  if (props.exitPrompt) return emit('exitInput', action)
   if (props.blocked) return
-  // While a game owns the controller, the launcher must not react to its ordinary
-  // buttons (only connection state above remains live).
-  if (controllerLocked.value || document.hidden || !document.hasFocus()) return
+  if (props.pathPrompt) return emit('pathInput', action)
+  if (controllerLocked.value) {
+    if (action === 'start') controllerClaimed.value = true
+    return
+  }
   if (soundSettingsOpen.value) {
     soundSettingsRef.value?.handleAction(action)
     return
@@ -679,6 +775,7 @@ onMounted(() => {
     if (Math.floor(date.getTime() / 60000) !== Math.floor(now.value.getTime() / 60000)) now.value = date
   }, 1000)
   window.addEventListener('keydown', onKeydown, true)
+  window.addEventListener('blur', releaseController)
   void startGamepadListener()
 })
 
@@ -689,6 +786,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', unlockAudio, true)
   window.removeEventListener('keydown', unlockAudio, true)
   window.removeEventListener('keydown', onKeydown, true)
+  window.removeEventListener('blur', releaseController)
   if (clockTimer) clearInterval(clockTimer)
   void audioContext?.close()
   audioContext = null
@@ -753,8 +851,8 @@ function taskStatus(task: TaskView): string {
 <template>
   <Teleport to="body">
     <div class="big-picture" :data-layout="layout" :data-skin="theme"
-      :class="{ 'is-saves': page === 'saves', 'has-action': actionIndex >= 0 }"
-      role="dialog" aria-modal="true" aria-label="GameHub 大屏模式">
+      :class="{ 'is-saves': page === 'saves', 'is-records': page === 'records', 'has-action': actionIndex >= 0 }"
+      role="dialog" aria-modal="true" aria-label="GameHub 大屏模式" :inert="pathPrompt">
       <div v-if="scene !== 'hidden'" class="bp-scenes" aria-hidden="true">
         <div v-for="layer in layers" :key="layer.id" class="bp-backdrop">
           <img v-if="layer.url" :src="layer.url" :style="{ objectPosition: layer.position }" alt="" draggable="false" />
@@ -763,7 +861,7 @@ function taskStatus(task: TaskView): string {
       <div class="bp-vignette"></div>
       <PaperDoodles v-if="theme === 'paper' && cards && page === 'home' && selected" />
 
-        <header class="bp-header" :inert="modalOpen || locked">
+        <header ref="header" class="bp-header" :inert="modalOpen || locked">
           <div class="bp-brand">
             <svg viewBox="0 0 32 24" fill="currentColor" aria-hidden="true">
               <path fill-rule="evenodd" d="M9 2.5c-3 0-5 2.2-6.1 6.2L.7 17.4c-.9 4.2 3.4 5.9 6.1 3.1l3.7-3.9h11l3.7 3.9c2.7 2.8 7 1.1 6.1-3.1l-2.2-8.7C28 4.7 26 2.5 23 2.5ZM8 6v3H5v2h3v3h2v-3h3V9h-3V6Zm15.7.1a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Zm-3.6 4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Z" />
@@ -806,19 +904,14 @@ function taskStatus(task: TaskView): string {
               {{ cloudLabel(selected) }}
             </span>
           </p>
-          <div v-if="!cards" class="bp-actions">
-            <button class="bp-action" data-action="0" type="button" :disabled="!primary.enabled" @click="runPrimary">
-              <i v-if="primary.enabled" class="bp-key" aria-hidden="true">{{ glyphs.a }}</i>{{ primary.label }}
-            </button>
-            <button class="bp-appearance" data-action="1" type="button" title="大屏外观" aria-label="大屏外观" @click="showPanel('大屏外观')"><UiIcon name="palette" /></button>
-          </div>
         </main>
         <main v-else class="bp-main bp-empty"><h1 class="bp-title">游戏库是空的</h1>
           <button class="bp-action" type="button" @click="close()">返回桌面模式</button>
-          <button type="button" @click="showPanel('大屏外观')"><i class="bp-key">{{ glyphs.y }}</i>大屏外观</button>
+          <button type="button" @click="showPanel('外观与音效')"><i class="bp-key">{{ glyphs.y }}</i>外观与音效</button>
         </main>
 
-        <div v-if="panel !== '后台任务' && unresolved?.[0]" class="bp-taskbar" role="status"><span>{{ unresolved[0].name }}</span>按 {{ glyphs.menu }} 核对结果</div>
+        <div v-if="controllerLocked && gamepadName" class="bp-taskbar" role="status">按 {{ glyphs.menu }} 用手柄操作 GameHub</div>
+        <div v-else-if="panel !== '后台任务' && unresolved?.[0]" class="bp-taskbar" role="status"><span>{{ unresolved[0].name }}</span>按 {{ glyphs.menu }} 核对结果</div>
         <div v-else-if="panel !== '后台任务' && focusedTask" class="bp-taskbar" role="status">
           <strong>{{ taskLabel(focusedTask) }}</strong>{{ taskStatus(focusedTask) }}
           <span>{{ games.find(game => game.gameId === focusedTask!.gameId)?.name }}</span>
@@ -826,10 +919,7 @@ function taskStatus(task: TaskView): string {
         <div v-else-if="cloudWait" class="bp-taskbar" role="status">{{ cloudWait }}</div>
         <div v-else-if="noticeText" class="bp-taskbar" role="status"><span>{{ noticeText }}</span></div>
         <footer v-if="selected" class="bp-footer">
-          <div v-if="layout === 'cinema'" class="bp-rail-head">
-            <h2>{{ railTitle }}</h2>
-            <button class="bp-all" type="button" @click="showPanel('全部游戏')">全部游戏<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg></button>
-          </div>
+          <h2 v-if="layout === 'cinema'" class="bp-rail-head">{{ railTitle }}</h2>
           <div class="bp-games" :style="{ '--slots': rail.length }" :aria-label="railTitle" @wheel.prevent="onWheel">
             <button
               v-for="(game, slot) in rail" :key="game.gameId" class="bp-game-card" type="button"
@@ -841,9 +931,16 @@ function taskStatus(task: TaskView): string {
               <span v-else class="bp-cover-fallback">{{ game.name }}</span>
               <span v-if="game.processState === 'RUNNING'" class="bp-live" aria-label="正在游戏"></span>
             </button>
-            <button v-if="layout === 'focus'" class="bp-all" type="button" aria-label="全部游戏" @click="showPanel('全部游戏')"><UiIcon name="grid" /></button>
           </div>
-          <div v-if="cards" class="bp-quick">
+          <div v-if="!cards" class="bp-actions">
+            <button class="bp-action" data-action="0" type="button" v-bind="stopAttrs" :disabled="!primary.enabled" @click="runPrimary">
+              <i v-if="primary.enabled" class="bp-key" aria-hidden="true">{{ glyphs.a }}</i>
+              <UiIcon v-if="stopAction" class="stop-icon" :name="stopIcon" />{{ primary.label }}
+            </button>
+            <button class="bp-appearance" data-action="1" type="button" title="外观与音效" aria-label="外观与音效" @click="showPanel('外观与音效')"><UiIcon name="palette" /></button>
+            <button class="bp-all" data-action="2" type="button" @click="showPanel('全部游戏')"><UiIcon name="grid" />全部游戏</button>
+          </div>
+          <div v-else class="bp-quick">
             <button v-for="(choice, index) in quickActions" :key="choice" type="button" :data-action="index"
               :class="{ 'is-focused': actionIndex === index }" @click="runQuick(index)">
               <span><UiIcon :name="quickIcons[index]!" /></span>{{ choice }}
@@ -851,37 +948,40 @@ function taskStatus(task: TaskView): string {
           </div>
           <div class="bp-hints">
             <template v-if="actionIndex >= 0">
-              <span>← →　选择操作</span>
               <button type="button" @click="showPanel('更多选项')"><i class="bp-key">{{ glyphs.y }}</i>更多选项</button>
               <button type="button" @click="focusHome(-1)"><i class="bp-key">{{ glyphs.b }}</i>返回游戏</button>
               <button type="button" @click="moveHome('activate')"><i class="bp-key">{{ glyphs.a }}</i>确认</button>
             </template>
             <template v-else>
-            <button v-if="cards" type="button" @click="focusHome(0)">← →　选择游戏　　↓　快捷操作</button>
-            <button v-else-if="layout === 'focus'" type="button" @click="moveHome('down')">↓　快捷操作</button>
-            <button v-else type="button" @click="showPanel('游戏详情')">↓ 游戏详情</button>
             <button type="button" @click="openSaves()"><i class="bp-key">{{ glyphs.x }}</i>管理存档</button>
             <button type="button" @click="showPanel('更多选项')"><i class="bp-key">{{ glyphs.y }}</i>更多选项</button>
             <button type="button" @click="showPanel('返回桌面模式？')"><i class="bp-key">{{ glyphs.b }}</i>退出大屏</button>
-            <button v-if="cards" type="button" :disabled="!primary.enabled" @click="runPrimary"><i class="bp-key">{{ glyphs.a }}</i>{{ primary.label }}</button>
+            <button v-if="cards" type="button" v-bind="stopAttrs" :disabled="!primary.enabled" @click="runPrimary">
+              <i v-if="primary.enabled" class="bp-key" aria-hidden="true">{{ glyphs.a }}</i>
+              <UiIcon v-if="stopAction" class="stop-icon" :name="stopIcon" />{{ primary.label }}
+            </button>
             </template>
           </div>
         </footer>
       </div>
 
-      <div v-if="panel" class="bp-overlay" :inert="soundSettingsOpen" :class="{ 'is-chart': panel === '游戏记录' }" @click.self="showPanel(null)">
-        <section ref="panelBody" class="bp-panel" :class="{ 'bp-chart': panel === '游戏记录' }" @pointermove="pointPanel" role="dialog" aria-modal="true" :aria-label="panel">
+      <PlayRecords v-if="page === 'records'" ref="recordsRef" :games="games" :glyphs="glyphs" :cover="cover"
+        :blocked="Boolean(panel || pendingConfirm || locked)" @sound="sound" @back="returnFromRecords()" @game="returnFromRecords"
+        @header="focusPanelButton(header?.querySelector('button[aria-current]'))" />
+
+      <div v-if="panel" class="bp-overlay" :inert="soundSettingsOpen"
+        @click.self="handleLibraryClick($event)">
+        <section ref="panelBody" class="bp-panel" @pointermove="pointPanel" role="dialog" aria-modal="true" :aria-label="panel">
           <header class="bp-panel-head">
             <h2>{{ panel }}</h2>
             <span v-if="panel === '全部游戏'">{{ games.length }} 款</span>
-            <span v-if="panel === '游戏记录' && totalSeconds">累计游玩　<strong>{{ formatPlaytime(totalSeconds) }}</strong></span>
           </header>
           <div class="bp-panel-scroll">
           <template v-if="panel === '返回桌面模式？'">
             <button type="button" @click="showPanel(null)">留在大屏</button>
             <button type="button" @click="close()">返回桌面模式</button>
           </template>
-          <template v-else-if="panel === '大屏外观'">
+          <template v-else-if="panel === '外观与音效'">
             <h3>主页布局</h3>
             <button v-for="choice in layouts" :key="choice.id" type="button" :data-layout-option="choice.id"
               :aria-current="layout === choice.id" @click="layout = choice.id">
@@ -892,9 +992,9 @@ function taskStatus(task: TaskView): string {
               :data-theme-option="choice.id" @click="theme = choice.id">
               <i class="bp-swatch"></i>{{ choice.label }}<span>{{ theme === choice.id ? '✓' : '' }}</span>
             </button>
-            <h3>界面音效</h3>
+            <h3>声音</h3>
             <button type="button" data-sound-settings @click="soundSettingsOpen = true">
-              <UiIcon name="sound" />界面音效设置<span>修改四个动作 →</span>
+              <UiIcon name="sound" />界面音效<span aria-hidden="true">›</span>
             </button>
           </template>
           <template v-else-if="panel === '后台任务'">
@@ -912,19 +1012,17 @@ function taskStatus(task: TaskView): string {
                 @retry-launch="(taskId, gameId) => emit('retryLaunch', taskId, gameId)" @dismiss="emit('dismiss', $event)" />
             </article>
           </template>
-          <template v-else-if="panel === '全部游戏' || panel === '游戏记录'">
-            <p v-if="panel === '游戏记录' && !records.length" class="bp-no-play">从 GameHub 启动游戏后，这里会显示每款游戏的累计时长。</p>
-            <button v-for="game in panel === '全部游戏' ? games : records" :key="game.gameId" type="button"
+          <template v-else-if="panel === '全部游戏'">
+            <button v-for="game in games" :key="game.gameId" type="button"
               :data-record="game.gameId"
-              class="bp-library-item" :aria-current="game.gameId === selected?.gameId ? 'true' : undefined" @click="choose(game)">
+              class="bp-library-item" :aria-current="game.gameId === selected?.gameId ? 'true' : undefined" @click="handleLibraryClick($event, game)">
               <span class="bp-thumb">
                 <img v-if="cover(game) || game.iconUrl" :src="cover(game) || game.iconUrl || undefined" :class="{ 'icon-only': !cover(game) }" loading="lazy" alt="" />
                 <span v-else>{{ game.name.slice(0, 1) }}</span>
               </span>
               <span class="bp-library-copy">
                 <span class="bp-library-line"><strong>{{ game.name }}</strong>
-                  <small v-if="panel === '游戏记录'">{{ formatPlaytime(game.playtimeSeconds) }}</small>
-                  <svg v-else-if="game.gameId === selected?.gameId" viewBox="0 0 24 24" aria-label="当前游戏"><path d="m5 12 5 5L20 7" /></svg>
+                  <svg v-if="game.gameId === selected?.gameId" viewBox="0 0 24 24" aria-label="当前游戏"><path d="m5 12 5 5L20 7" /></svg>
                 </span>
                 <small v-if="game.lastPlayedAt">上次游玩　{{ lastPlayedText(game.lastPlayedAt) }}</small>
               </span>
@@ -942,11 +1040,14 @@ function taskStatus(task: TaskView): string {
                 <dt>云存档</dt><dd>{{ cloudLabel(selected) }}</dd>
                 <template v-if="selected.cloudLatestBackupAt"><dt>最近云备份</dt><dd>{{ formatDateTime(selected.cloudLatestBackupAt) }}</dd></template>
               </dl>
-              <button v-if="!['RESTORE_AND_LAUNCH', 'CHOOSE_PROGRESS'].includes(selected.primaryAction)" type="button" :disabled="!primary.enabled" @click="runPrimary">{{ primary.label }}<UiIcon name="play" /></button>
+              <button v-if="stopAction || !['RESTORE_AND_LAUNCH', 'CHOOSE_PROGRESS'].includes(selected.primaryAction)"
+                type="button" v-bind="stopAttrs" :disabled="!primary.enabled" @click="runPrimary">
+                {{ primary.label }}<UiIcon v-if="stopAction" class="stop-icon" :name="stopIcon" /><UiIcon v-else name="play" />
+              </button>
               <button type="button" data-open-saves @click="openSaves()">管理存档<UiIcon name="drive" /></button>
             </template>
             <template v-else>
-              <button type="button" data-appearance @click="showPanel('大屏外观')">大屏外观<UiIcon name="palette" /></button>
+              <button type="button" data-appearance @click="showPanel('外观与音效')">外观与音效<UiIcon name="palette" /></button>
               <button type="button" @click="showPanel('游戏详情')">游戏详情<UiIcon name="info" /></button>
               <AutoBackupToggle v-if="selected.saveState !== 'NOT_CONFIGURED'" :game-id="selected.gameId" :connected="cloudConnected" controller />
               <button type="button" @click="toggleMuted">{{ muted ? '开启界面音效' : '关闭界面音效' }}<UiIcon :name="muted ? 'muted' : 'sound'" /></button>
@@ -1086,7 +1187,8 @@ function taskStatus(task: TaskView): string {
 .bp-pad { gap: .35em; }
 .bp-pad::after, .bp-live { content: ''; width: .32em; height: .32em; border-radius: 50%; background: var(--mint); box-shadow: 0 0 .5em #93ffda8c; }
 
-.bp-main { bottom: 41.3%; }
+.bp-main { bottom: 54%; }
+.bp-main.bp-empty { bottom: 41.3%; }
 .bp-identity { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; height: calc(218 * var(--u)); animation: bp-identity-in 360ms var(--motion-out) both; will-change: opacity, transform; }
 @keyframes bp-scene-in { from { opacity: 0; transform: scale(1.035); } to { opacity: 1; transform: scale(1); } }
 @keyframes bp-identity-in { from { opacity: 0; transform: translate3d(0, calc(14 * var(--u)), 0); filter: blur(4px); } to { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); } }
@@ -1101,7 +1203,7 @@ function taskStatus(task: TaskView): string {
 .bp-subtitle span { gap: .48em; }
 .bp-subtitle svg { width: 1em; height: 1em; }
 .bp-subtitle span:last-child svg { color: #bceede; width: 1.23em; height: 1.23em; }
-.bp-actions { gap: calc(21 * var(--u)); margin-top: calc(38 * var(--u)); }
+.bp-actions { gap: calc(21 * var(--u)); margin-top: calc(54 * var(--u)); }
 .bp-home .bp-action, .bp-home .bp-appearance { height: calc(82 * var(--u)); border-radius: calc(42 * var(--u)); box-shadow: 0 6px 24px #0003; text-shadow: none; }
 .bp-home .bp-action { min-width: calc(279 * var(--u)); gap: calc(17 * var(--u)); color: #101319; background: var(--mint); font-size: calc(29 * var(--u)); font-weight: 650; }
 .bp-home .bp-appearance { width: calc(82 * var(--u)); font-size: calc(31 * var(--u)); background: #ffffff1c; border: 1px solid #ffffff26; backdrop-filter: blur(14px); }
@@ -1111,10 +1213,15 @@ function taskStatus(task: TaskView): string {
 .bp-action .bp-key { background: #101216; color: white; }
 
 .bp-footer { bottom: 4.9%; }
-.bp-rail-head { justify-content: space-between; margin-bottom: calc(37 * var(--u)); }
-.bp-rail-head h2 { font-size: calc(27 * var(--u)); line-height: 1.4; font-weight: 650; }
-.bp-rail-head .bp-all { font-size: max(13px, calc(22 * var(--u))); color: #f5fbfa; background: #07131c73; padding: .32em .65em; border-radius: 2em; backdrop-filter: blur(10px); }
-.bp-rail-head .bp-all:hover { color: var(--mint); background: #07131ca8; }
+.big-picture[data-layout="cinema"] .bp-footer { display: flex; flex-direction: column; }
+.big-picture[data-layout="cinema"] .bp-actions { order: -1; margin: 0 0 calc(54 * var(--u)); }
+.bp-rail-head { margin-bottom: calc(42 * var(--u)); font-size: calc(27 * var(--u)); line-height: 1.4; font-weight: 650; }
+.bp-actions .bp-all { margin-left: auto; font-size: max(14px, calc(22 * var(--u))); font-weight: 600; color: #f5fbfa; padding: .55em 1em; border: 1px solid #ffffff73; border-radius: 2em; }
+.bp-actions .bp-all svg { color: var(--mint); }
+.bp-actions .bp-all:is(:hover,:focus) { color: #101319; background: var(--mint); text-shadow: none; }
+.bp-actions .bp-all:is(:hover,:focus) svg { color: inherit; }
+.bp-header button:focus, .bp-home [data-action]:focus { outline: var(--ring) solid currentColor; outline-offset: .28em; }
+.bp-home .bp-action:focus { outline-color: white; }
 .bp-games { position: relative; height: min(15.1vh, 7.8vw); }
 /* Five slots: four regular cards, one 1.21x card and four gaps of 1/14 card. */
 .bp-games .bp-game-card {
@@ -1144,8 +1251,7 @@ function taskStatus(task: TaskView): string {
 .bp-games .bp-game-card:not(.is-active):hover { box-shadow: 0 0 0 max(1px, calc(2 * var(--u))) #ffffffbd; }
 .bp-cover-fallback { display: -webkit-box; padding: 0 .6em; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: calc(27 * var(--u)); font-weight: 650; }
 .bp-live { position: absolute; top: 9%; right: 5%; width: .6em; height: .6em; }
-.bp-hints { margin-top: calc(77 * var(--u)); gap: calc(37 * var(--u)); font-size: max(13px, calc(22 * var(--u))); }
-.bp-hints button:first-child { margin-right: auto; }
+.bp-hints { justify-content: flex-end; gap: calc(37 * var(--u)); font-size: max(13px, calc(22 * var(--u))); }
 .bp-taskbar { position: absolute; top: 13%; right: var(--edge); gap: .8em; padding: .6em 1em; max-width: 52%; background: #071316ab; backdrop-filter: blur(12px); border-radius: 2em; font-size: .9em; white-space: nowrap; }
 .bp-taskbar strong { color: var(--mint); }
 .bp-taskbar span { overflow: hidden; text-overflow: ellipsis; }
@@ -1163,7 +1269,6 @@ function taskStatus(task: TaskView): string {
 .bp-panel-head strong, .bp-library-line svg { color: var(--mint); }
 .bp-panel-scroll { overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; padding: .5em 0; }
 .bp-overlay { z-index: 7; }
-.bp-overlay.is-chart { z-index: 4; justify-content: center; padding: 10vh 0 0; background: #020915a3; backdrop-filter: blur(12px); }
 .bp-panel[aria-label="后台任务"] { width: min(86vw, calc(920 * var(--u))); }
 .bp-task { padding: .7em .3em; }
 .bp-task > strong { color: var(--mint); }
@@ -1171,9 +1276,6 @@ function taskStatus(task: TaskView): string {
 .bp-task :deep(.task-strip-row) { flex-wrap: wrap; padding: .75em; font-size: .86em; }
 .bp-task :deep(.task-strip-row *) { font-size: inherit; }
 .bp-task :deep(button:focus) { outline: 2px solid var(--mint); }
-.bp-chart { width: min(88vw, calc(1040 * var(--u))); }
-.bp-chart .bp-thumb { width: 6em; height: 3.6em; }
-.bp-chart .bp-library-line small { font-variant-numeric: tabular-nums; color: var(--mint); opacity: 1; }
 .bp-panel .bp-library-item { gap: .9em; padding: .7em; }
 .bp-thumb { width: 4.6em; height: 2.85em; flex-shrink: 0; display: grid; place-items: center; border-radius: .38em; overflow: hidden; background: #21303e; }
 .bp-thumb img { width: 100%; height: 100%; min-height: 0; object-fit: cover; }
@@ -1183,7 +1285,6 @@ function taskStatus(task: TaskView): string {
 .bp-library-line strong { min-width: 0; font-weight: 590; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bp-library-line svg { flex-shrink: 0; }
 .bp-library-copy > small { font-size: .75em; color: #c2cedc; }
-.bp-no-play { padding: 1.8em .8em; line-height: 1.75; }
 .bp-game-summary { display: flex; align-items: center; gap: .9em; padding: .5em; overflow-wrap: anywhere; font-size: 1.08em; }
 .bp-game-summary img { width: 5.6em; aspect-ratio: 1.95; object-fit: cover; border-radius: .4em; }
 .bp-stats { display: grid; grid-template-columns: auto 1fr; gap: .85em; padding: 1em .7em 1.4em; margin: 0 0 .65em; border-bottom: 1px solid #ffffff1a; font-size: .93em; }

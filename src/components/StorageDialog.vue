@@ -7,12 +7,15 @@ import CloudRecoveryPanel from './CloudRecoveryPanel.vue'
 const props = defineProps<{
   open: boolean
   storage: StorageStatus
+  backupGame?: string
+  canBackup?: boolean
 }>()
 
 const emit = defineEmits<{
   close: []
   changed: []
   adopted: [gameId: string]
+  backup: []
 }>()
 
 const working = ref(false)
@@ -28,6 +31,8 @@ const username = ref('')
 const password = ref('')
 const embedded = ref<EmbeddedOpenListInfo | null>(null)
 const embeddedError = ref<string | null>(null)
+const recovering = ref(false)
+const verifiedHere = ref(false)
 
 const connected = computed(() => (view.value ? view.value.connected : props.storage.state === 'CONNECTED'))
 const state = computed(() => {
@@ -46,22 +51,19 @@ const stateLabel = computed(() => {
       return '未连接'
   }
 })
-const statusMessage = computed(() => view.value?.message ?? props.storage.message)
+const statusMessage = computed(() => view.value?.message ??
+  (verifiedHere.value && connected.value ? '本次连接验证通过。' : props.storage.message))
 const activeLabel = computed(() => view.value?.label ?? props.storage.provider ?? '本机 OpenList / WebDAV')
 const canRecheck = computed(() => state.value === 'CONNECTED' || state.value === 'ERROR' || state.value === 'NEEDS_AUTH')
 const embeddedPrimaryLabel = computed(() =>
   embeddedBusy.value ? '正在启动 OpenList…'
     : state.value === 'NEEDS_AUTH' ? '重新授权夸克' : '连接夸克')
-const embeddedGuidance = computed(() => {
-  if (state.value === 'NEEDS_AUTH') return '授权已过期。点击「重新授权夸克」打开内置授权页，重新授权并保存后，返回这里点击「连接夸克」。'
-  if (state.value === 'ERROR') return '连接异常。请检查网络后点击「重新授权夸克」重试；本地游戏、存档和恢复仍然可用。'
-  return '首次使用：点击「连接夸克」打开内置 OpenList 授权页。添加并启用夸克网盘后，返回这里确认连接。'
-})
 
 watch(
   () => props.open,
-  (open) => {
-    if (!open) return
+  () => {
+    recovering.value = false
+    verifiedHere.value = false
     error.value = null
     view.value = null
     password.value = ''
@@ -80,6 +82,7 @@ function friendlyError(cause: unknown): string {
 
 async function connect(): Promise<void> {
   if (busy.value) return
+  verifiedHere.value = false
   error.value = null
   if (!baseUrl.value.trim() || !testPrefix.value.trim() || !username.value.trim() || !password.value) {
     error.value = '请填写回环 WebDAV 地址、专用测试前缀、用户名和密码'
@@ -107,6 +110,7 @@ async function connect(): Promise<void> {
 
 async function recheck(): Promise<void> {
   if (busy.value) return
+  verifiedHere.value = false
   working.value = true
   error.value = null
   try {
@@ -124,10 +128,13 @@ async function recheck(): Promise<void> {
 
 async function disconnect(): Promise<void> {
   if (busy.value) return
+  verifiedHere.value = false
   working.value = true
   error.value = null
   try {
     await ipc.disconnectStorage({})
+    recovering.value = false
+    embedded.value = null
     view.value = null
     emit('changed')
   } catch (cause) {
@@ -175,8 +182,14 @@ async function finishEmbedded(): Promise<void> {
   embeddedError.value = null
   try {
     const info = await ipc.finishEmbeddedOpenList()
-    embedded.value = info
-    if (info.phase === 'CONNECTED') emit('changed')
+    if (info.phase === 'CONNECTED') {
+      verifiedHere.value = true
+      view.value = null
+      embedded.value = null
+      emit('changed')
+    } else {
+      embeddedError.value = info.message || '尚未完成授权，请在 OpenList 中保存后重试。'
+    }
   } catch (cause) {
     embeddedError.value = ipc.errorText(cause)
   } finally {
@@ -214,14 +227,28 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
           <template v-if="connected">
             <p class="storage-copy">当前连接：<strong>{{ activeLabel }}</strong></p>
-            <CloudRecoveryPanel v-if="!working && !embeddedBusy" :key="view?.bindingId ?? storage.connectedAt ?? 'current'"
+            <section v-if="backupGame && !recovering" class="embedded-connect" data-testid="first-backup">
+              <h3>备份「{{ backupGame }}」</h3>
+              <p class="storage-copy">退出游戏时，存档有变化就会自动备份。{{ canBackup ? '已有进度？也可以现在备份。' : '' }}</p>
+              <div class="embedded-actions">
+                <button v-if="canBackup && storage.state === 'CONNECTED'" class="btn btn-primary" type="button" :disabled="busy" @click="emit('backup')">立即备份</button>
+                <button class="btn btn-secondary" type="button" :disabled="busy" @click="emit('close')">返回游戏</button>
+                <button class="btn btn-quiet" type="button" :disabled="busy" @click="recovering = true">从网盘找回</button>
+              </div>
+            </section>
+            <CloudRecoveryPanel v-else-if="!working && !embeddedBusy" :key="view?.bindingId ?? storage.connectedAt ?? 'current'"
               @adopting="adopting = $event" @adopted="(gameId) => { adopting = false; emit('adopted', gameId) }" />
           </template>
 
           <template v-if="!connected">
             <section class="embedded-connect" data-testid="embedded-connect" aria-labelledby="embedded-connect-title">
               <h3 id="embedded-connect-title">夸克网盘</h3>
-              <p v-if="!embedded" class="storage-copy">{{ embeddedGuidance }}</p>
+              <ol class="connect-steps">
+                <li :aria-current="!embedded ? 'step' : undefined">打开本机 OpenList</li>
+                <li :aria-current="embedded ? 'step' : undefined">授权并保存夸克网盘</li>
+                <li>返回这里确认连接</li>
+              </ol>
+              <p v-if="!embedded" class="storage-copy">将在浏览器中打开授权页。{{ state === 'NEEDS_AUTH' ? '原授权已过期，请重新授权。' : '不连接网盘也可以在本机备份。' }}</p>
               <button v-if="!embedded" class="btn btn-primary" type="button" :disabled="busy" data-testid="embedded-start" @click="startEmbedded">
                 {{ embeddedPrimaryLabel }}
               </button>
@@ -229,18 +256,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               <p v-if="embeddedError" class="form-error embedded-error" role="alert">{{ embeddedError }}</p>
               <div v-if="embedded" class="embedded-info" data-testid="embedded-info">
                 <p><strong>OpenList 本机地址</strong>：<code>{{ embedded.uiUrl }}</code></p>
-                <p v-if="embedded.phase !== 'CONNECTED'" class="embedded-steps">
-                  用下方账号登录 OpenList，添加并启用夸克网盘。保存后返回，点击“连接网盘”。
+                <p class="embedded-steps">
+                  用下方账号登录 OpenList，在「存储」中添加并启用夸克网盘，保存后返回这里。
                 </p>
                 <p class="embedded-credentials">
                   本机管理账号：<code>{{ embedded.adminUsername }}</code><br />
                   本机管理密码：<code data-testid="embedded-admin-password">{{ embedded.adminPassword }}</code><br />
                   <small>仅用于本机 OpenList，密码在本机加密保存。</small>
                 </p>
-                <div v-if="embedded.phase !== 'CONNECTED'" class="embedded-actions">
+                <div class="embedded-actions">
                   <button class="btn btn-secondary btn-small" type="button" :disabled="busy" data-testid="embedded-reopen" @click="reopenEmbedded">重新打开授权页</button>
                   <button class="btn btn-primary btn-small" type="button" :disabled="busy" data-testid="embedded-finish" @click="finishEmbedded">
-                    {{ embeddedBusy ? '正在连接…' : '连接网盘' }}
+                    {{ embeddedBusy ? '正在连接…' : '已保存，确认连接' }}
                   </button>
                 </div>
               </div>
@@ -283,3 +310,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.connect-steps { display: flex; flex-wrap: wrap; gap: 8px 16px; list-style-position: inside; padding: 0; margin: 4px 0; color: var(--muted); font-size: 13px; }
+.connect-steps [aria-current] { color: var(--green); font-weight: 650; }
+.embedded-connect h3 { overflow-wrap: anywhere; }
+</style>

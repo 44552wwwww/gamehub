@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import * as ipc from '../ipc/client'
+import GuideHint from './GuideHint.vue'
 import type {
   ArtworkMode,
   ArtworkPreview,
@@ -19,12 +20,14 @@ const props = defineProps<{
   game: GameDetail | null
   startArtwork?: boolean
   dropPath?: string
+  guided?: boolean
 }>()
 
 const emit = defineEmits<{
   saved: [gameId: string]
   mediaPending: [gameId: string, downloaded: Promise<unknown>]
   cancel: []
+  skip: []
 }>()
 
 interface EditableRoot {
@@ -104,6 +107,12 @@ let dragStart: { x: number; y: number; baseX: number; baseY: number; width: numb
 const title = computed(() => (props.game ? '编辑游戏' : '添加游戏'))
 const submitting = computed(() => busy.value === 'save')
 const ready = computed(() => editId.value !== null && !busy.value)
+const guideStep = computed(() => {
+  if (!props.guided || showArtwork.value || error.value) return null
+  if (!program.value) return 'program'
+  if (busy.value === 'program') return 'matching'
+  return roots.value.length ? 'save' : 'manual'
+})
 const posterUrl = computed(() => {
   if (poster.mode === 'REPLACE') return poster.preview?.dataUrl ?? null
   if (poster.mode === 'RESET') return null
@@ -435,7 +444,7 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div class="modal-backdrop" @mousedown.self="cancel">
-      <section class="editor-modal" role="dialog" aria-modal="true" aria-labelledby="editor-title">
+      <section class="editor-modal" :data-guide="guideStep" role="dialog" aria-modal="true" aria-labelledby="editor-title">
         <header class="editor-head">
           <div>
             <h2 id="editor-title">{{ title }}</h2>
@@ -447,6 +456,7 @@ onBeforeUnmount(() => {
           <button type="button" :aria-pressed="!showArtwork" @click="showArtwork = false">基本信息</button>
           <button type="button" class="artwork-toggle" :aria-pressed="showArtwork" @click="!showArtwork && toggleArtwork()">海报与图标</button>
         </nav>
+        <GuideHint v-if="guideStep" :step="guideStep" @skip="emit('skip')" />
         <form class="editor-form" novalidate @submit.prevent="save">
           <div :key="String(showArtwork)" class="editor-scroll">
             <div v-if="error" class="form-error" role="alert">
