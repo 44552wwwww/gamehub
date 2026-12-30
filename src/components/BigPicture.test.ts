@@ -3,7 +3,7 @@ import { enableAutoUnmount, flushPromises, mount, TeleportStub } from '@vue/test
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import * as ipc from '../ipc/client'
-import { loadUiSoundProfile, uiSoundLibrary } from '../state/uiSounds'
+import { loadUiSoundProfile, uiSoundOption, uiSoundOptions } from '../state/uiSounds'
 import BigPicture from './BigPicture.vue'
 import type { BigPictureGame } from './useBigPictureArt'
 
@@ -17,6 +17,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('../ipc/client', () => ({ getGameMedia: vi.fn(), currentGamepad: vi.fn(async () => ''),
   getAutoBackup: vi.fn(async () => ({ enabled: false, lastSuccessAt: null })),
   listSnapshotMarks: vi.fn(async () => []), setSnapshotMark: vi.fn(),
+  getPlayHistory: vi.fn(async () => ({})),
   errorText: (error: unknown) => error instanceof Error ? error.message : String(error) }))
 enableAutoUnmount(afterEach)
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -58,8 +59,8 @@ beforeEach(() => {
 
 describe('大屏音效弹窗', () => {
   afterEach(() => {
-    localStorage.removeItem('gamehub.uiSoundSelection.v1')
-    localStorage.removeItem('gamehub.uiSoundPreset.v1')
+    for (const key of ['gamehub.uiSoundSelection.v1', 'gamehub.uiSoundPreset.v1',
+      'gamehub.uiSoundCustom.v1', 'gamehub.uiSoundProfiles.v2']) localStorage.removeItem(key)
   })
 
   async function openSounds() {
@@ -87,9 +88,9 @@ describe('大屏音效弹窗', () => {
     controller.send('right')
     await nextTick()
     const custom = loadUiSoundProfile()
-    expect(custom.presetId).toBe('custom')
+    expect(custom.presetId).toBe('switch')
     expect(custom.selection.move).not.toBe(preset.selection.move)
-    expect(view.get('.ui-sound-picker').text()).toContain(custom.selection.move)
+    expect(view.get('.ui-sound-picker').text()).toContain(uiSoundOption(custom.selection.move!)!.name)
     controller.send('left')
     await nextTick()
     expect(loadUiSoundProfile().selection).toEqual(preset.selection)
@@ -100,13 +101,13 @@ describe('大屏音效弹窗', () => {
     expect(view.get('.ui-sound-row.is-playing').attributes('data-sound-row')).toBe('move')
     for (const action of ['start', 'tab-next', 'edit', 'backup']) controller.send(action)
     await nextTick()
-    expect(view.get('.bp-panel h2').text()).toBe('大屏外观')
+    expect(view.get('.bp-panel h2').text()).toBe('外观与音效')
     expect(view.emitted('launch')).toBeUndefined()
     controller.send('back')
     await flushPromises()
     expect(view.find('.ui-sound-dialog').exists()).toBe(false)
     expect(document.activeElement).toBe(view.get('[data-sound-settings]').element)
-    expect(pause).toHaveBeenCalledTimes(2)
+    expect(pause).toHaveBeenCalledTimes(3)
   })
 
   it('键盘可循环切换全部素材，试听失败不回滚选择或触发底层操作', async () => {
@@ -116,21 +117,23 @@ describe('大屏音效弹窗', () => {
     await key('Tab')
     const initial = loadUiSoundProfile().selection
     const visited = new Set<string>()
-    for (let step = 0; step < uiSoundLibrary.length; step++) {
+    for (let step = 0; step < uiSoundOptions.length; step++) {
       await key('ArrowLeft')
       await flushPromises()
       visited.add(loadUiSoundProfile().selection.move!)
       expect(view.find('.ui-sound-row.is-playing').exists()).toBe(false)
     }
-    expect(visited).toEqual(new Set(uiSoundLibrary.map(option => option.id)))
-    expect(play).toHaveBeenCalledTimes(30)
-    expect(loadUiSoundProfile()).toEqual({ presetId: 'custom', selection: initial })
+    // One full lap covers every option and lands back on the starting sound; the
+    // library keeps the preset it was editing instead of flipping to 自定义.
+    expect(visited).toEqual(new Set(uiSoundOptions.map(option => option.id)))
+    expect(loadUiSoundProfile()).toEqual({ presetId: 'harbor', selection: initial })
+    expect(play).toHaveBeenCalledTimes(uiSoundOptions.filter(option => option.url).length)
     await key('ArrowUp')
     await key('ArrowUp')
     expect(document.activeElement?.textContent).toBe('完成')
     await key('ArrowLeft')
     await key('Enter')
-    expect(loadUiSoundProfile().presetId).toBe('default')
+    expect(loadUiSoundProfile().presetId).toBe('harbor')
     await key('Escape')
     await flushPromises()
     expect(document.activeElement).toBe(view.get('[data-sound-settings]').element)
@@ -150,10 +153,13 @@ describe('大屏影院主页', () => {
     await send('activate')
     await send('back')
     expect(document.activeElement?.textContent).toBe('全部游戏')
-    expect(view.findAll('.bp-quick button').map(button => button.text())).toEqual(['全部游戏', '游戏详情', '存档管理', '大屏外观'])
-    await send('left')
+    expect(view.findAll('.bp-quick button').map(button => button.text())).toEqual(['全部游戏', '游戏详情', '存档管理', '外观与音效'])
+    await send('right')
+    await send('right')
+    await send('right')
+    expect(document.activeElement?.textContent).toBe('外观与音效')
     await send('activate')
-    expect(view.get('.bp-panel h2').text()).toBe('大屏外观')
+    expect(view.get('.bp-panel h2').text()).toBe('外观与音效')
     await send('down')
     await send('activate')
     expect(view.emitted('update:layout')).toEqual([['focus']])
@@ -170,18 +176,22 @@ describe('大屏影院主页', () => {
     const view = scene([game(0)])
     await view.setProps({ layout })
     await flushPromises()
-    expect(view.findAll('.bp-actions button')).toHaveLength(2)
+    expect(view.findAll('.bp-actions button')).toHaveLength(3)
     await key(layout === 'cinema' ? 'ArrowUp' : 'ArrowDown')
     expect(document.activeElement).toBe(view.get('.bp-action').element)
     await key('ArrowRight')
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('大屏外观')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('外观与音效')
     await key('Enter')
     await flushPromises()
-    expect(view.get('.bp-panel h2').text()).toBe('大屏外观')
+    expect(view.get('.bp-panel h2').text()).toBe('外观与音效')
     await key('Escape')
     await flushPromises()
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('大屏外观')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('外观与音效')
     await key('ArrowRight')
+    expect(document.activeElement).toBe(view.get('.bp-all').element)
+    await key('ArrowLeft')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('外观与音效')
+    await key('ArrowLeft')
     expect(document.activeElement).toBe(view.get('.bp-action').element)
     expect(view.emitted('launch')).toBeUndefined()
   })
@@ -191,7 +201,7 @@ describe('大屏影院主页', () => {
     await flushPromises()
     await key('ArrowUp')
     await key('ArrowLeft')
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('大屏外观')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('外观与音效')
     controller.send('edit')
     await flushPromises()
     expect(view.get('.bp-panel h2').text()).toBe('更多选项')
@@ -201,7 +211,7 @@ describe('大屏影院主页', () => {
     expect(view.emitted('update:theme')).toEqual([['paper']])
     await key('Escape')
     await flushPromises()
-    expect(document.activeElement?.textContent).toContain('大屏外观')
+    expect(document.activeElement?.textContent).toContain('外观与音效')
     await key('Escape')
     await key('ArrowDown')
     expect(view.emitted('launch')).toBeUndefined()
@@ -240,13 +250,13 @@ describe('大屏影院主页', () => {
     expect(view.get('.is-active').attributes('title')).toBe('游戏 0')
     vi.mocked(document.hasFocus).mockReturnValue(true)
     await send('tab-next')
-    expect(view.get('.bp-chart').text()).toContain('游戏记录')
+    expect(view.get('.play-records').text()).toContain('游戏记录')
     await send('down')
     expect(document.activeElement?.textContent).toContain('游戏 1')
     await send('start')
     expect(view.get('.bp-panel').text()).toContain('后台任务')
     await send('back')
-    expect(view.find('.bp-chart').exists()).toBe(true)
+    expect(view.find('.play-records').exists()).toBe(true)
     expect(document.activeElement?.textContent).toContain('游戏 1')
     await send('tab-next')
     expect(view.findAll('.bp-nav button')).toHaveLength(3)
@@ -321,7 +331,7 @@ describe('大屏影院主页', () => {
     const base = { ...game(1), playtimeSeconds: 0, lastPlayedAt: null }
     const view = scene([{ ...base, primaryAction: 'CHECK_PATH', allowedActions: ['CHECK_PATH'] }])
     expect(view.find('.bp-nav').text()).toContain('游戏记录')
-    expect(view.get('.bp-rail-head h2').text()).toBe('游戏库')
+    expect(view.get('.bp-rail-head').text()).toBe('游戏库')
     expect(view.text()).not.toContain('已同步')
     expect(view.get('.bp-action').text()).toContain('返回桌面检查路径')
     await key('Enter')
@@ -382,10 +392,14 @@ describe('大屏影院主页', () => {
   it('compares actual playtime and returns to the selected game without launching it', async () => {
     const view = scene([{ ...game(1), playtimeSeconds: 900 }, { ...game(2), playtimeSeconds: 3600 }, { ...game(3), playtimeSeconds: 0 }])
     await view.findAll('.bp-nav button')[1]!.trigger('click')
-    expect(view.get('.bp-panel-head').text()).toContain('1 小时 15 分钟')
-    expect(view.find('.bp-bar').exists()).toBe(false)
-    expect(view.findAll('.bp-library-line small').map(item => item.text())).toEqual(['1 小时 0 分钟', '15 分钟'])
+    await flushPromises()
+    const records = view.get('.play-records')
+    expect(records.get('.records-metrics').text()).toContain('1小时15分钟')
+    expect(records.get('.records-metrics').text()).toContain('2款')
+    expect(view.findAll('.records-item strong').map(item => item.text())).toEqual(['1 小时', '15 分钟'])
+    expect(view.findAll('.records-item small').map(item => item.text())).toEqual(['仅有累计时长', '仅有累计时长'])
     await key('Escape')
+    await flushPromises()
     expect(view.get('.is-active').attributes('aria-label')).toBe('选择 游戏 1')
     expect(view.emitted('launch')).toBeUndefined()
   })

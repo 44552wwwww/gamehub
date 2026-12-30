@@ -236,23 +236,23 @@ it('桌面连续点击只发起一次启动，成功后按运行中状态更新'
 })
 
 describe('App 空库与纯文本渲染', () => {
-  it('空库只显示添加入口：主区域只有“添加游戏”，顶栏显示找回 / 网盘未连接', async () => {
+  it('空库只显示添加与找回入口：主区域两个按钮，顶栏显示网盘未连接', async () => {
     vi.mocked(ipc.getBootstrap).mockResolvedValue(bootstrap([]))
     const wrapper = mount(App, { attachTo: document.body })
     await settle()
 
     expect(wrapper.find('.empty-library').exists()).toBe(true)
-    const mainButtons = wrapper.findAll('.empty-library .empty-card button')
-    expect(mainButtons).toHaveLength(1)
+    const mainButtons = wrapper.findAll('.empty-library .empty-card .empty-actions button')
+    expect(mainButtons).toHaveLength(2)
     expect(mainButtons[0]!.text()).toContain('添加游戏')
-    expect(wrapper.find('.empty-library').text()).not.toContain('从网盘找回')
+    expect(mainButtons[1]!.text()).toContain('从网盘找回')
     expect(wrapper.find('.empty-library').text()).not.toContain('上传')
     expect(wrapper.find('.game-list').exists()).toBe(false)
     expect(wrapper.find('.game-detail').exists()).toBe(false)
 
     const topbar = wrapper.find('.topbar').text()
     expect(topbar).not.toContain('添加游戏')
-    expect(topbar).toContain('从网盘找回')
+    expect(topbar).not.toContain('从网盘找回')
     expect(wrapper.find('.storage-chip').text()).toContain('网盘：未连接')
     expect(wrapper.find('.storage-chip').classes()).toContain('is-disconnected')
 
