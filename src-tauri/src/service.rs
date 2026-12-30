@@ -801,20 +801,26 @@ impl AppService {
         // Queueing is an offline-safe bookkeeping decision: an active saved binding
         // already proves which account owns the pending upload, even if a network
         // probe currently fails. The upload itself still requires a verified binding.
-        let binding = crate::cloud::load_bindings(&self.data_dir)
-            .ok()
-            .and_then(|bindings| bindings.active_binding_id);
-        crate::auto_backup::create_exit_snapshot(&self.data_dir, &stored, binding.as_deref())
+        let bindings = crate::cloud::load_bindings(&self.data_dir).ok();
+        crate::auto_backup::create_exit_snapshot(&self.data_dir, &stored, bindings.as_ref())
     }
 
     pub fn list_auto_backup_queue(&mut self) -> AppResult<crate::auto_backup::AutoBackupQueueView> {
         self.check_ready()?;
-        let current_binding_id = crate::cloud::load_bindings(&self.data_dir)
-            .ok()
-            .and_then(|bindings| bindings.active_binding_id);
+        let bindings = crate::cloud::load_bindings(&self.data_dir)?;
+        let current_binding_id = bindings
+            .active()
+            .filter(|record| record.is_verified())
+            .map(|record| record.binding_id.clone());
+        let games = &self.library.as_ref().expect("checked above").games;
+        let pending = crate::auto_backup::list_pending_uploads(
+            &self.data_dir,
+            current_binding_id.as_deref(),
+            games,
+        )?;
         Ok(crate::auto_backup::AutoBackupQueueView {
             current_binding_id,
-            pending: crate::auto_backup::list_pending_uploads(&self.data_dir)?,
+            pending,
         })
     }
 

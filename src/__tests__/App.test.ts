@@ -112,6 +112,9 @@ beforeEach(() => {
   vi.mocked(ipc.listSnapshots).mockResolvedValue({ snapshots: [] })
   vi.mocked(ipc.listRecoveryItems).mockResolvedValue({ items: [] })
   vi.mocked(ipc.listAutoBackupQueue).mockResolvedValue({ currentBindingId: null, pending: [] })
+  vi.mocked(ipc.getRequest).mockRejectedValue(new ipc.IpcBusinessError({
+    code: 'REQUEST_NOT_FOUND', message: '未受理', next: 'REFRESH', taskId: null,
+  }))
   vi.mocked(ipc.createAutoBackupAfterExit).mockResolvedValue({ enabled: false, changed: false, snapshotId: null, pending: null })
 })
 
@@ -144,6 +147,68 @@ it('两款游戏同时待核对时，下一款的错误不会覆盖当前提示�
   expect(second).toContain('长夜')
   expect(second).toContain('第二笔断线')
   expect(ipc.startAction).not.toHaveBeenCalled()
+})
+
+describe('自动快照补传', () => {
+  const pending = { gameId: GAME_ID, snapshotId: 'snap-auto-1', bindingId: 'binding', requestId: 'req', taskId: null }
+  const task: TaskView = { ...pending, taskId: 'task', action: 'CLOUD_BACKUP', state: 'RUNNING', seq: 1,
+    error: null, progress: null, result: null }
+  const plan: Awaited<ReturnType<typeof ipc.planAction>> = {
+    gameId: GAME_ID, bindingId: 'binding', snapshotId: 'snap-auto-1', action: 'CLOUD_BACKUP', planId: 'plan',
+    requiredConfirmations: [], options: { automatic: true, localSnapshotId: 'snap-auto-1' }, optionsDigest: 'digest',
+    requestFingerprint: 'request', targetFingerprint: 'target', allowedCleanup: [], createdAt: '2026-12-29T00:00:00Z',
+    expiresAt: '2026-12-29T00:05:00Z', message: '', snapshot: null, restorePreview: null, recovery: null,
+  }
+  beforeEach(() => {
+    vi.mocked(ipc.getBootstrap).mockResolvedValue({ ...bootstrap([summary('演示')]),
+      storage: { ...STORAGE, state: 'CONNECTED' } })
+    vi.mocked(ipc.getGame).mockResolvedValue({ game: detail('演示') })
+    vi.mocked(ipc.listAutoBackupQueue).mockResolvedValue({ currentBindingId: 'binding', pending: [pending] })
+    vi.mocked(ipc.planAction).mockResolvedValue(plan)
+    vi.mocked(ipc.startAction).mockResolvedValue({ created: true, requestId: 'req', originalRequestId: 'req', task })
+  })
+
+  it('连接后复用快照和持久请求号，写回受理任务，不再打包', async () => {
+    const wrapper = mount(App)
+    await settle()
+    expect(ipc.planAction).toHaveBeenCalledWith({ gameId: GAME_ID, bindingId: 'binding', action: 'CLOUD_BACKUP',
+      options: { automatic: true, localSnapshotId: 'snap-auto-1' } })
+    expect(ipc.startAction).toHaveBeenCalledWith({ requestId: 'req', planId: 'plan', confirmations: [] })
+    expect(ipc.attachAutoBackupTask).toHaveBeenCalledWith({ gameId: GAME_ID, snapshotId: 'snap-auto-1', requestId: 'req', taskId: 'task' })
+    expect(ipc.createAutoBackupAfterExit).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each(['查询超时', '绑定不符', '快照不符', '无效快照', '队列不属于当前绑定'])('%s 时不提交', async reason => {
+    if (reason === '查询超时') vi.mocked(ipc.getRequest).mockRejectedValue(new Error(reason))
+    if (reason === '无效快照') vi.mocked(ipc.planAction).mockRejectedValue(new Error(reason))
+    if (reason === '队列不属于当前绑定') {
+      vi.mocked(ipc.listAutoBackupQueue).mockResolvedValue({ currentBindingId: 'other', pending: [pending] })
+    }
+    if (reason === '绑定不符' || reason === '快照不符') {
+      const mismatch = reason === '绑定不符' ? { bindingId: 'other' } : { snapshotId: 'other' }
+      vi.mocked(ipc.planAction).mockResolvedValue({ ...plan, ...mismatch })
+    }
+    const wrapper = mount(App)
+    await settle()
+    expect(ipc.startAction).not.toHaveBeenCalled()
+    expect(ipc.attachAutoBackupTask).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('受理后任务号未写回，重启先查原请求，只恢复已有任务', async () => {
+    vi.mocked(ipc.getRequest).mockResolvedValue({ ...plan, taskId: 'task', requestId: 'req', originalRequestId: 'req',
+      fingerprint: 'digest', options: {}, acceptedAt: '2026-12-29T00:00:00Z' })
+    vi.mocked(ipc.getTask).mockResolvedValue({ ...task, state: 'WAITING_USER' })
+    vi.mocked(ipc.resumeTask).mockResolvedValue({ ...task, seq: 2 })
+    const wrapper = mount(App)
+    await settle()
+    expect(ipc.getRequest).toHaveBeenCalledWith({ requestId: 'req' })
+    expect(ipc.resumeTask).toHaveBeenCalledWith({ taskId: 'task' })
+    expect(ipc.planAction).not.toHaveBeenCalled()
+    expect(ipc.startAction).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 })
 
 it('桌面连续点击只发起一次启动，成功后按运行中状态更新', async () => {
@@ -458,7 +523,7 @@ describe('退出备份与添加游戏', () => {
     vi.mocked(ipc.getGame).mockImplementation(async () => ({game:{...detail('demo'),processState:status}}))
     vi.mocked(ipc.getProcessStatuses).mockImplementation(async () => ({games:[{gameId:GAME_ID,processState:status,playtimeSeconds:90,lastPlayedAt:null}]}))
     vi.mocked(ipc.createAutoBackupAfterExit).mockResolvedValue({enabled:true,changed:true,snapshotId:'snap-auto-1',pending:{gameId:GAME_ID,snapshotId:'snap-auto-1',bindingId:'binding',requestId:'req',taskId:null}})
-    vi.mocked(ipc.planAction).mockResolvedValue({gameId:GAME_ID,planId:'plan',action:'CLOUD_BACKUP',requiredConfirmations:safe ? [] : ['REPLACE_LOCAL']} as Awaited<ReturnType<typeof ipc.planAction>>)
+    vi.mocked(ipc.planAction).mockResolvedValue({gameId:GAME_ID,planId:'plan',action:'CLOUD_BACKUP',bindingId:'binding',snapshotId:'snap-auto-1',requiredConfirmations:safe ? [] : ['REPLACE_LOCAL']} as Awaited<ReturnType<typeof ipc.planAction>>)
     vi.mocked(ipc.startAction).mockResolvedValue({created:true,requestId:'req',originalRequestId:'req',task:{taskId:'t1',gameId:GAME_ID,requestId:'req',bindingId:'binding',snapshotId:'snap-auto-1',action:'CLOUD_BACKUP',state:'RUNNING',seq:1,error:null,progress:null,result:null}})
     const wrapper=mount(App)
     try {
@@ -473,7 +538,7 @@ describe('退出备份与添加游戏', () => {
       await vi.advanceTimersByTimeAsync(4000)
       await vi.advanceTimersByTimeAsync(3000)
       expect(ipc.createAutoBackupAfterExit).toHaveBeenCalledTimes(1)
-      expect(ipc.planAction).toHaveBeenCalledWith({gameId:GAME_ID,action:'CLOUD_BACKUP',options:{automatic:true,localSnapshotId:'snap-auto-1'}})
+      expect(ipc.planAction).toHaveBeenCalledWith({gameId:GAME_ID,action:'CLOUD_BACKUP',bindingId:'binding',options:{automatic:true,localSnapshotId:'snap-auto-1'}})
       expect(ipc.startAction).toHaveBeenCalledTimes(safe ? 1 : 0)
     } finally { wrapper.unmount(); vi.useRealTimers() }
   })

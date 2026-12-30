@@ -45,9 +45,20 @@ pub struct AutoBackupEntry {
     #[serde(default)]
     pub last_local_snapshot_id: Option<String>,
     #[serde(default)]
+    last_local_fingerprint: Option<String>,
+    #[serde(default)]
+    unbound_snapshot: Option<UnboundSnapshot>,
+    #[serde(default)]
     pub last_local_backup_at: Option<String>,
     #[serde(default)]
     pub pending_uploads: Vec<PendingUpload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UnboundSnapshot {
+    snapshot_id: String,
+    manifest_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -234,19 +245,55 @@ pub fn record_upload(
     write_file(data_dir, &file)
 }
 
-pub fn list_pending_uploads(data_dir: &Path) -> AppResult<Vec<PendingAutoUploadView>> {
-    let file = read_file(data_dir)?;
-    let mut pending = Vec::new();
-    for (game_id, entry) in &file.games {
-        for item in &entry.pending_uploads {
-            pending.push(PendingAutoUploadView {
-                game_id: game_id.clone(),
-                snapshot_id: item.snapshot_id.clone(),
-                binding_id: item.binding_id.clone(),
-                request_id: item.request_id.clone(),
-                task_id: item.task_id.clone(),
-            });
+impl PendingUpload {
+    fn new(snapshot_id: &str, binding_id: &str) -> Self {
+        Self {
+            snapshot_id: snapshot_id.to_owned(),
+            binding_id: binding_id.to_owned(),
+            request_id: format!("auto-backup-{}", uuid::Uuid::new_v4()),
+            task_id: None,
         }
+    }
+
+    fn view(&self, game_id: &str) -> PendingAutoUploadView {
+        PendingAutoUploadView {
+            game_id: game_id.to_owned(),
+            snapshot_id: self.snapshot_id.clone(),
+            binding_id: self.binding_id.clone(),
+            request_id: self.request_id.clone(),
+            task_id: self.task_id.clone(),
+        }
+    }
+}
+
+pub fn list_pending_uploads(
+    data_dir: &Path,
+    verified_binding: Option<&str>,
+    games: &[StoredGame],
+) -> AppResult<Vec<PendingAutoUploadView>> {
+    let mut file = read_file(data_dir)?;
+    let mut pending = Vec::new();
+    let mut changed = false;
+    for (game_id, entry) in &mut file.games {
+        if !entry.enabled || !games.iter().any(|game| game.game_id == game_id.as_str()) {
+            continue;
+        }
+        if let (Some(binding), Some(source)) = (verified_binding, &entry.unbound_snapshot) {
+            if entry.last_local_snapshot_id.as_ref() == Some(&source.snapshot_id)
+                && crate::actions::read_snapshot_info(data_dir, game_id, &source.snapshot_id)
+                    .is_some_and(|info| info.manifest_sha256 == source.manifest_sha256)
+            {
+                entry
+                    .pending_uploads
+                    .push(PendingUpload::new(&source.snapshot_id, binding));
+                entry.unbound_snapshot = None;
+                changed = true;
+            }
+        }
+        pending.extend(entry.pending_uploads.iter().map(|item| item.view(game_id)));
+    }
+    if changed {
+        write_file(data_dir, &file)?;
     }
     Ok(pending)
 }
@@ -281,13 +328,11 @@ pub fn attach_pending_task(
     write_file(data_dir, &file)
 }
 
-/// Called after the post-exit stability delay. Creates and verifies a local snapshot,
-/// records its content fingerprint, and — only when a verified binding is active —
-/// queues the same snapshot for upload to that binding.
+/// 绑定配置读取失败时仍保存本地快照，但不能把归属未知当作从未绑定。
 pub fn create_exit_snapshot(
     data_dir: &Path,
     stored: &StoredGame,
-    binding_id: Option<&str>,
+    bindings: Option<&crate::cloud::StorageBindingsFile>,
 ) -> AppResult<AutoBackupExitResult> {
     let mut file = read_file(data_dir)?;
     let current = file.games.get(&stored.game_id).cloned().unwrap_or_default();
@@ -300,8 +345,15 @@ pub fn create_exit_snapshot(
         });
     }
     let fingerprint = fingerprint_roots(&stored.roots)?;
-    let has_local_snapshot = current.last_local_snapshot_id.is_some();
-    if current.last_fingerprint.as_deref() == Some(fingerprint.as_str()) && has_local_snapshot {
+    let local_fingerprint = current
+        .last_local_fingerprint
+        .as_ref()
+        .or(current.last_fingerprint.as_ref());
+    if local_fingerprint == Some(&fingerprint)
+        && current.last_local_snapshot_id.as_ref().is_some_and(|id| {
+            crate::actions::read_snapshot_info(data_dir, &stored.game_id, id).is_some()
+        })
+    {
         return Ok(AutoBackupExitResult {
             enabled: true,
             changed: false,
@@ -336,32 +388,24 @@ pub fn create_exit_snapshot(
     }
     let actual_fingerprint = manifest_fingerprint(&package.manifest);
     let entry = file.games.entry(stored.game_id.clone()).or_default();
-    entry.last_fingerprint = Some(actual_fingerprint);
+    entry.last_local_fingerprint = Some(actual_fingerprint);
     entry.last_local_snapshot_id = Some(snapshot_id.clone());
     entry.last_local_backup_at =
         Some(chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false));
-    let mut view = None;
-    if let Some(binding_id) = binding_id {
-        let request_id = format!("auto-backup-{}", uuid::Uuid::new_v4());
-        let pending = PendingUpload {
+    entry.unbound_snapshot = bindings
+        .filter(|file| file.active_binding_id.is_none())
+        .map(|_| UnboundSnapshot {
             snapshot_id: snapshot_id.clone(),
-            binding_id: binding_id.to_owned(),
-            request_id: request_id.clone(),
-            task_id: None,
-        };
-        if !entry.pending_uploads.iter().any(|item| {
-            item.snapshot_id == pending.snapshot_id && item.binding_id == pending.binding_id
-        }) {
-            entry.pending_uploads.push(pending.clone());
-        }
-        view = Some(PendingAutoUploadView {
-            game_id: stored.game_id.clone(),
-            snapshot_id: snapshot_id.clone(),
-            binding_id: binding_id.to_owned(),
-            request_id,
-            task_id: None,
+            manifest_sha256: package.manifest_sha256,
         });
-    }
+    let view = bindings
+        .and_then(|file| file.active_binding_id.as_deref())
+        .map(|binding| {
+            let pending = PendingUpload::new(&snapshot_id, binding);
+            let view = pending.view(&stored.game_id);
+            entry.pending_uploads.push(pending);
+            view
+        });
     write_file(data_dir, &file)?;
     Ok(AutoBackupExitResult {
         enabled: true,
@@ -479,6 +523,102 @@ pub fn evaluate(data_dir: &Path, stored: &StoredGame) -> AppResult<AutoBackupSta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_game(data_dir: &Path) -> StoredGame {
+        let saves = data_dir.join("saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("slot.dat"), b"first").unwrap();
+        StoredGame {
+            game_id: "game".into(),
+            name: "测试游戏".into(),
+            revision: 1,
+            program_path: String::new(),
+            roots: vec![SaveRoot {
+                root_id: "root-1".into(),
+                kind: crate::models::RootKind::Directory,
+                path: saves.to_string_lossy().into_owned(),
+            }],
+            appearance: Default::default(),
+            rules_version: 1,
+            save_state: crate::models::SaveState::Local,
+            created_at: "2026-12-29T00:00:00Z".into(),
+            updated_at: "2026-12-29T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn first_binding_claims_only_latest_unbound_snapshot_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let games = [sample_game(data)];
+        let empty = crate::cloud::StorageBindingsFile::empty();
+        set_enabled(data, "game", true).unwrap();
+        let first = create_exit_snapshot(data, &games[0], Some(&empty)).unwrap();
+        assert!(first.changed && first.pending.is_none());
+        fs::write(data.join("saves/slot.dat"), b"second").unwrap();
+        let latest = create_exit_snapshot(data, &games[0], Some(&empty)).unwrap();
+        assert_ne!(first.snapshot_id, latest.snapshot_id);
+        assert!(list_pending_uploads(data, None, &games).unwrap().is_empty());
+        assert!(list_pending_uploads(data, Some("a"), &[]).unwrap().is_empty());
+        set_enabled(data, "game", false).unwrap();
+        assert!(list_pending_uploads(data, Some("a"), &games).unwrap().is_empty());
+        set_enabled(data, "game", true).unwrap();
+        let pending = list_pending_uploads(data, Some("b"), &games).unwrap();
+        assert_eq!(pending.len(), 1);
+        let snapshot_id = latest.snapshot_id.unwrap();
+        assert_eq!(pending[0].snapshot_id, snapshot_id);
+        assert_eq!(pending[0].binding_id, "b");
+        assert_eq!(list_pending_uploads(data, Some("b"), &games).unwrap(), pending);
+        assert_eq!(list_pending_uploads(data, Some("c"), &games).unwrap(), pending);
+        assert!(!create_exit_snapshot(data, &games[0], Some(&empty)).unwrap().changed);
+        assert_eq!(crate::actions::list_snapshots_for(data, "game").len(), 2);
+
+        let path = data.join("snapshots/game").join(&snapshot_id);
+        let bytes = fs::read(path.join("manifest.json")).unwrap();
+        let manifest = crate::saves::parse_manifest(&bytes, &SaveLimits::default()).unwrap();
+        let snapshot = crate::cloud::CloudSnapshotInfo {
+            game_id: manifest.game_id.clone(),
+            game_name: manifest.game_name.clone(),
+            snapshot_id,
+            parent_id: None,
+            created_at: manifest.created_at.clone(),
+            binding_id: "b".into(),
+            file_count: manifest.file_count(),
+            total_bytes: manifest.total_bytes().unwrap(),
+            archive_size: manifest.archive.size,
+            manifest_sha256: sha256_bytes(&bytes),
+            archive_sha256: manifest.archive.sha256.clone(),
+            source: crate::cloud::CloudSnapshotSource::Cloud,
+        };
+        record_upload(data, &manifest, &snapshot, true).unwrap();
+        assert!(get_setting(data, "game").unwrap().last_success_at.is_some());
+        assert!(list_pending_uploads(data, Some("c"), &games).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unbound_claim_rejects_missing_or_changed_package_and_unknown_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let games = [sample_game(data)];
+        set_enabled(data, "game", true).unwrap();
+        let unknown = create_exit_snapshot(data, &games[0], None).unwrap();
+        assert!(unknown.changed && unknown.pending.is_none());
+        assert!(list_pending_uploads(data, Some("a"), &games).unwrap().is_empty());
+        fs::write(data.join("saves/slot.dat"), b"second").unwrap();
+        let empty = crate::cloud::StorageBindingsFile::empty();
+        let latest = create_exit_snapshot(data, &games[0], Some(&empty)).unwrap();
+        let path = data.join("snapshots/game").join(latest.snapshot_id.unwrap());
+        let manifest = path.join("manifest.json");
+        let bytes = fs::read(&manifest).unwrap();
+        fs::write(&manifest, [bytes.as_slice(), b" "].concat()).unwrap();
+        assert!(list_pending_uploads(data, Some("a"), &games).unwrap().is_empty());
+        fs::write(&manifest, bytes).unwrap();
+        fs::remove_file(path.join("save.zip")).unwrap();
+        assert!(list_pending_uploads(data, Some("a"), &games).unwrap().is_empty());
+        assert!(create_exit_snapshot(data, &games[0], Some(&empty)).unwrap().changed);
+        assert_eq!(list_pending_uploads(data, Some("a"), &games).unwrap().len(), 1);
+    }
+
     #[test]
     fn retain_ten_and_ignore_unverified_or_foreign_versions() {
         let mut entry = AutoBackupEntry::default();
@@ -576,6 +716,7 @@ mod tests {
     #[test]
     fn pending_queue_survives_restart_and_attach_is_targeted() {
         let dir = tempfile::tempdir().unwrap();
+        let games = [sample_game(dir.path())];
         let mut file = AutoBackupFile {
             schema_version: schema(),
             games: BTreeMap::new(),
@@ -599,10 +740,10 @@ mod tests {
         file.games.insert("game".into(), entry);
         write_file(dir.path(), &file).unwrap();
 
-        let pending = list_pending_uploads(dir.path()).unwrap();
+        let pending = list_pending_uploads(dir.path(), Some("account-a"), &games).unwrap();
         assert_eq!(pending.len(), 2);
         attach_pending_task(dir.path(), "game", "snap-1", "req-a", "task-1").unwrap();
-        let pending = list_pending_uploads(dir.path()).unwrap();
+        let pending = list_pending_uploads(dir.path(), Some("account-a"), &games).unwrap();
         assert_eq!(pending[0].task_id.as_deref(), Some("task-1"));
         assert_eq!(pending[1].task_id, None);
         // A stale/mismatched binding's pending item stays persisted; only the

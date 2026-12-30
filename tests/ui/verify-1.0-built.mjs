@@ -48,6 +48,9 @@ function extendMock(arg) {
   window.__TAURI_INTERNALS__.invoke = async function (command, args) {
     const input = args && args.input
     state.commands.push(command)
+    if (command === 'plugin:event|listen' && args.event === 'gamepadInput') {
+      state.press = action => window.__TAURI_INTERNALS__.callbacks[args.handler]({ payload: { action, name: 'Xbox' } })
+    }
     switch (command) {
       case 'get_auto_backup':
         return { ok: true, data: { enabled: true, lastSuccessAt: null } }
@@ -101,8 +104,13 @@ function extendMock(arg) {
 }
 
 function installAudioProbe() {
-  window.__AUDIO_PROBE__ = { decodeOk: [], decodeFail: [], starts: [] }
+  window.__AUDIO_PROBE__ = { decodeOk: [], decodeFail: [], starts: [], previews: [] }
   const probe = window.__AUDIO_PROBE__
+  const originalPlay = HTMLAudioElement.prototype.play
+  HTMLAudioElement.prototype.play = function () {
+    probe.previews.push(this.src)
+    return originalPlay.call(this)
+  }
   const originalDecode = AudioContext.prototype.decodeAudioData
   AudioContext.prototype.decodeAudioData = function (...args) {
     const promise = originalDecode.apply(this, args)
@@ -274,10 +282,33 @@ try {
   await bigSound.waitFor({ state: 'visible' })
   check((await bigSound.locator('.ui-sound-row').count()) === 4, 'big-picture sound entry opens the four-action dialog')
   await shot(page, '05-big-picture-sound-settings.png')
-  await bigSound.locator('.ui-sound-row select').first().selectOption('home')
-  check((await page.evaluate(() => JSON.parse(localStorage.getItem('gamehub.uiSoundSelection.v1')).move)) === 'home', 'big-picture change saves move=home')
-  await bigSound.getByRole('button', { name: '完成' }).click()
+  const press = action => page.evaluate(key => window.__VERIFY_STATE__.press(key), action)
+  check(await bigSound.locator('select').count() === 0 && await bigSound.locator('.ui-sound-preset:focus').count() === 1, '大屏打开时聚焦预设，不使用下拉框')
+  await press('right')
+  await press('activate')
+  check(await page.evaluate(() => localStorage.getItem('gamehub.uiSoundPreset.v1')) === 'switch', '手柄确认预设后即时保存')
+  await press('down')
+  const soundName = bigSound.locator('.ui-sound-picker span').first()
+  const previews = () => page.evaluate(() => window.__AUDIO_PROBE__.previews.length)
+  const beforePreview = await previews()
+  await press('right')
+  await press('activate')
+  await press('left')
+  check(await previews() === beforePreview + 3 && await soundName.innerText() === 'tick', '左右切换自动试听，确认键重复试听')
+  const visited = new Set()
+  for (let index = 0; index < 30; index++) {
+    visited.add(await soundName.innerText())
+    await press('right')
+  }
+  check(visited.size === 30 && await soundName.innerText() === 'tick', '30 个音效可循环选择')
+  for (let index = 0; index < 30 && await soundName.innerText() !== 'home'; index++) await press('right')
+  check(await page.evaluate(() => JSON.parse(localStorage.getItem('gamehub.uiSoundSelection.v1')).move === 'home' &&
+    localStorage.getItem('gamehub.uiSoundPreset.v1') === 'custom'), '单项调整自动切换为自定义并保存')
+  for (const action of ['start', 'backup', 'tab-next', 'edit']) await press(action)
+  check(await bigSound.isVisible() && await big.getAttribute('data-skin') === 'paper', '弹窗屏蔽底层主题与快捷键')
+  await press('back')
   await bigSound.waitFor({ state: 'detached' })
+  check(await appearance.locator('[data-sound-settings]:focus').count() === 1, '返回只关闭音效弹窗，焦点回到入口')
   check(await big.isVisible(), 'closing sound settings returns to the same big-picture session')
   await page.waitForFunction(() => window.__AUDIO_PROBE__.decodeOk.length >= 8 && window.__AUDIO_PROBE__.decodeFail.length === 0, null, { timeout: 8000 })
   const afterChange = await page.evaluate(() => window.__AUDIO_PROBE__)
@@ -328,6 +359,23 @@ try {
   await stopPage.waitForFunction(() => document.querySelector('.big-picture')?.innerText.includes('开始游戏'))
   check(stopErrors.length === 0, 'no page errors during end-game checks')
   await stopContext.close()
+
+  const motionPage = await browser.newPage({ viewport: { width: 1120, height: 720 }, reducedMotion: 'no-preference' })
+  await motionPage.addInitScript(createMockBackend, { seed: { games: [...seed.games,
+    { ...seed.games[0], gameId: 'game-seed-2', name: '星海漫游' }] }, assets })
+  await motionPage.addInitScript(extendMock)
+  await motionPage.goto(baseUrl)
+  await motionPage.locator('[data-testid="open-big-picture"]').click()
+  const title = motionPage.locator('.bp-identity')
+  await title.waitFor()
+  const initialTitle = await title.innerText()
+  for (const key of ['ArrowRight', 'ArrowLeft', 'ArrowRight']) await motionPage.keyboard.press(key)
+  const animations = await title.evaluate(element => element.getAnimations().map(animation => animation.effect.getTiming().duration))
+  check(await title.innerText() !== initialTitle && animations.length === 1 && animations[0] === 360, '连续切换后标题仅保留一个 360ms 动画')
+  await motionPage.emulateMedia({ reducedMotion: 'reduce' })
+  await motionPage.keyboard.press('ArrowLeft')
+  check(await title.innerText() === initialTitle && await title.evaluate(element => element.getAnimations().length) === 0, '减少动态效果时标题无动画')
+  await motionPage.close()
 
   const report = { baseUrl, passed: checks.length, checks, screenshots: fs.readdirSync(EVIDENCE).filter((name) => name.endsWith('.png')).sort(), pageErrors, unexpected }
   fs.writeFileSync(path.join(EVIDENCE, 'run-report.json'), JSON.stringify(report, null, 2))

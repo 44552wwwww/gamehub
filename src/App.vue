@@ -720,27 +720,56 @@ const autoUploadBusy = new Set<string>()
 let autoQueueDraining = false
 let autoQueueDrainAgain = false
 
+function matchesAutoUpload(pending: PendingAutoUpload, target: Pick<TaskView, 'gameId' | 'action' | 'bindingId' | 'snapshotId'>): boolean {
+  return target.gameId === pending.gameId && target.action === 'CLOUD_BACKUP' &&
+    target.bindingId === pending.bindingId && target.snapshotId === pending.snapshotId
+}
+
+async function findAutoUploadTask(pending: PendingAutoUpload): Promise<TaskView | null> {
+  let taskId = pending.taskId
+  if (!taskId) {
+    const request = await ipc.getRequest({ requestId: pending.requestId }).catch(error => {
+      if (error instanceof ipc.IpcBusinessError && error.code === 'REQUEST_NOT_FOUND') return null
+      throw error
+    })
+    if (!request) return null
+    if (request.requestId !== pending.requestId || !matchesAutoUpload(pending, request)) {
+      throw new Error('自动备份受理记录与待传快照不一致')
+    }
+    taskId = request.taskId
+  }
+  const task = taskStore.getTask(taskId) ?? await ipc.getTask({ taskId })
+  if (task.taskId !== taskId || task.requestId !== pending.requestId || !matchesAutoUpload(pending, task)) {
+    throw new Error('自动备份任务与待传快照不一致')
+  }
+  return task
+}
+
 async function continuePendingAutoUpload(pending: PendingAutoUpload): Promise<void> {
   if (autoUploadBusy.has(pending.requestId)) return
   autoUploadBusy.add(pending.requestId)
   try {
-    if (pending.taskId) {
-      const existing = taskStore.getTask(pending.taskId)
-      if (!existing) return
+    const existing = await findAutoUploadTask(pending)
+    if (existing) {
+      taskStore.replaceTask(existing)
       if (canResumeTask(existing)) {
         setAutoBackupStatus(pending.gameId, '待核对')
         store.setNotice(`${state.gamesById[pending.gameId]?.name ?? '游戏'} · 正在核对原上传结果`)
-        taskStore.replaceTask(await ipc.resumeTask({ taskId: pending.taskId }))
+        taskStore.replaceTask(await ipc.resumeTask({ taskId: existing.taskId }))
       }
       return
     }
     const plan = await ipc.planAction({
       gameId: pending.gameId,
       action: 'CLOUD_BACKUP',
+      bindingId: pending.bindingId,
       options: { automatic: true, localSnapshotId: pending.snapshotId },
     })
-    if (plan.gameId !== pending.gameId || plan.action !== 'CLOUD_BACKUP' || plan.requiredConfirmations.length) return
+    if (!matchesAutoUpload(pending, plan) || plan.requiredConfirmations.length) return
     const task = await submitPlan(pending.gameId, plan.planId, [], pending.requestId)
+    if (!matchesAutoUpload(pending, task) || task.requestId !== pending.requestId) {
+      throw new Error('受理的任务与待传快照不一致')
+    }
     taskStore.replaceTask(task)
     setAutoBackupStatus(pending.gameId, '待上传')
     try {
@@ -751,7 +780,7 @@ async function continuePendingAutoUpload(pending: PendingAutoUpload): Promise<vo
         taskId: task.taskId,
       })
     } catch {
-      // The requestId is persisted; an idempotent startAction replay still reuses this task.
+      // 任务号未写回时，下一次按已持久化的请求号查询原任务。
     }
     store.setNotice(`${state.gamesById[pending.gameId]?.name ?? '游戏'} · 正在上传自动快照`)
   } catch (error) {

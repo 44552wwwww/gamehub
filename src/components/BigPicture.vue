@@ -21,7 +21,6 @@ import { useBigPictureArt, type BigPictureGame } from './useBigPictureArt'
 import { layouts, themes, type ScreenLayout, type AppTheme } from '../state/theme'
 import PaperDoodles from './PaperDoodles.vue'
 import UiSoundSettingsDialog from './UiSoundSettingsDialog.vue'
-import { useTitleMotion } from './useMotion'
 
 const theme = defineModel<AppTheme>('theme', { default: 'dark' })
 const layout = defineModel<ScreenLayout>('layout', { default: 'cinema' })
@@ -107,7 +106,6 @@ const games = computed(() => {
 const selectedId = ref(props.initialGameId)
 const selectedIndex = computed(() => Math.max(0, games.value.findIndex(game => game.gameId === selectedId.value)))
 const selected = computed(() => games.value[selectedIndex.value] ?? null)
-const title = useTitleMotion(() => selected.value?.gameId)
 const railStart = computed(() => Math.max(0, Math.min(selectedIndex.value - 2, games.value.length - 5)))
 const rail = computed(() => games.value.slice(railStart.value, railStart.value + 5))
 const nearby = computed(() => {
@@ -133,6 +131,7 @@ const now = ref(new Date())
 const gamepadName = ref('')
 const muted = ref(false)
 const soundSettingsOpen = ref(false)
+const soundSettingsRef = ref<InstanceType<typeof UiSoundSettingsDialog> | null>(null)
 const pages = ['游戏', '游戏记录', '存档管理'] as const
 const page = ref<'home' | 'saves'>('home')
 const rememberedTabs = new Map<string, 'local' | 'cloud'>()
@@ -255,7 +254,8 @@ async function preloadSamples(): Promise<void> {
         if (!url) return
         const response = await fetch(url)
         const bytes = await response.arrayBuffer()
-        sampleBuffers[kind] = await context.decodeAudioData(bytes)
+        const buffer = await context.decodeAudioData(bytes)
+        if (sampleUrls[kind] === url) sampleBuffers[kind] = buffer
       } catch {
         // Synthesized fallback remains available.
       }
@@ -276,6 +276,7 @@ function refreshUiSoundSelection(): void {
 function closeSoundSettings(): void {
   soundSettingsOpen.value = false
   refreshUiSoundSelection()
+  nextTick(() => focusPanelButton(panelBody.value?.querySelector('[data-sound-settings]')))
 }
 
 function playSample(kind: SoundKind, volume: number): boolean {
@@ -537,7 +538,17 @@ function close(target?: 'edit' | 'storage'): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (props.blocked || soundSettingsOpen.value) return
+  if (props.blocked) return
+  if (soundSettingsOpen.value) {
+    const key = event.key.toLowerCase()
+    const action = key === 'tab' ? (event.shiftKey ? 'up' : 'down') : keyActions[key]
+    if (action) {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat || key.startsWith('arrow')) soundSettingsRef.value?.handleAction(action)
+    }
+    return
+  }
   if (props.pendingConfirm) {
     if (event.key === 'Tab') { event.preventDefault(); confirmRef.value?.handleAction(event.shiftKey ? 'up' : 'down'); return }
     if (event.repeat && !event.key.startsWith('Arrow')) { event.preventDefault(); return }
@@ -613,6 +624,10 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
   // While a game owns the controller, the launcher must not react to its ordinary
   // buttons (only connection state above remains live).
   if (controllerLocked.value || document.hidden || !document.hasFocus()) return
+  if (soundSettingsOpen.value) {
+    soundSettingsRef.value?.handleAction(action)
+    return
+  }
   if (props.pendingConfirm) {
     confirmRef.value?.handleAction(action)
     return
@@ -776,7 +791,7 @@ function taskStatus(task: TaskView): string {
 
       <div v-if="page === 'home'" ref="home" class="bp-home" tabindex="-1" :inert="Boolean(panel || pendingConfirm)">
         <main v-if="selected" class="bp-main">
-          <div :key="selected.gameId" ref="title" class="bp-identity" aria-live="polite">
+          <div :key="selected.gameId" class="bp-identity" aria-live="polite">
             <template v-if="logo && !cards">
               <img class="bp-logo" :src="logo" alt="" draggable="false" />
               <h1 class="bp-caption"><span>{{ selected.name }}</span></h1>
@@ -854,7 +869,7 @@ function taskStatus(task: TaskView): string {
         </footer>
       </div>
 
-      <div v-if="panel" class="bp-overlay" :class="{ 'is-chart': panel === '游戏记录' }" @click.self="showPanel(null)">
+      <div v-if="panel" class="bp-overlay" :inert="soundSettingsOpen" :class="{ 'is-chart': panel === '游戏记录' }" @click.self="showPanel(null)">
         <section ref="panelBody" class="bp-panel" :class="{ 'bp-chart': panel === '游戏记录' }" @pointermove="pointPanel" role="dialog" aria-modal="true" :aria-label="panel">
           <header class="bp-panel-head">
             <h2>{{ panel }}</h2>
@@ -997,7 +1012,7 @@ function taskStatus(task: TaskView): string {
         @cancel="emit('cancelConfirm')"
         @replan="emit('replan')"
       />
-      <UiSoundSettingsDialog v-if="soundSettingsOpen" @close="closeSoundSettings" />
+      <UiSoundSettingsDialog v-if="soundSettingsOpen" ref="soundSettingsRef" :glyphs="glyphs" @close="closeSoundSettings" />
     </div>
   </Teleport>
 </template>

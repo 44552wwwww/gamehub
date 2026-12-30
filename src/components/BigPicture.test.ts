@@ -3,6 +3,7 @@ import { enableAutoUnmount, flushPromises, mount, TeleportStub } from '@vue/test
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import * as ipc from '../ipc/client'
+import { loadUiSoundProfile, uiSoundLibrary } from '../state/uiSounds'
 import BigPicture from './BigPicture.vue'
 import type { BigPictureGame } from './useBigPictureArt'
 
@@ -52,6 +53,88 @@ beforeEach(() => {
   vi.stubGlobal('Image', class {
     src = ''
     decode() { return decode(this.src) }
+  })
+})
+
+describe('大屏音效弹窗', () => {
+  afterEach(() => {
+    localStorage.removeItem('gamehub.uiSoundSelection.v1')
+    localStorage.removeItem('gamehub.uiSoundPreset.v1')
+  })
+
+  async function openSounds() {
+    const view = scene([game(0), game(1)])
+    await view.setProps({ layout: 'cinema' })
+    await view.get('.bp-appearance').trigger('click')
+    await flushPromises()
+    await view.get('[data-sound-settings]').trigger('click')
+    await flushPromises()
+    return view
+  }
+
+  it('左右立即试听并保存，旧试听结束不打断新声音，返回只关闭音效层', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const view = await openSounds()
+    expect(view.find('.ui-sound-dialog select').exists()).toBe(false)
+    expect(document.activeElement).toBe(view.get('.ui-sound-preset.is-selected').element)
+    controller.send('right')
+    controller.send('activate')
+    await nextTick()
+    const preset = loadUiSoundProfile()
+    expect(preset.presetId).toBe('switch')
+    controller.send('down')
+    controller.send('right')
+    await nextTick()
+    const custom = loadUiSoundProfile()
+    expect(custom.presetId).toBe('custom')
+    expect(custom.selection.move).not.toBe(preset.selection.move)
+    expect(view.get('.ui-sound-picker').text()).toContain(custom.selection.move)
+    controller.send('left')
+    await nextTick()
+    expect(loadUiSoundProfile().selection).toEqual(preset.selection)
+    expect(play).toHaveBeenCalledTimes(2)
+    expect(pause).toHaveBeenCalledTimes(1)
+    const previous = play.mock.contexts[0] as HTMLAudioElement
+    previous.dispatchEvent(new Event('ended'))
+    expect(view.get('.ui-sound-row.is-playing').attributes('data-sound-row')).toBe('move')
+    for (const action of ['start', 'tab-next', 'edit', 'backup']) controller.send(action)
+    await nextTick()
+    expect(view.get('.bp-panel h2').text()).toBe('大屏外观')
+    expect(view.emitted('launch')).toBeUndefined()
+    controller.send('back')
+    await flushPromises()
+    expect(view.find('.ui-sound-dialog').exists()).toBe(false)
+    expect(document.activeElement).toBe(view.get('[data-sound-settings]').element)
+    expect(pause).toHaveBeenCalledTimes(2)
+  })
+
+  it('键盘可循环切换全部素材，试听失败不回滚选择或触发底层操作', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new Error('无法播放'))
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const view = await openSounds()
+    await key('Tab')
+    const initial = loadUiSoundProfile().selection
+    const visited = new Set<string>()
+    for (let step = 0; step < uiSoundLibrary.length; step++) {
+      await key('ArrowLeft')
+      await flushPromises()
+      visited.add(loadUiSoundProfile().selection.move!)
+      expect(view.find('.ui-sound-row.is-playing').exists()).toBe(false)
+    }
+    expect(visited).toEqual(new Set(uiSoundLibrary.map(option => option.id)))
+    expect(play).toHaveBeenCalledTimes(30)
+    expect(loadUiSoundProfile()).toEqual({ presetId: 'custom', selection: initial })
+    await key('ArrowUp')
+    await key('ArrowUp')
+    expect(document.activeElement?.textContent).toBe('完成')
+    await key('ArrowLeft')
+    await key('Enter')
+    expect(loadUiSoundProfile().presetId).toBe('default')
+    await key('Escape')
+    await flushPromises()
+    expect(document.activeElement).toBe(view.get('[data-sound-settings]').element)
+    expect(view.emitted('close')).toBeUndefined()
   })
 })
 

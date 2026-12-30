@@ -443,7 +443,11 @@ fn next_step_id(steps: &[StepRecord], base: &str) -> String {
 
 /// 只做结构检查（清单可解析、字段完整、归档存在且大小相符）；完整 SHA-256 回读在校验
 /// 快照与生成恢复计划时执行，避免 `listSnapshots` 对大快照每次全量哈希。
-fn read_snapshot_info(data_dir: &Path, game_id: &str, snapshot_id: &str) -> Option<SnapshotInfo> {
+pub(crate) fn read_snapshot_info(
+    data_dir: &Path,
+    game_id: &str,
+    snapshot_id: &str,
+) -> Option<SnapshotInfo> {
     if !is_safe_segment(game_id) || !is_safe_segment(snapshot_id) {
         return None;
     }
