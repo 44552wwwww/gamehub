@@ -1469,7 +1469,9 @@ mod tests {
     #[test]
     fn portable_plan_rejects_roots_shared_other_games_backups_and_junctions() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path();
+        // 同 actions 的测试：把 8.3 短名展开成长名，两种写法才不会被当成不同目录。
+        let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+        let base = base.as_path();
         let game_dir = base.join("Game");
         let program = game_dir.join("Demo.exe");
         write(&program, b"MZ-test");

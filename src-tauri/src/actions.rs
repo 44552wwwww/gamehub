@@ -5133,7 +5133,10 @@ mod tests {
     impl Fixture {
         fn new(save_files: &[(&str, &[u8])]) -> Self {
             let tmp = tempfile::tempdir().unwrap();
-            let root = tmp.path().to_path_buf();
+            // Windows 的进程临时目录可能是 8.3 短名（C:\Users\RUNNER~1），业务侧会把
+            // 路径展开成长名（C:\Users\runneradmin），两种写法指向同一目录却字符串不等。
+            // 先把测试根目录展开成长名，跟真实机器上的行为保持一致。
+            let root = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
             let saves = root.join("Saves");
             fs::create_dir_all(&saves).unwrap();
             for (name, bytes) in save_files {
