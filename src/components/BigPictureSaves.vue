@@ -70,6 +70,7 @@ const tab = ref<Tab>(props.initialTab ?? (props.cloudConnected ? 'cloud' : 'loca
 const tabs = useSelectionMotion(tab)
 const focus = ref(0)
 const tools = ref(false)
+const cloudRefreshRequested = ref(false)
 const modal = computed(() => tools.value || Boolean(deleteCandidate.value))
 const operation = computed(() => props.operation || (tab.value === 'cloud' ? props.cloudWait : ''))
 const deleteCandidate = ref<CloudSnapshotInfo | null>(null)
@@ -92,6 +93,9 @@ async function loadMarks(): Promise<void> {
 watch(() => props.view.cloudSnapshots, () => { deleteCandidate.value = null })
 watch(() => Boolean(props.cloudWait), waiting => {
   if (!waiting && tab.value === 'cloud' && props.cloudConnected && !props.view.cloudError) emit('loadCloud')
+})
+watch(() => props.view.cloudLoading, loading => {
+  if (!loading) cloudRefreshRequested.value = false
 })
 
 const available = computed<Action[]>(() => {
@@ -158,9 +162,11 @@ const available = computed<Action[]>(() => {
     },
     {
       key: 'refresh-cloud',
-      title: props.view.cloudLoading ? '正在刷新云端列表…' : '刷新云端列表',
+      title: props.view.cloudLoading
+        ? (cloudRefreshRequested.value ? '正在强制刷新云端列表…' : '正在读取云端列表…')
+        : '刷新云端列表',
       disabled: cloudBlocked,
-      run: () => emit('refreshCloud'),
+      run: () => { cloudRefreshRequested.value = true; emit('refreshCloud') },
     },
   ]
   for (const item of props.view.cloudSnapshots) {
@@ -231,7 +237,10 @@ const statusText = computed(() => {
   if (task) return phaseLabels[task.progress?.phase ?? ''] ?? '正在处理…'
   if (operation.value) return operation.value
   if (tab.value === 'cloud' && !props.cloudConnected) return '请在桌面模式连接网盘'
-  if (tab.value === 'cloud' ? view.cloudLoading : view.loading) return '正在读取存档…'
+  if (tab.value === 'cloud' && view.cloudLoading) {
+    return cloudRefreshRequested.value ? '正在强制刷新云端存档…' : '正在读取云端存档…'
+  }
+  if (tab.value === 'local' && view.loading) return '正在读取本地存档…'
   if (focused.value?.disabled) {
     if (game.processState === 'RUNNING') return '请先退出游戏'
     if (game.processState === 'UNKNOWN') return '请确认游戏已退出'

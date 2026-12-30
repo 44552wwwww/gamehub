@@ -118,16 +118,17 @@ const nearby = computed(() => {
   const previous = list[(index + list.length - 1) % list.length]!
   return [...new Set([list[index]!, next, previous, ...rail.value])]
 })
-const requested = new Set<string>()
+const requested = new Map<string, number | undefined>()
 watch(nearby, list => {
-  for (const { gameId } of list) {
-    if (requested.has(gameId)) continue
-    requested.add(gameId)
-    emit('requestDetail', gameId)
+  for (const game of list) {
+    if (requested.get(game.gameId) === game.revision) continue
+    requested.set(game.gameId, game.revision)
+    emit('requestDetail', game.gameId)
   }
 }, { immediate: true })
 const railTitle = computed(() => rail.value.every(game => game.lastPlayedAt) ? '最近游玩' : '游戏库')
 const gameRunning = computed(() => props.games.some((game) => game.processState === 'RUNNING'))
+const controllerLocked = computed(() => gameRunning.value)
 const now = ref(new Date())
 const gamepadName = ref('')
 const muted = ref(false)
@@ -513,7 +514,10 @@ function handleHome(action: string): void {
 }
 
 function retryDetail(): void {
-  if (props.detailError && selected.value) emit('requestDetail', selected.value.gameId)
+  if (props.detailError && selected.value) {
+    requested.delete(selected.value.gameId)
+    emit('requestDetail', selected.value.gameId)
+  }
 }
 
 function closeSaves(restoreDetail = true): void {
@@ -608,7 +612,7 @@ function onGamepadInput(payload: { action?: string; name?: string }): void {
   if (props.blocked) return
   // While a game owns the controller, the launcher must not react to its ordinary
   // buttons (only connection state above remains live).
-  if (gameRunning.value || document.hidden || !document.hasFocus()) return
+  if (controllerLocked.value || document.hidden || !document.hasFocus()) return
   if (props.pendingConfirm) {
     confirmRef.value?.handleAction(action)
     return
@@ -734,7 +738,7 @@ function taskStatus(task: TaskView): string {
 <template>
   <Teleport to="body">
     <div class="big-picture" :data-layout="layout" :data-skin="theme"
-      :class="{ 'is-saves': page === 'saves', 'is-playing': gameRunning, 'has-action': actionIndex >= 0 }"
+      :class="{ 'is-saves': page === 'saves', 'has-action': actionIndex >= 0 }"
       role="dialog" aria-modal="true" aria-label="GameHub 大屏模式">
       <div v-if="scene !== 'hidden'" class="bp-scenes" aria-hidden="true">
         <div v-for="layer in layers" :key="layer.id" class="bp-backdrop">
@@ -772,7 +776,7 @@ function taskStatus(task: TaskView): string {
 
       <div v-if="page === 'home'" ref="home" class="bp-home" tabindex="-1" :inert="Boolean(panel || pendingConfirm)">
         <main v-if="selected" class="bp-main">
-          <div ref="title" class="bp-identity" aria-live="polite">
+          <div :key="selected.gameId" ref="title" class="bp-identity" aria-live="polite">
             <template v-if="logo && !cards">
               <img class="bp-logo" :src="logo" alt="" draggable="false" />
               <h1 class="bp-caption"><span>{{ selected.name }}</span></h1>
@@ -973,7 +977,7 @@ function taskStatus(task: TaskView): string {
         @delete-cloud="(id) => emit('deleteCloud', id)"
       />
       <div v-else-if="page === 'saves'" class="bp-saves-loading" :inert="Boolean(panel || pendingConfirm)">
-        <span role="status">{{ detailError || '正在准备存档列表…' }}</span>
+        <span role="status">{{ detailError || '正在读取游戏详情…' }}</span>
         <button v-if="detailError" type="button" @click="retryDetail"><i class="bp-key">{{ glyphs.a }}</i>重试</button>
         <button type="button" @click="closeSaves()"><i class="bp-key">{{ glyphs.b }}</i>返回</button>
       </div>
@@ -1018,7 +1022,7 @@ function taskStatus(task: TaskView): string {
 .bp-backdrop, .bp-vignette, .bp-home, .bp-overlay, .bp-saves-loading { position: absolute; inset: 0; }
 .bp-scenes { position: absolute; inset: 0; isolation: isolate; }
 .bp-backdrop { background: var(--scene); }
-.bp-backdrop:first-child { z-index: 1; animation: scene-in 280ms var(--motion-out); }
+.bp-backdrop:first-child { z-index: 1; animation: bp-scene-in 420ms var(--motion-out); will-change: opacity, transform; }
 .bp-backdrop img, .bp-game-card img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .bp-vignette {
   background:
@@ -1068,7 +1072,9 @@ function taskStatus(task: TaskView): string {
 .bp-pad::after, .bp-live { content: ''; width: .32em; height: .32em; border-radius: 50%; background: var(--mint); box-shadow: 0 0 .5em #93ffda8c; }
 
 .bp-main { bottom: 41.3%; }
-.bp-identity { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; height: calc(218 * var(--u)); }
+.bp-identity { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; height: calc(218 * var(--u)); animation: bp-identity-in 360ms var(--motion-out) both; will-change: opacity, transform; }
+@keyframes bp-scene-in { from { opacity: 0; transform: scale(1.035); } to { opacity: 1; transform: scale(1); } }
+@keyframes bp-identity-in { from { opacity: 0; transform: translate3d(0, calc(14 * var(--u)), 0); filter: blur(4px); } to { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); } }
 @keyframes bp-reveal { from { opacity: 0; transform: translateY(calc(10 * var(--u))); } to { opacity: 1; transform: none; } }
 .bp-logo { display: block; width: calc(688 * var(--u)); height: calc(164 * var(--u)); object-fit: contain; object-position: left bottom; filter: drop-shadow(0 5px 12px #0006); }
 .bp-caption { width: calc(688 * var(--u)); gap: .75em; margin-top: calc(17 * var(--u)); font-family: SimSun, 'Songti SC', serif; font-size: calc(31 * var(--u)); font-weight: 500; line-height: 1.2; letter-spacing: .48em; }
@@ -1110,7 +1116,7 @@ function taskStatus(task: TaskView): string {
   box-shadow: 0 6px 20px #0005;
   transform-origin: left center;
   transform: translateX(calc(var(--slot) * 107.143% + var(--shift))) scale(var(--scale));
-  transition: transform 180ms var(--motion-out);
+  transition: transform 360ms cubic-bezier(.2,.82,.2,1), box-shadow 260ms ease;
 }
 .bp-game-card.is-after { --shift: 21%; }
 .bp-game-card::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px #ffffff1f; background: #050a101a; transition: opacity 200ms ease; }
@@ -1183,7 +1189,6 @@ function taskStatus(task: TaskView): string {
 @media (min-aspect-ratio: 2/1) {
   .big-picture { --edge: max(5.21vw, (100vw - 184vh) / 2); }
 }
-.big-picture.is-playing * { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .big-picture *, .big-picture *::after { transition: none !important; animation: none !important; }
 }

@@ -12,16 +12,12 @@ function canAnimate(element: HTMLElement | null): element is HTMLElement {
 
 export function useTitleMotion(selection: WatchSource<string | undefined>) {
   const title = ref<HTMLElement | null>(null)
-  let last = -Infinity
   watch(selection, (_, previous, onCleanup) => {
-    const now = performance.now()
-    const rapid = now - last < 200
-    last = now
-    if (!previous || rapid || !canAnimate(title.value)) return
+    if (!previous || !canAnimate(title.value)) return
     const animation = title.value.animate([
-      { opacity: .55, transform: 'translateY(5px)' },
-      { opacity: 1, transform: 'translateY(0)' },
-    ], { duration: 165, easing })
+      { opacity: 0, transform: 'translate3d(0, 14px, 0)', filter: 'blur(4px)' },
+      { opacity: 1, transform: 'translate3d(0, 0, 0)', filter: 'blur(0)' },
+    ], { duration: 360, easing, fill: 'both' })
     onCleanup(() => animation.cancel())
   }, { flush: 'post' })
   return title

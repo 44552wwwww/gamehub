@@ -2,10 +2,13 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_UI_SOUNDS,
+  UI_SOUND_PRESETS,
   UI_SOUND_ACTIONS,
+  loadUiSoundProfile,
   loadUiSoundSelection,
   normalizeUiSounds,
   saveUiSoundSelection,
+  saveUiSoundProfile,
   uiSoundLibrary,
   uiSoundUrlForAction,
 } from './uiSounds'
@@ -47,5 +50,15 @@ describe('configurable UI sounds', () => {
     }
     expect(saveUiSoundSelection(picked)).toEqual({ ...picked })
     expect(loadUiSoundSelection()).toEqual({ ...picked })
+  })
+
+  it('persists a selected preset and restores a fully custom profile', () => {
+    const switchPreset = UI_SOUND_PRESETS.find(preset => preset.id === 'switch')!
+    saveUiSoundProfile(switchPreset.id, switchPreset.selection)
+    expect(loadUiSoundProfile()).toEqual({ presetId: 'switch', selection: switchPreset.selection })
+
+    const custom = { ...switchPreset.selection, move: 'home' }
+    saveUiSoundProfile('custom', custom)
+    expect(loadUiSoundProfile()).toEqual({ presetId: 'custom', selection: custom })
   })
 })

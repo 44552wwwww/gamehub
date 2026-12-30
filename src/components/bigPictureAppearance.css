@@ -30,7 +30,7 @@
   translate: calc(var(--slot) * var(--stride));
   transform: translateX(var(--offset, 0%)) scale(var(--zoom, 1));
   transform-origin: top left;
-  transition: transform 165ms var(--motion-out), translate 165ms var(--motion-out);
+  transition: transform 360ms cubic-bezier(.2,.82,.2,1), translate 360ms cubic-bezier(.2,.82,.2,1), box-shadow 260ms ease;
 }
 .big-picture[data-layout="focus"] .bp-games { top: 16vh; height: calc(106 * var(--u)); }
 .big-picture[data-layout="focus"] .bp-game-card.is-active { --zoom: 1.62; }
@@ -57,7 +57,7 @@
 .big-picture[data-layout="cards"] .bp-games .bp-game-card {
   --offset: -10.5%; transform-origin: center; left: 50%;
   translate: calc((var(--slot) - (var(--slots) - 1) / 2) * var(--stride) - 50%);
-  transition: transform 150ms cubic-bezier(.2,.85,.32,1.08), translate 150ms var(--motion-out), rotate 150ms var(--motion-out);
+  transition: transform 360ms cubic-bezier(.2,.85,.32,1.08), translate 360ms cubic-bezier(.2,.85,.32,1.08), rotate 360ms cubic-bezier(.2,.85,.32,1.08), box-shadow 260ms ease;
 }
 .big-picture[data-layout="cards"] .bp-games .bp-game-card.is-after { --offset: 10.5%; }
 .big-picture[data-layout="cards"] .bp-games .bp-game-card.is-active { --zoom: 1.21; --offset: 0%; }

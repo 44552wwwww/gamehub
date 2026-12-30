@@ -22,7 +22,7 @@
         "resizable": true,
         "decorations": false,
         "fullscreen": false,
-        "dragDropEnabled": false
+        "dragDropEnabled": true
       }
     ],
     "security": {
@@ -31,7 +31,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": "nsis",
     "category": "Game",
     "shortDescription": "本地游戏库与存档管理",
     "longDescription": "GameHub 是只在本机运行的 Windows 游戏库与存档管理工具，手动登记游戏与存档位置，不接入游戏平台账号。",
