@@ -1,3 +1,5 @@
+> 2026-12-30：已拉取远端最新 master `bab10d3` 并重新构建。远端将 Tauri bundle 目标设为 `nsis`，本次只产出 NSIS + exe；旧 MSI 已从候选目录和 GitHub Release 移除。
+
 # GameHub 1.0.0 验收记录（2026-12-29，复查修复后最终候选）
 
 ## 复查后修复的实际问题
@@ -14,10 +16,10 @@
 ## 已执行的自动验证
 
 - `pnpm typecheck`：通过
-- `pnpm test:unit`：20 个测试文件 / **157 项通过**
-- `cargo test --manifest-path src-tauri\Cargo.toml --lib --locked`：**265 项通过 / 0 失败**
+- `pnpm test:unit`：20 个测试文件 / **167 项通过**
+- `cargo test --manifest-path src-tauri\Cargo.toml --lib --locked`：**267 项通过 / 0 失败**
 - `pnpm build`（1.0.0）：通过，产出 `dist/`
-- 浏览器构建产物验收：`node tests/ui/verify-1.0-built.mjs`，Vite preview + Edge headless 加载 `dist`，使用测试专用 Tauri IPC mock；**40 项通过**
+- 浏览器构建产物验收：`node tests/ui/verify-1.0-built.mjs`，Vite preview + Edge headless 加载 `dist`，使用测试专用 Tauri IPC mock；**48 项通过**
   - 设置显示 v1.0.0，桌面设置存在「大屏 UI 音效」
   - 4 个动作行，30 个 Nintendo 音效 WAV 可选，默认 move=tick，切换后 localStorage 按动作持久化，恢复默认有效
   - 云连接首次使用显示「连接夸克」「暂时跳过」「高级设置（端口 / WebDAV）」
@@ -48,13 +50,12 @@
 
 | 文件 | 字节 | SHA256 |
 |---|---:|---|
-| `GameHub_1.0.0_x64_en-US.msi` | 72,220,672 | `2680019c5b1146c559a348949d75dd33f12b89477d5d146bc81b1e7b0f0d7cb5` |
-| `GameHub_1.0.0_x64-setup.exe` | 51,681,114 | `2eeaf0123f43277fb2397ae316406dd79f0c42e4b66732d4e14b38244dda6c32` |
-| `gamehub.exe` | 29,800,448 | `02e78b484596aff370c8fd20379a53a12a34b0bf9d5302c80cb09d7a598a1690` |
+| `GameHub_1.0.0_x64-setup.exe` | 51,681,114 | `3aea7ff665aa1ba67c14d3db7c4aa1bc489a32e3736d0394cf10cdc54c0e1d9d` |
+| `gamehub.exe` | 29,800,448 | `ff6a3466b1451d52bc323a627d056d641fa141e9aec8c80b96ebabccdd32d166` |
 
 `gamehub.exe` FileVersion=1.0.0，ProductVersion=1.0.0，ProductName=GameHub。
 两个安装包当前 Authenticode 状态为 **NotSigned**（本项目构建未配置签名证书）。
-构建日志：`D:\GameHub-env\logs\build-1.0.0-20261230-r5.log`（也在候选目录副本）。
+构建日志：`D:\GameHub-env\logs\build-1.0.0-20261230-r6.log`（也在候选目录副本）。
 
 ## 仍需人工真机验收（自动测试不能替代）
 

@@ -1,6 +1,6 @@
 {
   "baseUrl": "http://127.0.0.1:4173/",
-  "passed": 40,
+  "passed": 48,
   "checks": [
     "settings shows v1.0.0",
     "settings exposes UI sound configuration",
@@ -30,7 +30,13 @@
     "screenshot 04-big-picture-appearance.png",
     "big-picture sound entry opens the four-action dialog",
     "screenshot 05-big-picture-sound-settings.png",
-    "big-picture change saves move=home",
+    "大屏打开时聚焦预设，不使用下拉框",
+    "手柄确认预设后即时保存",
+    "左右切换自动试听，确认键重复试听",
+    "30 个音效可循环选择",
+    "单项调整自动切换为自定义并保存",
+    "弹窗屏蔽底层主题与快捷键",
+    "返回只关闭音效弹窗，焦点回到入口",
     "closing sound settings returns to the same big-picture session",
     "live sound change reloads and decodes the selected home WAV",
     "action sound actually plays the selected home buffer, not old tick/synth",
@@ -41,7 +47,9 @@
     "desktop end-game reports the stopped state",
     "big picture primary action becomes 结束游戏 while the game is running",
     "screenshot 07-big-picture-end-game.png",
-    "no page errors during end-game checks"
+    "no page errors during end-game checks",
+    "连续切换后标题仅保留一个 360ms 动画",
+    "减少动态效果时标题无动画"
   ],
   "screenshots": [
     "01-ui-sound-settings.png",
