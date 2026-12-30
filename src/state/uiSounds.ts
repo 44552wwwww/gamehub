@@ -9,7 +9,7 @@
  */
 export type UiSoundKind = string
 export type UiSoundSelection = Record<string, string>
-export type UiSoundPresetId = 'switch' | 'retro' | 'harbor' | 'starlight' | 'ps5' | 'custom'
+export type UiSoundPresetId = 'switch' | 'retro' | 'harbor' | 'starlight' | 'custom'
 
 export interface UiSoundAction {
   kind: UiSoundKind
@@ -44,11 +44,6 @@ function originalSet(series: 'harbor' | 'starlight'): UiSoundSelection {
 
 export const DEFAULT_UI_SOUNDS = originalSet('harbor')
 
-export const PS5_UI_SOUNDS: UiSoundSelection = {
-  move: 'ps5-move', game: 'ps5-menu-in', page: 'ps5-page', confirm: 'ps5-activate',
-  back: 'ps5-close', launch: 'ps5-open', success: 'ps5-success', failure: 'ps5-edge',
-}
-
 export interface UiSoundPreset {
   id: Exclude<UiSoundPresetId, 'custom'>
   label: string
@@ -57,8 +52,7 @@ export interface UiSoundPreset {
 }
 
 export const UI_SOUND_PRESETS: ReadonlyArray<UiSoundPreset> = [
-  { id: 'harbor', label: '雾港', hint: '温润、低沉的空间回响', selection: DEFAULT_UI_SOUNDS },
-  { id: 'ps5', label: 'PS5 系统', hint: '轻盈短促的主机系统提示音', selection: PS5_UI_SOUNDS },
+  { id: 'harbor', label: '雾港', hint: 'PS5 系统提示音，轻盈短促', selection: DEFAULT_UI_SOUNDS },
   { id: 'switch', label: 'Switch 清脆', hint: '短促明亮，适合快速浏览', selection: {
     move: 'tick', game: 'select', page: 'enter & back', confirm: 'thisone', back: 'nock',
     launch: 'turnon', success: 'bing', failure: 'error',
@@ -76,16 +70,14 @@ const CUSTOM_STORAGE_KEY = 'gamehub.uiSoundCustom.v1'
 const PROFILES_KEY = 'gamehub.uiSoundProfiles.v2'
 
 const soundNames: Record<string, string> = {
-  'harbor-move': '雾港 · 轻触', 'harbor-game': '雾港 · 拨动', 'harbor-page': '雾港 · 潮涌',
-  'harbor-confirm': '雾港 · 确认', 'harbor-back': '雾港 · 返回', 'harbor-launch': '雾港 · 启动',
-  'harbor-success': '雾港 · 归航', 'harbor-failure': '雾港 · 低鸣',
+  'harbor-move': 'PS5 · 轻触', 'harbor-game': 'PS5 · 拨动', 'harbor-page': 'PS5 · 潮涌',
+  'harbor-confirm': 'PS5 · 确认', 'harbor-back': 'PS5 · 返回', 'harbor-launch': 'PS5 · 启动',
+  'harbor-success': 'PS5 · 归航', 'harbor-failure': 'PS5 · 低鸣',
   'starlight-move': '星澜 · 轻触', 'starlight-game': '星澜 · 星跳', 'starlight-page': '星澜 · 掠空',
   'starlight-confirm': '星澜 · 确认', 'starlight-back': '星澜 · 返回', 'starlight-launch': '星澜 · 启动',
   'starlight-success': '星澜 · 星辉', 'starlight-failure': '星澜 · 沉音',
-  'ps5-move': 'PS5 · 移动', 'ps5-page': 'PS5 · 切页', 'ps5-activate': 'PS5 · 确认',
-  'ps5-close': 'PS5 · 关闭', 'ps5-open': 'PS5 · 打开', 'ps5-menu-in': 'PS5 · 菜单滑入',
-  'ps5-menu-out': 'PS5 · 菜单滑出', 'ps5-success': 'PS5 · 成功', 'ps5-toast': 'PS5 · 提示',
-  'ps5-bumper': 'PS5 · 轻碰', 'ps5-edge': 'PS5 · 到头', 'ps5-toggle-on': 'PS5 · 开关开',
+  'ps5-menu-out': 'PS5 · 菜单滑出', 'ps5-toast': 'PS5 · 提示',
+  'ps5-bumper': 'PS5 · 轻碰', 'ps5-toggle-on': 'PS5 · 开关开',
   'ps5-toggle-off': 'PS5 · 开关关', 'ps5-slider-up': 'PS5 · 加', 'ps5-slider-down': 'PS5 · 减',
   tick: '轻滴', select: '短点选', 'enter & back': '进退轻响', klick: '按键轻击', nock: '短叩',
   border: '边界轻碰', thisone: '选中提示', turnon: '开机短音', turnoff: '关机短音', error: '错误提示',
@@ -190,7 +182,6 @@ const legacyPresets = {
   starlight: legacySet('starlight-move', 'starlight-confirm', 'starlight-back', 'starlight-launch', 'starlight-confirm', 'starlight-back'),
   switch: legacySet('tick', 'bing', 'nock', 'turnon'),
   retro: legacySet('klick', 'dada1', 'enter & back', 'jig1'),
-  ps5: PS5_UI_SOUNDS,
 }
 
 function readProfiles(): Profiles {

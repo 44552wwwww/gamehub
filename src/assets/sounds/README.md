@@ -1,8 +1,8 @@
 # GameHub UI sounds
 
-`switch/` 包含用户提供的 **Nintendo Switch Sound Effects Library by GammelSami**（30 个 WAV）。`original/` 包含「雾港」和「星澜」两组原创合成音效，每组 8 个 WAV，由 `scripts/generate_ui_sounds.py` 合成，可随时重新生成。
+`switch/` 包含用户提供的 **Nintendo Switch Sound Effects Library by GammelSami**（30 个 WAV）。`original/` 里「星澜」是原创合成音效（8 个 WAV，由 `scripts/generate_ui_sounds.py` 合成，可随时重新生成）；「雾港」的 8 个文件已被 PS5 音效替换，重新运行生成脚本会把它们覆盖回合成音。
 
-`ps5/` 包含从 DeckThemes 的 PS5_Sounds v1.1 音效包中整理的 15 个 PS5 系统提示音（按音频内容去重，去掉了打字音与消息提示音两类非手柄交互音，全部短于 2 秒）。这批素材版权归 Sony / PlayStation，仅适合本地个人试用；对外分发安装包前应替换为 CC0 素材。
+PS5 音效共 15 个，来自 DeckThemes 的 PS5_Sounds v1.1（按音频内容去重，去掉打字音与消息提示音，全部短于 2 秒）。其中 8 个直接覆盖了 `original/` 里的「雾港」默认预设（`harbor-*.wav`，界面显示名带 `PS5 ·` 前缀），另外 7 个放在 `ps5/` 作为可选素材。这批素材版权归 Sony / PlayStation，仅适合本地个人试用；对外分发安装包前应替换为 CC0 素材。
 
 所有素材均随应用离线分发。
 

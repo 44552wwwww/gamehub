@@ -2,7 +2,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_UI_SOUNDS,
-  PS5_UI_SOUNDS,
   UI_SOUND_PRESETS,
   UI_SOUND_ACTIONS,
   loadUiSoundProfile,
@@ -17,14 +16,11 @@ describe('configurable UI sounds', () => {
   beforeEach(() => localStorage.clear())
 
   it('bundles the full switch library and has a valid default for every registered action', () => {
-    expect(uiSoundLibrary).toHaveLength(61)
+    expect(uiSoundLibrary).toHaveLength(53)
     for (const series of ['harbor', 'starlight']) {
       for (const action of UI_SOUND_ACTIONS) {
         expect(uiSoundLibrary.some(option => option.id === `${series}-${action.kind}`)).toBe(true)
       }
-    }
-    for (const action of UI_SOUND_ACTIONS) {
-      expect(uiSoundLibrary.some(option => option.id === PS5_UI_SOUNDS[action.kind])).toBe(true)
     }
     for (const action of UI_SOUND_ACTIONS) {
       expect(uiSoundLibrary.some(option => option.id === DEFAULT_UI_SOUNDS[action.kind])).toBe(true)
